@@ -10,7 +10,6 @@ Davinci was developed in a partnership between [IHP](https://www.ihp-microelectr
 (from the commit history of the Davinci engine and its rule decks, alphabetical)
 
 - Amro Tork
-- chipro_user
 - Marwan Samy
 - Mohamed Atef
 - Omar Mahmoud
