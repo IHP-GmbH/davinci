@@ -44,6 +44,18 @@ Davinci 1.3.1 against KLayout 0.30.9, the whole rule deck on public designs:
 | GF180MCU | 44 | 43 of 44 | 0.85× · 2.04× · **1.95×** · 2.28× | 1.24× · 1.38× · **1.43×** · 2.21× | **9.7 h** | 5.2 h |
 <!-- END generated:summary -->
 
+<!-- BEGIN generated:scaling -->
+
+On 8 measured designs (50 GiB budget, alone), 12 to 24 physical cores gave 1.07×–1.73× speed-up, and 12 to 48 CPUs 1.14×–2.04×. `basilisk` and `FMD_QNC_tetrisc_top` peak at 47.9–50.3 GiB from 24 CPUs on, at the 50 GiB budget that sets how many tables are admitted at once, so more CPUs gain less there. Above 24, extra CPUs are second hardware threads. Small neighbouring differences may be run-to-run noise; the release run's 12-core rows ran with smaller budgets beside another design. [Core scaling](docs/RESULTS.md#core-scaling) has every CPU point, memory, the unequal-CPU KLayout comparison and the same-CPU budget trade.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/scaling-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/scaling-light.svg">
+  <img alt="Wall time per design against CPUs, 50 GiB budget, alone; lower is faster." src="docs/images/scaling-light.svg" width="100%">
+</picture>
+
+<!-- END generated:scaling -->
+
 <!-- BEGIN generated:exclusions -->
 The averages hold the 146 designs run on 12 cores whose KLayout run finished. Kept out: the four largest IHP SG13G2 designs (`FMD_QNC_06_tt_ihp25a_ae4d2f9e`, `FMD_QNC_tetrisc_top`, `basilisk`, `fortalesa_chip_final`; in their own table); 1 design KLayout did not finish (`FMD_QNC_OpenTestChip_R1`; in an "at least" table); and 8 designs whose KLayout main deck was run only in KLayout's thread mode, another setup than the other designs' (`FMD_QNC_04_160GHz_LNA`, `FMD_QNC_Arlet6502`, `FMD_QNC_Cascode_160GHz_LNA`, `FMD_QNC_Lumos`, `FMD_QNC_merged_aes`, `FMD_QNC_trident_esd_teststructures`, `MissMatch__FMD_QNC_final_layout`, `asicone_202508`; in the CSV without ratios).
 <!-- END generated:exclusions -->

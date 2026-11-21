@@ -66,6 +66,25 @@ variables in full.
      - Where spill files go when a pass is written out; defaults to the
        system temporary directory.
 
+.. BEGIN generated:scaling
+
+More CPUs and a larger memory budget
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On 8 measured designs (50 GiB budget, alone), 12 to 24 physical cores gave 1.07×–1.73× speed-up, and 12 to 48 CPUs 1.14×–2.04×. `basilisk` and `FMD_QNC_tetrisc_top` peak at 47.9–50.3 GiB from 24 CPUs on, at the 50 GiB budget that sets how many tables are admitted at once, so more CPUs gain less there.
+Above 24 CPUs, extra CPUs are second hardware threads. Small neighbouring
+differences may be run-to-run noise. The 12-CPU baseline is from the same
+50 GiB, alone run.
+`Core scaling <https://github.com/mabrains/davinci/blob/main/docs/RESULTS.md#core-scaling>`__ has wall time, peak memory, CPU-seconds,
+the unequal-CPU KLayout comparison and the same-CPU memory-budget trade.
+
+The budget comparison changes both the memory budget and machine sharing;
+it does not isolate either cause. Compare the wall time and peak memory together.
+
+``caravel_180056c6``: the release run took 1172.2 s at 9.55 GiB peak; KLayout took 995.9 s at 17.73 GiB peak (0.85× KLayout time / Davinci wall, so Davinci was slower). At the same 12 CPUs with 50 GiB alone, Davinci took 519.8 s (2.26× release / alone wall) at 27.53 GiB peak (2.88× alone / release peak); KLayout time / Davinci wall became 1.92×, and KLayout peak / Davinci peak 0.64× (Davinci uses more memory).
+
+.. END generated:scaling
+
 The defaults, as a fresh process reports them:
 
 .. doctest::

@@ -25,10 +25,18 @@ runs on the CPU exactly as on a CPU run.
 
 Threads and the memory ceiling are settings of their own:
 :attr:`~davinci.Settings.threads`, :attr:`~davinci.Settings.max_threads`,
-:attr:`~davinci.Settings.max_memory_gb` (:doc:`settings`). How run time changes with the
-number of cores was not measured for 1.3.1; the 1.3.1 whole-chip measurements against
-KLayout (``docs/RESULTS.md`` in the repository) were taken on 12 physical cores, with
-the four largest IHP SG13G2 chips also run on all 48 threads of that machine.
+:attr:`~davinci.Settings.max_memory_gb` (:doc:`settings`). The scaling measurements below vary both threads and table workers.
+
+.. BEGIN generated:scaling
+
+On 8 measured designs (50 GiB budget, alone), 12 to 24 physical cores gave 1.07×–1.73× speed-up, and 12 to 48 CPUs 1.14×–2.04×. `basilisk` and `FMD_QNC_tetrisc_top` peak at 47.9–50.3 GiB from 24 CPUs on, at the 50 GiB budget that sets how many tables are admitted at once, so more CPUs gain less there.
+Above 24 CPUs, extra CPUs are second hardware threads. Small neighbouring
+differences may be run-to-run noise. The 12-CPU baseline is from the same
+50 GiB, alone run.
+`Core scaling <https://github.com/mabrains/davinci/blob/main/docs/RESULTS.md#core-scaling>`__ has wall time, peak memory, CPU-seconds,
+the unequal-CPU KLayout comparison and the same-CPU memory-budget trade.
+
+.. END generated:scaling
 
 What the GPU does and does not speed up
 ---------------------------------------

@@ -276,9 +276,191 @@ On one more GPU run of each design, the engine's own counters (`davinci._kernel.
 `FMD_QNC_ocdcpro_poc`; what the GPU could not decide exactly went back to the CPU in the same call, no GPU answer
 was rejected and no read-back failed.
 
+<!-- BEGIN generated:scaling -->
+
+## Core scaling
+
+On 8 measured designs (50 GiB budget, alone), 12 to 24 physical cores gave 1.07×–1.73× speed-up, and 12 to 48 CPUs 1.14×–2.04×. `basilisk` and `FMD_QNC_tetrisc_top` peak at 47.9–50.3 GiB from 24 CPUs on, at the 50 GiB budget that sets how many tables are admitted at once, so more CPUs gain less there.
+
+Above 24 CPUs, the extra CPUs are second hardware threads, not additional physical cores. The table worker count also rises up to 24; this measures the runner's combined settings.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/scaling-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="images/scaling-light.svg">
+  <img alt="Wall time per design against CPU count, 50 GiB budget, alone; lower is faster." src="images/scaling-light.svg" width="100%">
+</picture>
+
+| design | fastest measured CPUs | wall s | speed-up, 12 CPUs → fastest | speed-up, 24 → 48 CPUs |
+|---|---|---|---|---|
+| `basilisk` | 48 | 2653.0 | 1.51× | 1.09× |
+| `FMD_QNC_tetrisc_top` | 48 | 2055.9 | 1.33× | 1.25× |
+| `FMD_QNC_06_tt_ihp25a_ae4d2f9e` | 48 | 912.3 | 1.68× | 1.19× |
+| `fortalesa_chip_final` | 40 | 488.0 | 1.87× | 1.18× |
+| `FMD_QNC_greyhound_ihp` | 48 | 545.6 | 1.88× | 1.17× |
+| `FMD_QNC_OpenTestChip_R1` | 48 | 147.7 | 1.14× | 1.03× |
+| `caravel_180014fb` | 48 | 120.8 | 2.04× | 1.18× |
+| `caravel_180056c6` | 48 | 315.1 | 1.65× | 1.05× |
+
+Adding CPUs stopped helping at these measured steps (flat or slower):
+
+- `basilisk`: 36→40 CPUs: 2791.3→2801.6 s.
+- `FMD_QNC_tetrisc_top`: 18→24 CPUs: 2548.9→2561.8 s; 30→36 CPUs: 2414.0→2431.6 s.
+- `fortalesa_chip_final`: 40→48 CPUs: 488.0→489.0 s.
+- `FMD_QNC_OpenTestChip_R1`: 24→30 CPUs: 152.5→154.6 s; 36→40 CPUs: 150.2→154.0 s.
+- `caravel_180014fb`: 30→36 CPUs: 137.0→139.7 s.
+- `caravel_180056c6`: 24→30 CPUs: 329.9→341.5 s; 36→40 CPUs: 325.1→334.2 s.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/scaling-memory-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="images/scaling-memory-light.svg">
+  <img alt="Peak process-tree memory per design against CPU count, in GiB." src="images/scaling-memory-light.svg" width="100%">
+</picture>
+
+### Every CPU point and the KLayout comparison
+
+The 12-CPU speed-up baseline is the same design at 50 GiB, alone, from this scaling run. It is not the release run's 12-core measurement, which ran with smaller budgets beside another design (see *Memory budget and sharing at the same 12 CPUs* below).
+
+**Unequal-CPU comparison:** Davinci at N CPUs against KLayout 0.30.9 on 12 physical cores. KLayout was not re-run on more CPUs. Its time is its longest deck part, its peak the largest part's. For finished references, KLayout time / Davinci wall above 1 means Davinci is faster; below 1 means slower. KLayout peak / Davinci peak above 1 means Davinci uses less memory; below 1 means more. Unfinished KLayout time, peak and ratios stay **at least** lower bounds; lower-bound ratios are rounded down. A lower bound below 1 does not establish that Davinci is slower or uses more memory.
+
+#### `basilisk`
+
+KLayout on 12 physical cores: at least 43200.0 s, at least 51.00 GiB (did not finish).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 4016.1 | 1.00× | 50.46 | 23113.0 | at least 10.75× | at least 1.01× |
+| 18 | 3122.8 | 1.29× | 48.89 | 23377.6 | at least 13.83× | at least 1.04× |
+| 24 | 2880.5 | 1.39× | 49.97 | 22706.3 | at least 14.99× | at least 1.02× |
+| 30 | 2808.2 | 1.43× | 50.26 | 23327.4 | at least 15.38× | at least 1.01× |
+| 36 | 2791.3 | 1.44× | 48.05 | 23375.4 | at least 15.47× | at least 1.06× |
+| 40 | 2801.6 | 1.43× | 49.27 | 23909.4 | at least 15.41× | at least 1.03× |
+| 48 | 2653.0 | 1.51× | 49.78 | 25153.6 | at least 16.28× | at least 1.02× |
+
+#### `FMD_QNC_tetrisc_top`
+
+KLayout on 12 physical cores: at least 43200.0 s, at least 45.87 GiB (did not finish).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 2744.3 | 1.00× | 37.51 | 16558.4 | at least 15.74× | at least 1.22× |
+| 18 | 2548.9 | 1.08× | 41.43 | 16854.5 | at least 16.94× | at least 1.10× |
+| 24 | 2561.8 | 1.07× | 48.74 | 17011.0 | at least 16.86× | at least 0.94× |
+| 30 | 2414.0 | 1.14× | 49.76 | 17227.8 | at least 17.89× | at least 0.92× |
+| 36 | 2431.6 | 1.13× | 48.52 | 17430.4 | at least 17.76× | at least 0.94× |
+| 40 | 2360.9 | 1.16× | 47.88 | 17515.6 | at least 18.29× | at least 0.95× |
+| 48 | 2055.9 | 1.33× | 48.28 | 18835.4 | at least 21.01× | at least 0.95× |
+
+#### `FMD_QNC_06_tt_ihp25a_ae4d2f9e`
+
+KLayout on 12 physical cores: at least 43200.0 s, at least 43.11 GiB (did not finish).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 1534.9 | 1.00× | 29.99 | 11338.6 | at least 28.14× | at least 1.43× |
+| 18 | 1217.0 | 1.26× | 38.76 | 11135.6 | at least 35.49× | at least 1.11× |
+| 24 | 1089.1 | 1.41× | 43.93 | 11215.4 | at least 39.66× | at least 0.98× |
+| 30 | 1032.3 | 1.49× | 45.68 | 11758.5 | at least 41.84× | at least 0.94× |
+| 36 | 982.1 | 1.56× | 46.47 | 11770.4 | at least 43.98× | at least 0.92× |
+| 40 | 951.2 | 1.61× | 44.57 | 12054.4 | at least 45.41× | at least 0.96× |
+| 48 | 912.3 | 1.68× | 46.86 | 12980.6 | at least 47.35× | at least 0.91× |
+
+#### `fortalesa_chip_final`
+
+KLayout on 12 physical cores: 5121.1 s, 44.00 GiB (finished).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 914.2 | 1.00× | 28.51 | 7957.1 | 5.60× | 1.54× |
+| 18 | 646.9 | 1.41× | 32.46 | 7663.9 | 7.92× | 1.36× |
+| 24 | 575.2 | 1.59× | 39.68 | 7772.3 | 8.90× | 1.11× |
+| 30 | 531.3 | 1.72× | 39.43 | 7864.2 | 9.64× | 1.12× |
+| 36 | 512.8 | 1.78× | 37.23 | 7937.7 | 9.99× | 1.18× |
+| 40 | 488.0 | 1.87× | 38.41 | 8022.6 | 10.49× | 1.15× |
+| 48 | 489.0 | 1.87× | 36.79 | 8309.6 | 10.47× | 1.20× |
+
+#### `FMD_QNC_greyhound_ihp`
+
+KLayout on 12 physical cores: 2808.2 s, 27.75 GiB (finished).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 1023.2 | 1.00× | 25.65 | 9240.6 | 2.74× | 1.08× |
+| 18 | 781.0 | 1.31× | 30.59 | 8909.0 | 3.60× | 0.91× |
+| 24 | 640.5 | 1.60× | 32.52 | 8787.0 | 4.38× | 0.85× |
+| 30 | 613.6 | 1.67× | 32.07 | 8862.9 | 4.58× | 0.87× |
+| 36 | 606.8 | 1.69× | 32.36 | 8982.3 | 4.63× | 0.86× |
+| 40 | 600.5 | 1.70× | 31.77 | 9092.6 | 4.68× | 0.87× |
+| 48 | 545.6 | 1.88× | 30.87 | 9488.7 | 5.15× | 0.90× |
+
+#### `FMD_QNC_OpenTestChip_R1`
+
+KLayout on 12 physical cores: at least 2498.0 s, at least 13.74 GiB (did not finish).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 168.6 | 1.00× | 8.05 | 956.3 | at least 14.81× | at least 1.70× |
+| 18 | 160.5 | 1.05× | 7.74 | 999.3 | at least 15.56× | at least 1.77× |
+| 24 | 152.5 | 1.11× | 9.05 | 1042.9 | at least 16.38× | at least 1.51× |
+| 30 | 154.6 | 1.09× | 7.87 | 1135.6 | at least 16.16× | at least 1.74× |
+| 36 | 150.2 | 1.12× | 8.04 | 1192.9 | at least 16.62× | at least 1.70× |
+| 40 | 154.0 | 1.10× | 8.47 | 1266.6 | at least 16.22× | at least 1.62× |
+| 48 | 147.7 | 1.14× | 9.53 | 1328.3 | at least 16.91× | at least 1.44× |
+
+#### `caravel_180014fb`
+
+KLayout on 12 physical cores: 666.2 s, 11.00 GiB (finished).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 246.1 | 1.00× | 13.55 | 2390.1 | 2.71× | 0.81× |
+| 18 | 169.1 | 1.46× | 19.19 | 2325.0 | 3.94× | 0.57× |
+| 24 | 142.2 | 1.73× | 20.53 | 2333.8 | 4.69× | 0.54× |
+| 30 | 137.0 | 1.80× | 21.50 | 2428.8 | 4.86× | 0.51× |
+| 36 | 139.7 | 1.76× | 20.56 | 2444.2 | 4.77× | 0.54× |
+| 40 | 136.0 | 1.81× | 20.06 | 2550.3 | 4.90× | 0.55× |
+| 48 | 120.8 | 2.04× | 19.71 | 2611.0 | 5.52× | 0.56× |
+
+#### `caravel_180056c6`
+
+KLayout on 12 physical cores: 995.9 s, 17.73 GiB (finished).
+
+| CPUs | wall s | speed-up vs 12 CPUs | peak GiB | CPU-seconds | KLayout time / Davinci wall | KLayout peak / Davinci peak |
+|---|---|---|---|---|---|---|
+| 12 | 519.8 | 1.00× | 27.53 | 5210.5 | 1.92× | 0.64× |
+| 18 | 367.4 | 1.41× | 30.34 | 5146.7 | 2.71× | 0.58× |
+| 24 | 329.9 | 1.58× | 36.99 | 5124.7 | 3.02× | 0.48× |
+| 30 | 341.5 | 1.52× | 39.09 | 5214.9 | 2.92× | 0.45× |
+| 36 | 325.1 | 1.60× | 37.51 | 5317.5 | 3.06× | 0.47× |
+| 40 | 334.2 | 1.56× | 38.04 | 5406.2 | 2.98× | 0.47× |
+| 48 | 315.1 | 1.65× | 38.96 | 5556.1 | 3.16× | 0.46× |
+
+### Memory budget and sharing at the same 12 CPUs
+
+Release: two designs at a time, 12 table workers, budgets of 30 GiB for IHP and 10 GiB for GF180. Scaling: alone, 12 table workers, 50 GiB. Both the budget and sharing changed; these rows do not isolate either cause. A planning budget is not a hard peak-memory cap.
+
+| design | release budget GiB | release wall s | release peak GiB | 50 GiB alone wall s | 50 GiB alone peak GiB | release / alone wall | alone / release peak |
+|---|---|---|---|---|---|---|---|
+| `basilisk` | 30 | 5033.1 | 32.78 | 4016.1 | 50.46 | 1.25× | 1.54× |
+| `FMD_QNC_tetrisc_top` | 30 | 4062.3 | 30.61 | 2744.3 | 37.51 | 1.48× | 1.23× |
+| `FMD_QNC_06_tt_ihp25a_ae4d2f9e` | 30 | 1789.4 | 30.40 | 1534.9 | 29.99 | 1.17× | 0.99× |
+| `fortalesa_chip_final` | 30 | 979.2 | 22.26 | 914.2 | 28.51 | 1.07× | 1.28× |
+| `FMD_QNC_greyhound_ihp` | 30 | 1163.8 | 20.35 | 1023.2 | 25.65 | 1.14× | 1.26× |
+| `FMD_QNC_OpenTestChip_R1` | 30 | 178.1 | 8.21 | 168.6 | 8.05 | 1.06× | 0.98× |
+| `caravel_180014fb` | 10 | 321.4 | 7.99 | 246.1 | 13.55 | 1.31× | 1.70× |
+| `caravel_180056c6` | 10 | 1172.2 | 9.55 | 519.8 | 27.53 | 2.26× | 2.88× |
+
+`caravel_180056c6`: the release run took 1172.2 s at 9.55 GiB peak; KLayout took 995.9 s at 17.73 GiB peak (0.85× KLayout time / Davinci wall, so Davinci was slower). At the same 12 CPUs with 50 GiB alone, Davinci took 519.8 s (2.26× release / alone wall) at 27.53 GiB peak (2.88× alone / release peak); KLayout time / Davinci wall became 1.92×, and KLayout peak / Davinci peak 0.64× (Davinci uses more memory).
+
+A release / alone wall ratio above 1 means the alone run is faster; an alone / release peak ratio above 1 means it uses more memory. The table shows the time–memory trade without a general recommendation.
+
+### Scaling method
+
+**Method.** Davinci 1.3.1, measured on engine `b9e163bc`, IHP SG13G2 deck `835c7f2`, GF180MCU deck `89e97ce`; the release's later changes do not affect these designs, as above. Server `ihp-davinci-cpu`: 24 physical cores / 48 hardware threads, 3 sockets, 62 GiB, no swap. At 12, 18 and 24 CPUs, one hardware thread per physical core; at 30, 36, 40 and 48, all 24 cores plus the second thread of the first N−24 cores. CPU IDs are the first N even IDs through 46 up to 24 CPUs, then all even IDs plus the first N−24 odd IDs. One design at a time, alone; `seen_w=0`, `seen_ci=0` checked on every row. Whole deck, deep mode, with antenna: `--thr=N --max_memory_gb=50`; IHP `--table_jobs=min(N,24)`, GF180 `--mp=min(N,24) --variant=C --offgrid --density`. Peak memory covers the whole process tree; CPU-seconds measure CPU work, not wall time. One run per point, no repeat rounds: small differences between neighbouring CPU counts are within run-to-run noise; measured minima do not establish an optimum. Reports are byte-identical across the measured CPU counts of each design (md5 checked). Reports match the supplied release hashes.
+
+<!-- END generated:scaling -->
+
 ## Not measured for 1.3.1
 
-- How the run time scales with the number of cores.
 - The speed of whole photonics deck runs against KLayout.
 - The GPU on other designs than the two above, on GF180MCU and photonics, and on AMD and ARM GPUs (not verified).
 
