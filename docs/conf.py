@@ -1,5 +1,5 @@
 # Davinci
-# Copyright (C) 2026  Mabrains LLC
+# Copyright (C) 2026  Davinci Authors
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -68,8 +68,8 @@ if importlib.util.find_spec("davinci") is None:
 # -- Project -----------------------------------------------------------------
 
 project = "davinci"
-author = "Mabrains LLC"
-copyright = "2026, Mabrains LLC"
+author = "Davinci Authors"
+copyright = "2026, Davinci Authors"
 
 
 def _engine_version() -> str:

@@ -8,7 +8,7 @@
 # as a C string (a crash), an _OwnedBox32's loads memcpy'd into vectors.
 #
 # Davinci
-# Copyright (C) 2026  Mabrains LLC
+# Copyright (C) 2026  Davinci Authors
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by

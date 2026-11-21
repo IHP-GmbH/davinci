@@ -8,6 +8,19 @@ setting or report format changes incompatibly, MINOR when commands or
 settings are added, and PATCH for fixes only. Changes made since the latest
 release are listed under *Unreleased* until the next release takes them.
 
+Unreleased
+----------
+
+**Documentation**
+
+- Core scaling of 1.3.1 from 12 to 48 CPUs: the *Core scaling* section of
+  ``docs/RESULTS.md``, with its charts, and the README, hardware and tuning
+  pages.
+- Davinci was developed in a partnership between IHP and Mabrains, with
+  funding from IHP; the README, ``NOTICE`` and this documentation say so.
+- The copyright notices name the Davinci Authors, listed in ``AUTHORS.md``
+  (``CONTRIBUTORS.md`` became ``AUTHORS.md``).
+
 1.3.1 (2026-11-19)
 ------------------
 

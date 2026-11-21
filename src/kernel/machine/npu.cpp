@@ -1,7 +1,7 @@
 #include "machine/checked_shape.hpp"
 /*
  * Davinci
- * Copyright (C) 2026  Mabrains LLC
+ * Copyright (C) 2026  Davinci Authors
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by

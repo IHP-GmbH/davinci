@@ -131,6 +131,14 @@ Where to start
    glossary
    changelog
 
+Partnership
+-----------
+
+Davinci was developed in a partnership between
+`IHP <https://www.ihp-microelectronics.com>`__ and `Mabrains <https://mabrains.com>`__,
+with funding from IHP. Its authors, the Davinci Authors, are listed in the
+repository's ``AUTHORS.md``.
+
 Indices
 -------
 

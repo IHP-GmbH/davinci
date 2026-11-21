@@ -6,8 +6,7 @@ abstract: >-
   A design-rule checking engine for large GDSII and OASIS IC layouts: rule decks in Python, a C++ engine
   underneath, hierarchical by default, with reports that KLayout's marker browser opens.
 authors:
-  - name: "Mabrains LLC"
-    website: "https://mabrains.com"
+  - name: "Davinci Authors"
 version: "1.3.1"
 date-released: "2026-11-19"
 license: GPL-3.0-or-later

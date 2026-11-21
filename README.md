@@ -444,8 +444,14 @@ pytest testing -n auto
 flake8 python/davinci testing examples
 ```
 
+## Partnership
+
+Davinci was developed in a partnership between [IHP](https://www.ihp-microelectronics.com) and
+[Mabrains](https://mabrains.com), with funding from IHP. Its authors, the Davinci Authors, are listed in
+[AUTHORS.md](AUTHORS.md).
+
 ## License
 
 **GPL-3.0-or-later** — see [LICENSE](LICENSE). The vendored Clipper2 under
 `src/third_party/clipper2` is under the Boost Software License 1.0; its text is in
-[`clipper2/LICENSE`](src/third_party/clipper2/LICENSE), and [NOTICE](NOTICE) lists it. Copyright © 2026 [Mabrains LLC](https://mabrains.com).
+[`clipper2/LICENSE`](src/third_party/clipper2/LICENSE), and [NOTICE](NOTICE) lists it.
