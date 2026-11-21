@@ -1,0 +1,56 @@
+# {{ rule }} -- {{ command }} :: {{ command_variant }}  [{{ tech }}]
+# Flat quick deck, generated from one row of the distinct KLayout deck commands.
+# ONE case: one command, one sample layout, and only the layers the check
+# needs are loaded. Rendered from kl_template.drc.j2 -- edit the template,
+# never a render.
+#
+# Jinja context (one CSV row + the concrete check):
+#   rule, command, command_variant, tech      -- straight from the row
+#   layout_path   -- sample_layout resolved against its corpus root:
+#                    GF  -> dataset/gf180mcu/mpw0_flat/<design>.oas
+#                    IHP -> dataset/ihp130/flat_versions/<design>.oas
+#                    photonics -> dataset/photonics/flat_versions/<design>.oas
+#   l1, d1, p1    -- input_layer_1 split at '/', input_polygons_1
+#   l2, d2, p2    -- only for a two-layer command (else undefined/none)
+#   kl_check      -- the FULL check implementation as a multi-line code
+#                    block over the loaded inputs a (and b), real values
+#                    inlined -- e.g. lifted straight from the rule's
+#                    implementation column of the audit CSV. Its contract:
+#                    it must END with the violation layer assigned to
+#                    `viol` (intermediate lines/derivations are free)
+#   report_path   -- where the .lyrdb report is written
+#   extra_setup   -- optional lines a connectivity-based command needs
+#                    (connect(...) wiring) before the check; default empty
+#
+# Counts are verified against the CSV numbers on the RAW input (stored
+# shapes, the same semantics the counts were taken with); the check runs
+# directly on that loaded input -- no merge step. write_s times the
+# output() registration only: KLayout flushes the report DB to disk when
+# the deck ends, so the file-write cost lands AFTER total_s.
+
+t0 = Time.now
+source("{{ layout_path }}")
+flat
+report("{{ rule }}", "{{ report_path }}")
+
+a = input({{ l1 }}, {{ d1 }}).raw
+puts "PCF read_s=#{'%.3f' % (Time.now - t0)}"
+puts "PCF polygons_1=#{a.count} expected_1={{ p1 }}"
+{% if l2 is defined and l2 is not none %}
+b = input({{ l2 }}, {{ d2 }}).raw
+puts "PCF polygons_2=#{b.count} expected_2={{ p2 }}"
+{% endif %}
+{% if extra_setup %}
+
+{{ extra_setup }}
+{% endif %}
+
+t1 = Time.now
+{{ kl_check }}
+puts "PCF check_s=#{'%.3f' % (Time.now - t1)}"
+puts "PCF violations=#{viol.count}"
+
+t2 = Time.now
+viol.output("{{ rule }}", "{{ command }} :: {{ command_variant }}")
+puts "PCF write_s=#{'%.3f' % (Time.now - t2)}"
+puts "PCF total_s=#{'%.3f' % (Time.now - t0)}"

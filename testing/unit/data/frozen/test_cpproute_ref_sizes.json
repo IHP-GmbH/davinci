@@ -1,0 +1,9 @@
+{
+ "what": "expected answers of test_cpproute_ref_sizes, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_counts_are_the_resolved_ones[circles]": [128,64],
+  "test_the_counts_are_the_resolved_ones[nothing]": [],
+  "test_the_counts_are_the_resolved_ones[squares]": {"sha256":"261e65e9720d059d489ecb8f5af5d3638658bf93d6f43f6c6fb4243fe55572a6","json_bytes":801},
+  "test_the_deck_spelling_selects_the_circles": [2,2,"40.808506"]
+ }
+}

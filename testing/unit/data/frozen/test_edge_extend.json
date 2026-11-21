@@ -1,0 +1,28 @@
+{
+ "what": "expected answers of test_edge_extend, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_command_on_a_cpu_run_matches_reference[centers]": {"sha256":"f27cf7a0b4eb1e4c0b077c724b2ea3ccc8041f4950e186133d392fcd30be28e6","json_bytes":453},
+  "test_the_command_on_a_cpu_run_matches_reference[in]": {"sha256":"8bd04d0b835774c1c8eaeb5f59763b50619ba1fda82c15bff06531758024d287","json_bytes":445},
+  "test_the_command_on_a_cpu_run_matches_reference[out]": {"sha256":"295b185d6d0d62a6da86755162f23d7bce0ad6493335bdf3c7382c6bff369d6b","json_bytes":453},
+  "test_the_corners_are_the_1_2_0_kernels[values0-int32-1]": {"sha256":"008fee0043b3fae6047a0a8c4fe8482d298f0a3c4094e69a13908c45e1fa4d7a","json_bytes":153463},
+  "test_the_corners_are_the_1_2_0_kernels[values0-int32-2]": {"sha256":"caa81adee1bca498f0870d036ec6f88a4107fdbb7f777570b727330e0e527f94","json_bytes":153507},
+  "test_the_corners_are_the_1_2_0_kernels[values0-int64-1]": {"sha256":"008fee0043b3fae6047a0a8c4fe8482d298f0a3c4094e69a13908c45e1fa4d7a","json_bytes":153463},
+  "test_the_corners_are_the_1_2_0_kernels[values0-int64-2]": {"sha256":"caa81adee1bca498f0870d036ec6f88a4107fdbb7f777570b727330e0e527f94","json_bytes":153507},
+  "test_the_corners_are_the_1_2_0_kernels[values1-int32-1]": {"sha256":"14854c1d7f8344b6e47a56f1ff1ac987534f682f25a4455f23a9bc75ce68d8e9","json_bytes":153466},
+  "test_the_corners_are_the_1_2_0_kernels[values1-int32-2]": {"sha256":"cb8fb3f1f90a061de13d2165081aad969a9dee9969420d6618fa9ac13eb2bc88","json_bytes":153507},
+  "test_the_corners_are_the_1_2_0_kernels[values1-int64-1]": {"sha256":"14854c1d7f8344b6e47a56f1ff1ac987534f682f25a4455f23a9bc75ce68d8e9","json_bytes":153466},
+  "test_the_corners_are_the_1_2_0_kernels[values1-int64-2]": {"sha256":"cb8fb3f1f90a061de13d2165081aad969a9dee9969420d6618fa9ac13eb2bc88","json_bytes":153507},
+  "test_the_corners_are_the_1_2_0_kernels[values2-int32-1]": {"sha256":"685606aeb7cbcb15850b7b2118c9420d511187568cfea90b2a524ac921c61ad2","json_bytes":153466},
+  "test_the_corners_are_the_1_2_0_kernels[values2-int32-2]": {"sha256":"edeadfcf9fd0c86f08de513c8f4b6359be353c298498dcd2234b7f4cebea6488","json_bytes":153509},
+  "test_the_corners_are_the_1_2_0_kernels[values2-int64-1]": {"sha256":"685606aeb7cbcb15850b7b2118c9420d511187568cfea90b2a524ac921c61ad2","json_bytes":153466},
+  "test_the_corners_are_the_1_2_0_kernels[values2-int64-2]": {"sha256":"edeadfcf9fd0c86f08de513c8f4b6359be353c298498dcd2234b7f4cebea6488","json_bytes":153509},
+  "test_the_corners_are_the_1_2_0_kernels[values3-int32-1]": {"sha256":"7aabb1be48b5c5e2837eeaa119b00ecb26c47691b9dcb7da00a6baaabe166281","json_bytes":153462},
+  "test_the_corners_are_the_1_2_0_kernels[values3-int32-2]": {"sha256":"f60491291a54fc810eab0f6b7442e21ad500c2254541182ca7c97cb2e69a51bd","json_bytes":153503},
+  "test_the_corners_are_the_1_2_0_kernels[values3-int64-1]": {"sha256":"7aabb1be48b5c5e2837eeaa119b00ecb26c47691b9dcb7da00a6baaabe166281","json_bytes":153462},
+  "test_the_corners_are_the_1_2_0_kernels[values3-int64-2]": {"sha256":"f60491291a54fc810eab0f6b7442e21ad500c2254541182ca7c97cb2e69a51bd","json_bytes":153503},
+  "test_the_corners_are_the_1_2_0_kernels[values4-int32-1]": {"sha256":"c1e54602f2b3299e784929f8e5802cf9b2e9f03082315219db826a3b0293fc82","json_bytes":153463},
+  "test_the_corners_are_the_1_2_0_kernels[values4-int32-2]": {"sha256":"e909a48f1d51c1a8af5814fd0d9ee5ec74302c9d87b94df79fb586c6c86678c3","json_bytes":153507},
+  "test_the_corners_are_the_1_2_0_kernels[values4-int64-1]": {"sha256":"c1e54602f2b3299e784929f8e5802cf9b2e9f03082315219db826a3b0293fc82","json_bytes":153463},
+  "test_the_corners_are_the_1_2_0_kernels[values4-int64-2]": {"sha256":"e909a48f1d51c1a8af5814fd0d9ee5ec74302c9d87b94df79fb586c6c86678c3","json_bytes":153507}
+ }
+}

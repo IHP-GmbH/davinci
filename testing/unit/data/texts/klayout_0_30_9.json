@@ -1,0 +1,831 @@
+{
+ "dbu_per_um": 1000,
+ "top": "TOP",
+ "a_layer": [
+  1,
+  0
+ ],
+ "text_layer": [
+  63,
+  0
+ ],
+ "digest": "b0f270b04ca3d42ffc8df76b20b62d80630d9fb71248ce3a6c88712a9e97e78c",
+ "labels": [
+  [
+   1000,
+   1000,
+   "isolbox"
+  ],
+  [
+   3000,
+   1000,
+   "isolbox"
+  ],
+  [
+   5000,
+   1000,
+   "isolboxes"
+  ],
+  [
+   7000,
+   1000,
+   "isolbox"
+  ],
+  [
+   1000,
+   5000,
+   "M1_pin"
+  ],
+  [
+   3000,
+   5000,
+   "M2_pin"
+  ],
+  [
+   5000,
+   5000,
+   "M10_pin"
+  ],
+  [
+   7000,
+   5000,
+   "pin"
+  ],
+  [
+   1000,
+   9000,
+   "star*name"
+  ],
+  [
+   3000,
+   9000,
+   "starXname"
+  ]
+ ],
+ "shapes": [
+  [
+   500,
+   500,
+   1500,
+   1500
+  ],
+  [
+   2500,
+   500,
+   3500,
+   1500
+  ],
+  [
+   500,
+   4500,
+   1500,
+   5500
+  ]
+ ],
+ "command": "texts",
+ "klayout": "0.30.9",
+ "source": "group_11_drc_density_texts/variants_texts.py",
+ "answers": [
+  {
+   "var": 1,
+   "category": "layer_1_0",
+   "reference": "t.texts(\"isolbox\", as_boxes)",
+   "davinci": "t.texts(\"isolbox\", as_boxes)",
+   "note": "the IHP deck's own spelling, and a bare string is a GLOB",
+   "count": 3,
+   "rings": [
+    [
+     [
+      2999,
+      999
+     ],
+     [
+      2999,
+      1001
+     ],
+     [
+      3001,
+      1001
+     ],
+     [
+      3001,
+      999
+     ]
+    ],
+    [
+     [
+      6999,
+      999
+     ],
+     [
+      6999,
+      1001
+     ],
+     [
+      7001,
+      1001
+     ],
+     [
+      7001,
+      999
+     ]
+    ],
+    [
+     [
+      999,
+      999
+     ],
+     [
+      999,
+      1001
+     ],
+     [
+      1001,
+      1001
+     ],
+     [
+      1001,
+      999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 2,
+   "category": "layer_2_0",
+   "reference": "t.texts(text(\"isolbox\"), as_boxes)",
+   "davinci": "t.texts(text(\"isolbox\"), as_boxes)",
+   "note": "the same answer by an EXACT match, because the label has no metacharacter in it",
+   "count": 3,
+   "rings": [
+    [
+     [
+      2999,
+      999
+     ],
+     [
+      2999,
+      1001
+     ],
+     [
+      3001,
+      1001
+     ],
+     [
+      3001,
+      999
+     ]
+    ],
+    [
+     [
+      6999,
+      999
+     ],
+     [
+      6999,
+      1001
+     ],
+     [
+      7001,
+      1001
+     ],
+     [
+      7001,
+      999
+     ]
+    ],
+    [
+     [
+      999,
+      999
+     ],
+     [
+      999,
+      1001
+     ],
+     [
+      1001,
+      1001
+     ],
+     [
+      1001,
+      999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 3,
+   "category": "layer_3_0",
+   "reference": "t.texts(\"isolbox*\", as_boxes)",
+   "davinci": "t.texts(\"isolbox*\", as_boxes)",
+   "note": "the glob takes `isolboxes` as well",
+   "count": 4,
+   "rings": [
+    [
+     [
+      2999,
+      999
+     ],
+     [
+      2999,
+      1001
+     ],
+     [
+      3001,
+      1001
+     ],
+     [
+      3001,
+      999
+     ]
+    ],
+    [
+     [
+      4999,
+      999
+     ],
+     [
+      4999,
+      1001
+     ],
+     [
+      5001,
+      1001
+     ],
+     [
+      5001,
+      999
+     ]
+    ],
+    [
+     [
+      6999,
+      999
+     ],
+     [
+      6999,
+      1001
+     ],
+     [
+      7001,
+      1001
+     ],
+     [
+      7001,
+      999
+     ]
+    ],
+    [
+     [
+      999,
+      999
+     ],
+     [
+      999,
+      1001
+     ],
+     [
+      1001,
+      1001
+     ],
+     [
+      1001,
+      999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 4,
+   "category": "layer_4_0",
+   "reference": "t.texts(\"*_pin\", as_boxes)",
+   "davinci": "t.texts(\"*_pin\", as_boxes)",
+   "note": "",
+   "count": 3,
+   "rings": [
+    [
+     [
+      2999,
+      4999
+     ],
+     [
+      2999,
+      5001
+     ],
+     [
+      3001,
+      5001
+     ],
+     [
+      3001,
+      4999
+     ]
+    ],
+    [
+     [
+      4999,
+      4999
+     ],
+     [
+      4999,
+      5001
+     ],
+     [
+      5001,
+      5001
+     ],
+     [
+      5001,
+      4999
+     ]
+    ],
+    [
+     [
+      999,
+      4999
+     ],
+     [
+      999,
+      5001
+     ],
+     [
+      1001,
+      5001
+     ],
+     [
+      1001,
+      4999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 5,
+   "category": "layer_5_0",
+   "reference": "t.texts(\"M?_pin\", as_boxes)",
+   "davinci": "t.texts(\"M?_pin\", as_boxes)",
+   "note": "`?` is ONE character: M10_pin is out",
+   "count": 2,
+   "rings": [
+    [
+     [
+      2999,
+      4999
+     ],
+     [
+      2999,
+      5001
+     ],
+     [
+      3001,
+      5001
+     ],
+     [
+      3001,
+      4999
+     ]
+    ],
+    [
+     [
+      999,
+      4999
+     ],
+     [
+      999,
+      5001
+     ],
+     [
+      1001,
+      5001
+     ],
+     [
+      1001,
+      4999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 6,
+   "category": "layer_6_0",
+   "reference": "t.texts(\"M[12]_pin\", as_boxes)",
+   "davinci": "t.texts(\"M[12]_pin\", as_boxes)",
+   "note": "the third metacharacter",
+   "count": 2,
+   "rings": [
+    [
+     [
+      2999,
+      4999
+     ],
+     [
+      2999,
+      5001
+     ],
+     [
+      3001,
+      5001
+     ],
+     [
+      3001,
+      4999
+     ]
+    ],
+    [
+     [
+      999,
+      4999
+     ],
+     [
+      999,
+      5001
+     ],
+     [
+      1001,
+      5001
+     ],
+     [
+      1001,
+      4999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 7,
+   "category": "layer_7_0",
+   "reference": "t.texts(\"star*name\", as_boxes)",
+   "davinci": "t.texts(\"star*name\", as_boxes)",
+   "note": "GLOB: takes the label whose own name holds a `*` AND the one it matches by wildcard",
+   "count": 2,
+   "rings": [
+    [
+     [
+      2999,
+      8999
+     ],
+     [
+      2999,
+      9001
+     ],
+     [
+      3001,
+      9001
+     ],
+     [
+      3001,
+      8999
+     ]
+    ],
+    [
+     [
+      999,
+      8999
+     ],
+     [
+      999,
+      9001
+     ],
+     [
+      1001,
+      9001
+     ],
+     [
+      1001,
+      8999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 8,
+   "category": "layer_8_0",
+   "reference": "t.texts(text(\"star*name\"), as_boxes)",
+   "davinci": "t.texts(text(\"star*name\"), as_boxes)",
+   "note": "LITERAL: only the label whose name really holds a `*`. The one input where the two spellings differ",
+   "count": 1,
+   "rings": [
+    [
+     [
+      999,
+      8999
+     ],
+     [
+      999,
+      9001
+     ],
+     [
+      1001,
+      9001
+     ],
+     [
+      1001,
+      8999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 9,
+   "category": "layer_9_0",
+   "reference": "t.texts(as_boxes)",
+   "davinci": "t.texts(as_boxes)",
+   "note": "no pattern is every label",
+   "count": 10,
+   "rings": [
+    [
+     [
+      2999,
+      4999
+     ],
+     [
+      2999,
+      5001
+     ],
+     [
+      3001,
+      5001
+     ],
+     [
+      3001,
+      4999
+     ]
+    ],
+    [
+     [
+      2999,
+      8999
+     ],
+     [
+      2999,
+      9001
+     ],
+     [
+      3001,
+      9001
+     ],
+     [
+      3001,
+      8999
+     ]
+    ],
+    [
+     [
+      2999,
+      999
+     ],
+     [
+      2999,
+      1001
+     ],
+     [
+      3001,
+      1001
+     ],
+     [
+      3001,
+      999
+     ]
+    ],
+    [
+     [
+      4999,
+      4999
+     ],
+     [
+      4999,
+      5001
+     ],
+     [
+      5001,
+      5001
+     ],
+     [
+      5001,
+      4999
+     ]
+    ],
+    [
+     [
+      4999,
+      999
+     ],
+     [
+      4999,
+      1001
+     ],
+     [
+      5001,
+      1001
+     ],
+     [
+      5001,
+      999
+     ]
+    ],
+    [
+     [
+      6999,
+      4999
+     ],
+     [
+      6999,
+      5001
+     ],
+     [
+      7001,
+      5001
+     ],
+     [
+      7001,
+      4999
+     ]
+    ],
+    [
+     [
+      6999,
+      999
+     ],
+     [
+      6999,
+      1001
+     ],
+     [
+      7001,
+      1001
+     ],
+     [
+      7001,
+      999
+     ]
+    ],
+    [
+     [
+      999,
+      4999
+     ],
+     [
+      999,
+      5001
+     ],
+     [
+      1001,
+      5001
+     ],
+     [
+      1001,
+      4999
+     ]
+    ],
+    [
+     [
+      999,
+      8999
+     ],
+     [
+      999,
+      9001
+     ],
+     [
+      1001,
+      9001
+     ],
+     [
+      1001,
+      8999
+     ]
+    ],
+    [
+     [
+      999,
+      999
+     ],
+     [
+      999,
+      1001
+     ],
+     [
+      1001,
+      1001
+     ],
+     [
+      1001,
+      999
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 10,
+   "category": "layer_10_0",
+   "reference": "a.interacting(t.texts(\"isolbox\", as_boxes))",
+   "davinci": "a.interacting(t.texts(\"isolbox\", as_boxes))",
+   "note": "what Ant.h and NW.f1 do with them",
+   "count": 2,
+   "rings": [
+    [
+     [
+      2500,
+      500
+     ],
+     [
+      2500,
+      1500
+     ],
+     [
+      3500,
+      1500
+     ],
+     [
+      3500,
+      500
+     ]
+    ],
+    [
+     [
+      500,
+      500
+     ],
+     [
+      500,
+      1500
+     ],
+     [
+      1500,
+      1500
+     ],
+     [
+      1500,
+      500
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 11,
+   "category": "layer_11_0",
+   "reference": "a.not_interacting(t.texts(\"isolbox\", as_boxes))",
+   "davinci": "a.not_interacting(t.texts(\"isolbox\", as_boxes))",
+   "note": "",
+   "count": 1,
+   "rings": [
+    [
+     [
+      500,
+      4500
+     ],
+     [
+      500,
+      5500
+     ],
+     [
+      1500,
+      5500
+     ],
+     [
+      1500,
+      4500
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 12,
+   "category": "layer_12_0",
+   "reference": "a.interacting(t.texts(\"*_pin\", as_boxes))",
+   "davinci": "a.interacting(t.texts(\"*_pin\", as_boxes))",
+   "note": "",
+   "count": 1,
+   "rings": [
+    [
+     [
+      500,
+      4500
+     ],
+     [
+      500,
+      5500
+     ],
+     [
+      1500,
+      5500
+     ],
+     [
+      1500,
+      4500
+     ]
+    ]
+   ]
+  },
+  {
+   "var": 13,
+   "category": "layer_13_0",
+   "reference": "t.texts(\"nothing_here\", as_boxes)",
+   "davinci": "t.texts(\"nothing_here\", as_boxes)",
+   "note": "nothing matches",
+   "count": 0,
+   "rings": []
+  }
+ ]
+}

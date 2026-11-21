@@ -1,0 +1,26 @@
+{
+ "what": "expected answers of test_port_p3_payloads, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_expression_values_and_properties_match_oracle[!(A < 2) && A < 3-None]": [[[4000,0],[4000,1000],[5000,1000],[5000,0]]],
+  "test_expression_values_and_properties_match_oracle[A < 2 ? 1 : 0-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]]],
+  "test_expression_values_and_properties_match_oracle[A < 2 || A > 2-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_expression_values_and_properties_match_oracle[A == threshold-variables1]": [[[4000,0],[4000,1000],[5000,1000],[5000,0]]],
+  "test_expression_values_and_properties_match_oracle[scales(\"shape.area > 1\")-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]]],
+  "test_expression_values_and_properties_match_oracle[shape.bbox.width >= 1 && shape.perimeter > 4-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_expression_values_and_properties_match_oracle[shape.holes == 0-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]],[[4000,0],[4000,1000],[5000,1000],[5000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_expression_values_and_properties_match_oracle[skip(A == 2); 1-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_expression_values_and_properties_match_oracle[value('A') >= 2-None]": [[[4000,0],[4000,1000],[5000,1000],[5000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_expression_values_and_properties_match_oracle[value('S') == 'yes'-None]": [[[0,0],[0,1000],[2000,1000],[2000,0]]],
+  "test_expression_values_and_properties_match_oracle[value('absent') == 0-None]": [],
+  "test_expression_values_and_properties_match_oracle[var x = A * 2; x >= 4-None]": [[[4000,0],[4000,1000],[5000,1000],[5000,0]],[[7000,0],[7500,1500],[8000,0]]],
+  "test_filters_join_and_align_numeric_and_string_properties": [[2.0,"b"],[3.0,"z"]],
+  "test_pair_filters_are_native_and_match_preserved_rows[with_internal_angle-args4-kwargs4]": [0,3],
+  "test_pair_filters_are_native_and_match_preserved_rows[with_internal_angle-args5-kwargs5]": [1,2],
+  "test_pair_filters_are_native_and_match_preserved_rows[with_internal_angle-args7-kwargs7]": [3],
+  "test_pair_filters_are_native_and_match_preserved_rows[with_length-args0-kwargs0]": [0,1,2,3],
+  "test_pair_filters_are_native_and_match_preserved_rows[with_length-args2-kwargs2]": [0],
+  "test_pair_filters_are_native_and_match_preserved_rows[without_internal_angle-args6-kwargs6]": [1,3],
+  "test_pair_filters_are_native_and_match_preserved_rows[without_length-args1-kwargs1]": [1,2,3],
+  "test_pair_filters_are_native_and_match_preserved_rows[without_length-args3-kwargs3]": []
+ }
+}

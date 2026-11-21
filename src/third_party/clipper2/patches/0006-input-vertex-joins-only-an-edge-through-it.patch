@@ -1,0 +1,97 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -270,9 +270,9 @@ namespace Clipper2Lib {
+
+ 		void Split(Active& e, const Point64& pt);
+ 		inline void CheckJoinLeft(Active& e,
+-			const Point64& pt, bool check_curr_x = false);
++			const Point64& pt, bool check_curr_x = false, bool at_input_vertex = false);
+ 		inline void CheckJoinRight(Active& e,
+-			const Point64& pt, bool check_curr_x = false);
++			const Point64& pt, bool check_curr_x = false, bool at_input_vertex = false);
+ 	protected:
+ 		bool preserve_collinear_ = true;
+ 		bool reverse_solution_ = false;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -1377,8 +1377,8 @@ namespace Clipper2Lib {
+         if (contributing)
+         {
+           AddLocalMinPoly(*left_bound, *right_bound, left_bound->bot, true);
+-          if (!IsHorizontal(*left_bound))
+-            CheckJoinLeft(*left_bound, left_bound->bot);
++          if (!IsHorizontal(*left_bound))  // DAVINCI PATCH 0006: a local minimum is an input vertex
++            CheckJoinLeft(*left_bound, left_bound->bot, false, true);
+         }
+
+         while (right_bound->next_in_ael &&
+@@ -1392,7 +1392,7 @@ namespace Clipper2Lib {
+           PushHorz(*right_bound);
+         else
+         {
+-          CheckJoinRight(*right_bound, right_bound->bot);
++          CheckJoinRight(*right_bound, right_bound->bot, false, true);  // DAVINCI PATCH 0006
+           InsertScanline(right_bound->top.y);
+         }
+       }
+@@ -1957,8 +1957,8 @@ namespace Clipper2Lib {
+     }
+
+     InsertScanline(e->top.y);
+-    CheckJoinLeft(*e, e->bot);
+-    CheckJoinRight(*e, e->bot, true); // (#500)
++    CheckJoinLeft(*e, e->bot, false, true);  // DAVINCI PATCH 0006: e->bot is an input vertex
++    CheckJoinRight(*e, e->bot, true, true); // (#500)
+   }
+
+   Active* FindEdgeWithMatchingLocMin(Active* e)
+@@ -3015,8 +3015,19 @@ namespace Clipper2Lib {
+     }
+   }
+
++  // DAVINCI PATCH 0006 (patches/README.md): whether `pt` lies exactly on the
++  // line of edge `e` -- one 128-bit cross product of coordinate differences.
++  inline bool OnEdgeLine(const Point64& pt, const Active& e)
++  {
++    const __int128_t ax = static_cast<__int128_t>(e.top.x) - e.bot.x;
++    const __int128_t ay = static_cast<__int128_t>(e.top.y) - e.bot.y;
++    const __int128_t bx = static_cast<__int128_t>(pt.x) - e.bot.x;
++    const __int128_t by = static_cast<__int128_t>(pt.y) - e.bot.y;
++    return ax * by == ay * bx;
++  }
++
+   void ClipperBase::CheckJoinLeft(Active& e,
+-    const Point64& pt, bool check_curr_x)
++    const Point64& pt, bool check_curr_x, bool at_input_vertex)
+   {
+     Active* prev = e.prev_in_ael;
+     if (!prev ||
+@@ -3026,6 +3037,8 @@ namespace Clipper2Lib {
+     if ((pt.y < e.top.y + 2 || pt.y < prev->top.y + 2) &&
+       ((e.bot.y > pt.y) || (prev->bot.y > pt.y))) return; // avoid trivial joins
+
++    // DAVINCI PATCH 0006: an input vertex joins only an edge running through it
++    if (at_input_vertex && !OnEdgeLine(pt, *prev)) return;
+     if (check_curr_x)
+     {
+       if (PerpendicDistFromLineSqrd(pt, prev->bot, prev->top) > 0.25) return;
+@@ -3044,7 +3057,7 @@ namespace Clipper2Lib {
+   }
+
+   void ClipperBase::CheckJoinRight(Active& e,
+-    const Point64& pt, bool check_curr_x)
++    const Point64& pt, bool check_curr_x, bool at_input_vertex)
+   {
+     Active* next = e.next_in_ael;
+     if (!next ||
+@@ -3054,6 +3067,8 @@ namespace Clipper2Lib {
+     if ((pt.y < e.top.y +2 || pt.y < next->top.y +2) &&
+       ((e.bot.y > pt.y) || (next->bot.y > pt.y))) return; // avoid trivial joins
+
++    // DAVINCI PATCH 0006: an input vertex joins only an edge running through it
++    if (at_input_vertex && !OnEdgeLine(pt, *next)) return;
+     if (check_curr_x)
+     {
+       if (PerpendicDistFromLineSqrd(pt, next->bot, next->top) > 0.35) return;

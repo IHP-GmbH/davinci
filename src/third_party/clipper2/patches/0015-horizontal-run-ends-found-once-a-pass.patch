@@ -1,0 +1,177 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index 3d985682..a58862cf 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -62,6 +62,10 @@ namespace Clipper2Lib {
+ 		OutPt*	prev = nullptr;
+ 		OutRec* outrec;
+ 		HorzSegment* horz = nullptr;
++		// DAVINCI PATCH 0015: the horizontal run this point lies in, as found
++		// by the horizontal-join pass run_pass (ClipperBase::run_ends_[run_index])
++		uint32_t run_pass = 0;
++		uint32_t run_index = 0;
+ 
+ 		OutPt(const Point64& pt_, OutRec* outrec_): pt(pt_), outrec(outrec_) {
+ 			next = this;
+@@ -231,6 +235,7 @@ namespace Clipper2Lib {
+ 		uint64_t maxima_pair_steps = 0;  // DAVINCI PATCH 0012: active edges GetMaximaPair stepped over
+ 		uint64_t owner_steps = 0;  // DAVINCI PATCH 0013: owner links SetOwner's cycle check and the horizontal-join pass stepped over
+ 		uint64_t prev_hot_steps = 0;  // DAVINCI PATCH 0014: active edges GetPrevHotEdge stepped over, and edges relabelled
++		uint64_t run_steps = 0;  // DAVINCI PATCH 0015: points UpdateHorzSegment walked along horizontal runs, and points stamped
+ 	};
+ 	DavinciSweepCounts GetDavinciSweepCounts();
+ 	bool SetDavinciSweepChecks(bool enabled);
+@@ -275,6 +280,13 @@ namespace Clipper2Lib {
+ 		Active* GetPrevHotEdge(const Active& e);
+ 		void SwapOutrecs(Active& e1, Active& e2);
+ 		void UncoupleOutRec(Active ae);
++		// DAVINCI PATCH 0015: the ends of each horizontal run the running
++		// horizontal-join pass has walked, for every point of the run.
++		struct RunEnds { OutRec* outrec; OutPt* first; OutPt* last; };
++		std::vector<RunEnds> run_ends_;
++		uint32_t run_pass_ = 0;
++		uint64_t run_steps_ = 0;
++		bool UpdateHorzSegment(HorzSegment& hs, OutRec* outrec);
+ 		bool AelInXOrder() const;  // DAVINCI PATCH 0011: the hint's precondition (checks only)
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 03a438f1..70cd0f91 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -38,6 +38,7 @@ namespace Clipper2Lib {
+   static std::atomic<uint64_t> davinci_maxima_pair_steps{0};  // DAVINCI PATCH 0012
+   static std::atomic<uint64_t> davinci_owner_steps{0};  // DAVINCI PATCH 0013
+   static std::atomic<uint64_t> davinci_prev_hot_steps{0};  // DAVINCI PATCH 0014
++  static std::atomic<uint64_t> davinci_run_steps{0};  // DAVINCI PATCH 0015
+ 
+   bool SetDavinciSweepChecks(bool enabled)
+   {
+@@ -52,6 +53,7 @@ namespace Clipper2Lib {
+     counts.maxima_pair_steps = davinci_maxima_pair_steps.load(std::memory_order_relaxed);
+     counts.owner_steps = davinci_owner_steps.load(std::memory_order_relaxed);
+     counts.prev_hot_steps = davinci_prev_hot_steps.load(std::memory_order_relaxed);
++    counts.run_steps = davinci_run_steps.load(std::memory_order_relaxed);
+     return counts;
+   }
+ 
+@@ -2611,7 +2613,7 @@ namespace Clipper2Lib {
+     using_polytree_ = use_polytrees;
+     fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
+     sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
+-    insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = prev_hot_steps_ = 0;
++    insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = prev_hot_steps_ = run_steps_ = 0;
+     struct FlushCounts {  // the counts reach the totals on every way out
+       ClipperBase& c;
+       ~FlushCounts()
+@@ -2621,6 +2623,7 @@ namespace Clipper2Lib {
+         davinci_maxima_pair_steps.fetch_add(c.maxima_pair_steps_, std::memory_order_relaxed);
+         davinci_owner_steps.fetch_add(c.owner_steps_, std::memory_order_relaxed);
+         davinci_prev_hot_steps.fetch_add(c.prev_hot_steps_, std::memory_order_relaxed);
++        davinci_run_steps.fetch_add(c.run_steps_, std::memory_order_relaxed);
+       }
+     } flush{*this};
+     Reset();
+@@ -2677,28 +2680,80 @@ namespace Clipper2Lib {
+     return true;
+   }
+ 
+-  // DAVINCI PATCH 0013: the caller resolves hs.left_op's record (upstream:
+-  // GetRealOutRec(op->outrec) here) -- ConvertHorzSegsToJoins, through a memo.
+-  inline bool UpdateHorzSegment(HorzSegment& hs, OutRec* outrec)
++  // DAVINCI PATCH 0015: upstream's walks from a segment's point to the two
++  // ends of the horizontal run it lies in (opP back, opN forward). The
++  // horizontal outline of a row of boxes is one run of many points with a
++  // trial segment at nearly every point, and each segment walked the whole
++  // run (CHAIN: 150 M steps at 10,000 boxes; abutting rows: 1.8 G at 30,000).
++  // Where a walk stops does not depend on where it starts, for every start in
++  // the run: with edges it stops at opZ / opA (fixed by the record) or where
++  // the run's y ends; without edges, where the run's y ends -- unless the
++  // whole ring lies at that y and the walk stops short of wrapping onto its
++  // own start, which depends on the start. So once a walk has found both
++  // ends, every point between them has the same two ends: they are recorded
++  // (run_ends_, for this pass and this record) and every point of the run is
++  // stamped with the record. The pass changes no OutPt link (only OutPt::horz
++  // and the segment), so a point stamped in this pass reads its ends at once.
++  // A ring wholly at one y without edges is walked as upstream each time.
++  // The test-only checks walk anyway and compare.
++  // (The caller resolves hs.left_op's record -- DAVINCI PATCH 0013.)
++  bool ClipperBase::UpdateHorzSegment(HorzSegment& hs, OutRec* outrec)
+   {
+     OutPt* op = hs.left_op;
+     bool outrecHasEdges = outrec->front_edge;
+     int64_t curr_y = op->pt.y;
+     OutPt* opP = op, * opN = op;
+-    if (outrecHasEdges)
++    const bool memo = fast_sweep_ && run_pass_ != UINT32_MAX;
++    if (memo && op->run_pass == run_pass_ && run_ends_[op->run_index].outrec == outrec)
+     {
+-      OutPt* opA = outrec->pts, * opZ = opA->next;
+-      while (opP != opZ && opP->prev->pt.y == curr_y)
+-        opP = opP->prev;
+-      while (opN != opA && opN->next->pt.y == curr_y)
+-        opN = opN->next;
++      opP = run_ends_[op->run_index].first;
++      opN = run_ends_[op->run_index].last;
++      if (sweep_checks_)
++      {
++        OutPt* p = op, * n = op;
++        if (outrecHasEdges)
++        {
++          OutPt* opA = outrec->pts, * opZ = opA->next;
++          while (p != opZ && p->prev->pt.y == curr_y) p = p->prev;
++          while (n != opA && n->next->pt.y == curr_y) n = n->next;
++        }
++        else
++        {
++          while (p->prev != n && p->prev->pt.y == curr_y) p = p->prev;
++          while (n->next != p && n->next->pt.y == curr_y) n = n->next;
++        }
++        if (p != opP || n != opN) ++check_violations_;
++      }
+     }
+     else
+     {
+-      while (opP->prev != opN && opP->prev->pt.y == curr_y)
+-        opP = opP->prev;
+-      while (opN->next != opP && opN->next->pt.y == curr_y)
+-        opN = opN->next;
++      if (outrecHasEdges)
++      {
++        OutPt* opA = outrec->pts, * opZ = opA->next;
++        while (opP != opZ && opP->prev->pt.y == curr_y)
++          { opP = opP->prev; ++run_steps_; }
++        while (opN != opA && opN->next->pt.y == curr_y)
++          { opN = opN->next; ++run_steps_; }
++      }
++      else
++      {
++        while (opP->prev != opN && opP->prev->pt.y == curr_y)
++          { opP = opP->prev; ++run_steps_; }
++        while (opN->next != opP && opN->next->pt.y == curr_y)
++          { opN = opN->next; ++run_steps_; }
++      }
++      if (memo && (outrecHasEdges || opP->prev->pt.y != curr_y))
++      {
++        const uint32_t index = static_cast<uint32_t>(run_ends_.size());
++        run_ends_.push_back(RunEnds{outrec, opP, opN});
++        for (OutPt* x = opP; ; x = x->next)
++        {
++          x->run_pass = run_pass_;
++          x->run_index = index;
++          ++run_steps_;
++          if (x == opN) break;
++        }
++      }
+     }
+     bool result =
+       SetHorzSegHeadingForward(hs, opP, opN) &&
+@@ -2741,6 +2796,8 @@ namespace Clipper2Lib {
+   void ClipperBase::ConvertHorzSegsToJoins()
+   {
+     ++real_stamp_;  // DAVINCI PATCH 0013: a new pass, every memo stale
++    if (run_pass_ != UINT32_MAX) ++run_pass_;  // DAVINCI PATCH 0015: likewise (at the last stamp, no more memo)
++    run_ends_.clear();
+     auto j = std::count_if(horz_seg_list_.begin(),
+       horz_seg_list_.end(),
+       [this](HorzSegment& hs) {

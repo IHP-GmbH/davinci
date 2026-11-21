@@ -1,0 +1,13 @@
+{
+ "klayout": "0.30.9",
+ "note": "klayout.db: Region of PolygonWithProperties {w}; merged(False, min_wc, True) with min_wc 0 (count 1) and 2 (count 2: coverage of two or more; min_wc 1 answers the union as 0 does); interacting(argument, 1, 1) and interacting(argument, 2, 2**31 - 1). Coordinates in dbu.",
+ "merge_rows": [[[200, 200], [205, 205]], [[0, 0], [10, 0], [10, 10], [0, 10]], [[5, 5], [20, 5], [20, 20], [5, 20]], [[40, 0], [50, 0], [50, 10], [40, 10]], [[42, 2], [48, 2], [48, 8], [42, 8]]],
+ "merge_w": [100.0, 1.0, 7.0, 3.0, 9.0],
+ "subject": [[[200, 200], [205, 205]], [[0, 0], [10, 0], [10, 10], [0, 10]], [[30, 0], [40, 0], [40, 10], [30, 10]], [[60, 0], [70, 0], [70, 10], [60, 10]]],
+ "argument": [[[35, 5], [45, 5], [45, 15], [35, 15]], [[55, 5], [62, 5], [62, 15], [55, 15]], [[68, 5], [75, 5], [75, 15], [68, 15]]],
+ "merged_1": [{"bbox": [0, 0, 20, 20], "area": 300, "w": 7.0}, {"bbox": [40, 0, 50, 10], "area": 100, "w": 9.0}],
+ "merged_2": [{"bbox": [5, 5, 10, 10], "area": 25, "w": 7.0}, {"bbox": [42, 2, 48, 8], "area": 36, "w": 9.0}],
+ "interacting_1_1": [[30, 0, 40, 10]],
+ "interacting_2_up": [[60, 0, 70, 10]],
+ "subject_count_klayout": 3
+}

@@ -1,0 +1,496 @@
+# Davinci CI -- lint (flake8, pylint), ONE build, the correctness suite in
+# one session, the documentation, and then the PDK decks.
+#
+# WHAT THIS CAN AND CANNOT RUN. The correctness suite builds its own GDS
+# and OASIS fixtures into a temp directory, so it needs no corpus and
+# runs anywhere. The benchmark tree under testing/performance/ does need
+# real layouts and is NOT collected here.
+#
+# NOTHING SKIPS, NOTHING IS DESELECTED BUT THE DEVICE. A run of testing/
+# reports ZERO skipped tests and the guard below fails on any; the
+# device-only cases are deselected because the device is a property of the
+# run (`--device`, default cpu). The reference implementation arrives as
+# the `klayout` wheel from requirements-test.txt, so every fixture is
+# unconditionally available.
+#
+# THE WHOLE SUITE, ONCE. The engine has one compute route, the C++ one, so
+# the suite runs in ONE pytest session on the CPU, which is what a user's
+# run and every deck run take; a step checks that the default device on
+# this runner is the CPU. No GPU framework is installed anywhere here, and
+# the device tests (testing/gpu/) are not collected on a CPU run.
+#
+# BUILT ONCE PER CONTENT, NEVER PER JOB. The engine used to be compiled in
+# every job that needed it -- five times a push at ~55 s each, here and in
+# the deck repositories. Now the `build` job is the ONLY builder:
+# .github/ci/build_cache.py keys a build on the CONTENT of its inputs (the
+# git object ids of python/, src/ and LICENSE plus the compiler,
+# interpreter and build-requirement versions -- never a timestamp: a reused
+# build tree that setuptools thought current has shipped stale code here
+# before), reuses the wheel of that key from a cache folder on the runner
+# host when it exists, and otherwise builds it once, through ccache and a
+# cache of Cython's generated C++, so only what changed is compiled. Every
+# other job installs that wheel, verified by sha256, into a venv of its
+# own. A green run PUBLISHES it, and only a published build is installed by
+# a deck run -- which never compiles.
+#
+# THE RUNNERS ARE SELF-HOSTED AND PERSISTENT, so what a hosted runner needs
+# is pure cost here: no `cache: pip` (the interpreter in the runner's tool
+# cache already holds every requirement), and the build cache is a plain
+# folder on the host, $HOME/.cache/davinci-ci, outside every checkout.
+#
+# AND EVERY JOB RUNS ON THE SELF-HOSTED RUNNER, ONLY (user directive
+# 2026-09-27). A hosted runner is never assigned to this private org
+# repository, so a job that names one does not run somewhere else, it does
+# not run. The step `Self-hosted runner only` refuses any `runs-on` that is
+# not exactly the self-hosted label set, in every workflow of this tree.
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to the same ref makes the previous run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # LINT: flake8 (py3.12, as it always ran), pylint --errors-only
+  # (py3.14, pinned), and the self-hosted-runner check. None needs the
+  # engine built, so this starts at once, beside the build.
+  lint:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04). Every job in these
+    # workflows runs on the shared self-hosted runner, and an
+    # unguarded pull_request trigger hands that machine to whatever
+    # code an outside fork proposes. Same-repo PRs and pushes are
+    # unaffected; a fork PR simply runs nothing until a maintainer
+    # takes the change onto a branch of this repository.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: lint
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Config is .flake8 at the repo root: E501 is extended-ignored, and
+      # `extend-ignore` is deliberate -- plain `ignore` would REPLACE
+      # flake8's defaults and turn W503 back on, which this code breaks
+      # against throughout.
+      # `nice` here and on pylint: lint runs beside the build, on the same
+      # CPUs, and the build is what every later job waits for. Lint is not
+      # waited for until the publish, after the whole suite.
+      - name: flake8
+        run: |
+          python -m pip install --quiet flake8
+          nice -n 10 python -m flake8 python/davinci testing
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet -r requirements-test.txt
+          python -m pip install --quiet "pylint==4.0.9" "astroid==4.0.4"
+
+      # PYLINT, ERRORS ONLY: what the code MEANS -- a name used before it is
+      # assigned, a method called on an object that has none, an attribute
+      # assigned outside `__slots__`. It reads the source, so the extensions
+      # are declared rather than built. PINNED, because a new pylint release
+      # adds checks, and a check that arrives on its own is not a regression
+      # in this code; raise the pins in a commit of their own. `-j 4`: the
+      # modules are checked in four processes, the same messages.
+      - name: pylint (errors only)
+        run: |
+          nice -n 10 python -m pylint --errors-only -j 4 \
+            --extension-pkg-allow-list=davinci._core,davinci._kernel \
+            --ignored-modules=davinci._core,davinci._kernel \
+            python/davinci
+
+      # EVERY JOB ON THE SELF-HOSTED RUNNER, AND NOTHING ELSE (user
+      # directive 2026-09-27; see the header). THE KEY IS ASSEMBLED, NOT
+      # WRITTEN OUT: a scan that greps for a word it contains matches
+      # ITSELF.
+      - name: Self-hosted runner only
+        if: always()
+        run: |
+          python - <<'PY'
+          import glob
+          import sys
+
+          key = "runs-" + "on:"
+          want = "[self-hosted, linux, x64]"
+          bad = []
+          for wf in glob.glob(".github/workflows/*.yml"):
+              for line in open(wf, encoding="utf-8").read().splitlines():
+                  if line.lstrip().startswith("#") or key not in line:
+                      continue
+                  if line.split(key, 1)[1].strip() != want:
+                      bad.append(f"{wf}: names a runner other than the "
+                                 f"self-hosted set -- {line.strip()}")
+          if bad:
+              sys.exit("a workflow would put a hosted runner into CI:\n  "
+                       + "\n  ".join(bad))
+          print("every job names the self-hosted runner")
+          PY
+
+  # THE ONE BUILD. Reuses the wheel of this content when the cache has it
+  # (nothing compiles), else builds it once into the cache's staging area.
+  # It also fingerprints the documentation (see `docs`) and names what a
+  # deck run would test (the deck key, see `decks`).
+  #
+  # ON A PULL REQUEST every job checks out the same commit, the merge
+  # commit `actions/checkout` takes by default (`github.sha`), and that is
+  # also the commit the decks are given: what is built is what is tested.
+  build:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04); see `lint`.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: build
+    runs-on: [self-hosted, linux, x64]
+    outputs:
+      build_id: ${{ steps.build.outputs.build_id }}
+      cache: ${{ steps.build.outputs.cache }}
+      docs_key: ${{ steps.docs.outputs.docs_key }}
+      docs_hit: ${{ steps.docs.outputs.docs_hit }}
+      deck_key: ${{ steps.deck.outputs.deck_key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Show the toolchain
+        run: |
+          c++ --version | head -1
+          python -c "import sys; print(sys.version)"
+
+      # FROM THE FILE, so a green CI run and a green local run mean the
+      # same thing.
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet -r requirements-test.txt
+
+      # HIT: the wheel of this exact content is in the cache -- nothing
+      # compiles. MISS: one build, every object through ccache and the
+      # generated C++ through its own content cache, so a push that changes
+      # one file compiles that file. The log says which, with ccache's
+      # counts.
+      - name: Build the engine once (or reuse the build of this content)
+        id: build
+        run: |
+          python .github/ci/build_cache.py build --cache "$HOME/.cache/davinci-ci" \
+            --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME"
+
+      # The fingerprint of what the documentation is made of; when a green
+      # docs build of it exists, `docs` is skipped (see that job).
+      - name: Documentation fingerprint
+        id: docs
+        run: python .github/ci/build_cache.py docs-hit --cache "$HOME/.cache/davinci-ci"
+
+      # WHAT A DECK RUN WOULD TEST: this build and what a deck takes from
+      # the checkout besides it (the requirements, the build cache helper,
+      # pdk_regressions.yml). NOT a diff against the previous push: a
+      # cancelled or red run between two pushes would make "unchanged since
+      # the previous push" true of an engine no deck has ever run. Each deck
+      # leg asks the cache whether a run of its deck has passed on this key
+      # (a deck run records its verdict there itself) and dispatches when
+      # none has.
+      - name: Deck key
+        id: deck
+        run: |
+          python .github/ci/build_cache.py deck-key --build-id "${{ steps.build.outputs.build_id }}"
+
+  # THE WHOLE SUITE, ONE SESSION, from the one build.
+  suite:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04); see `lint`.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: suite
+    needs: build
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet -r requirements-test.txt
+          python -c "import klayout; print('klayout', klayout.__version__)"
+
+      # The build job's wheel, sha256 checked against its manifest and its
+      # source id against this checkout, into a venv of this job's own (on
+      # top of the interpreter's packages); the venv's bin/ goes first on
+      # PATH for every later step. Nothing compiles here.
+      - name: Install the build
+        run: |
+          python .github/ci/build_cache.py install --cache "$HOME/.cache/davinci-ci" \
+            --build-id "${{ needs.build.outputs.build_id }}" --venv "$RUNNER_TEMP/dv"
+
+      # FROM A NEUTRAL DIRECTORY, deliberately. Importing from inside
+      # python/ picks up the source tree instead of the installed package,
+      # which hides a broken install until much later.
+      - name: Import check
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import davinci; print(davinci.__version__, davinci.__file__)"
+          python -c "import davinci; print(davinci.__all__)"
+
+      # THE DEFAULT DEVICE IS THE CPU. The session below names no device,
+      # and the deck runs this CI dispatches name none either: both take
+      # the settings' default, which is the CPU unless DAVINCI_DEVICE in the
+      # runner's environment says otherwise. This step refuses such an
+      # environment rather than test a GPU run under the CPU's name.
+      - name: The default device
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import davinci; d = davinci.settings.device; print('default device', d); assert d == 'cpu', d"
+
+      # ONE SESSION, ONE WORKER PER CPU OF THE RUNNER. The pool is sized
+      # here rather than by the suite's own `-n auto`, which counts the CPUs
+      # IDLE at the moment it starts: on this shared runner that sample can
+      # fall while the docs job's parallel Sphinx build is running and give
+      # a fraction of the CPUs for the whole run. Here it is every CPU this
+      # job may use (`nproc` honours the runner's CPU set), capped by memory
+      # at the suite's own reservation per worker (1.5 GiB, three quarters of
+      # what is available -- the numbers testing/conftest.py uses), with
+      # `--dist loadfile` (what `-n auto` selects: a file stays whole on one
+      # worker, so a module-scoped fixture is built once). A runner too short
+      # for two workers falls back to the suite's own `-n auto`.
+      #
+      # The step calls `python -m pytest` with the venv's interpreter, NOT
+      # a bare `pytest`: the venv holds the build but not pytest, so a bare
+      # `pytest` is the interpreter's own script, whose interpreter would
+      # import whatever davinci its site-packages hold.
+      #
+      # `--worker-threads 1`: one engine thread per worker. On a host other
+      # work shares, a worker's second thread is descheduled at its pool's
+      # barrier; twice the workers at one thread each finish sooner.
+      #
+      # `--durations=10` only prints the ten slowest tests, where the next
+      # minute of this job is to be found.
+      #
+      # The output streams into the log as it is written (`tee`), so a run
+      # stopped by `timeout-minutes` still shows where it was. `shell: bash`
+      # runs with pipefail: pytest's exit code is the step's, not tee's.
+      - name: Unit suite
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          cpus=$(nproc)
+          avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+          by_mem=$(( ${avail_kb:-0} * 3 / 4 / (1536 * 1024) ))
+          workers=$(( cpus < by_mem ? cpus : by_mem ))
+          echo "worker pool: $workers ($cpus CPUs, $by_mem by memory)"
+          if [ "$workers" -ge 2 ]; then
+            pool=(-n "$workers" --dist loadfile)
+          else
+            pool=(-n auto)
+          fi
+          python -m pytest testing -q -ra "${pool[@]}" --worker-threads 1 \
+            --junitxml=junit.xml --durations=10 2>&1 | tee pytest.txt
+
+      # A SUITE THAT SHRINKS IS NOT A SUITE THAT PASSES. This reads
+      # pytest's own summary line. THE BAR IS ZERO SKIPS. AND THERE IS A
+      # FLOOR: SUITE_FLOOR is how many tests the whole cpu suite RAN when
+      # this line was last touched. Growth is free. Shrinkage fails, and the
+      # honest way through is to lower the number IN THE COMMIT THAT REMOVES
+      # THE TESTS, where a reviewer sees both halves. An xfail is a test
+      # that ran.
+      - name: Refuse a silently shrinking suite
+        if: always()
+        env:
+          # 1.3.1: `pytest testing --collect-only -q` on a cpu run with torch
+          # not installed collects 34,908 (7,774 deselected); every one runs
+          # (passed or xfailed) when the suite is green.
+          SUITE_FLOOR: "34908"
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import sys
+
+          expected = int(os.environ["SUITE_FLOOR"])
+          try:
+              text = open("pytest.txt", encoding="utf-8").read()
+          except OSError:
+              sys.exit("pytest produced no output at all")
+
+
+          def count(word):
+              """How many tests pytest reported in this state."""
+              m = re.search(r"(\d+) " + word, text)
+              return int(m.group(1)) if m else 0
+
+
+          problems = []
+          passed, skipped = count("passed"), count("skipped")
+          reasons = re.findall(r"^SKIPPED \[(\d+)\] .*?: (.*)$", text, re.M)
+          ran = passed + count("xfailed") + count("xpassed")
+          print(f"{passed} passed, {count('xfailed')} xfailed, "
+                f"{skipped} skipped -- {ran} ran (floor {expected})")
+          if passed == 0:
+              problems.append("no tests passed -- nothing was actually run")
+          if skipped:
+              problems.append("\n".join(
+                  [f"{skipped} tests skipped; this suite skips nothing:"]
+                  + [f"  {n}: {why}" for n, why in reasons]))
+          if ran < expected:
+              problems.append(
+                  f"{ran} tests ran, but the suite is {expected} or more. It "
+                  f"is running less than it did -- find what stopped being "
+                  f"collected, or lower SUITE_FLOOR in the commit that "
+                  f"removed the tests.")
+          if problems:
+              sys.exit("\n".join(problems))
+          print("zero skipped and floor ok")
+          PY
+
+      # The junit file and the whole console output.
+      # A DIAGNOSTIC, not a check: a failed upload (the account's artifact
+      # storage quota, 2026-11-13 on) must not fail the job and so stop the
+      # publish of a build whose every check passed -- the PDK decks install
+      # only a published build.
+      - name: Upload test results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit
+          retention-days: 5
+          path: |
+            junit.xml
+            pytest.txt
+
+  # THE DOCUMENTATION BUILDS, WITH WARNINGS AS ERRORS -- WHEN IT CHANGED.
+  # docs/ is a Sphinx site whose API reference is generated from the
+  # engine's docstrings. The build job fingerprints what the site is made
+  # of: the docs/ tree, the docstrings and signatures of every module
+  # (extracted from the source by syntax tree, so an edit inside a function
+  # body alone does not count, while __all__, class bases, decorators and
+  # module-level names do), and the sphinx and extension versions. A
+  # fingerprint that already built green is not built again; anything else
+  # builds here from the one engine build, with the same strictness as the
+  # local `docs` gate.
+  docs:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04); see `lint`.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.build.outputs.docs_hit != 'true'
+    name: docs
+    needs: build
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet -r requirements-test.txt
+
+      - name: Install the build
+        run: |
+          python .github/ci/build_cache.py install --cache "$HOME/.cache/davinci-ci" \
+            --build-id "${{ needs.build.outputs.build_id }}" --venv "$RUNNER_TEMP/dv"
+
+      # -W turns every warning into a failure and -n (nitpicky) makes an
+      # unresolved cross reference a warning. `-j auto` only spreads the
+      # read and write phases over the cores.
+      #
+      # NOT niced, unlike lint: this runs while the suite keeps every CPU
+      # busy, so a niced build would get a tenth of a CPU and could outlast
+      # the suite -- and the publish waits for both.
+      - name: Build the documentation
+        run: python -m sphinx -W -n -j auto -b html docs docs/_build/html
+
+      # Every `.. doctest::` / `>>>` example in the docs runs against the
+      # build, on the small layouts docs/fixtures/make_doc_fixtures.py writes
+      # (715 examples at 1.3.0). They run in a scratch folder so the checkout
+      # stays clean.
+      - name: Run the documentation's examples (doctest)
+        run: |
+          mkdir -p "$RUNNER_TEMP/doctest" && cd "$RUNNER_TEMP/doctest"
+          python "$GITHUB_WORKSPACE/docs/fixtures/make_doc_fixtures.py"
+          python -m sphinx -b doctest -d "$RUNNER_TEMP/doctest/.doctrees" "$GITHUB_WORKSPACE/docs" "$RUNNER_TEMP/doctest/out"
+
+      - name: Record this fingerprint as green
+        run: |
+          python .github/ci/build_cache.py docs-record --cache "$HOME/.cache/davinci-ci" \
+            --key "${{ needs.build.outputs.docs_key }}" --commit "$GITHUB_SHA"
+
+      # A DIAGNOSTIC, not a check: a failed upload (the account's artifact
+      # storage quota, 2026-11-13 on) must not fail the job and so stop the
+      # publish of a build whose every check passed -- the PDK decks install
+      # only a published build.
+      - name: Upload the site
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-html
+          retention-days: 5
+          path: docs/_build/html
+
+  # PUBLISH THE BUILD -- ONLY WHEN EVERYTHING IS GREEN. The staged wheel
+  # moves to the cache's published builds, and on a push the branch's
+  # `latest` pointer moves to it. A deck run installs a published build and
+  # nothing else.
+  #
+  # `!cancelled()`, not `always()`: a skipped `docs` must not stop this
+  # (hence a status function at all, with every result checked below), but
+  # a run superseded by a newer push publishes and dispatches nothing.
+  publish:
+    if: >-
+      !cancelled()
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.build.result == 'success' && needs.lint.result == 'success'
+      && needs.suite.result == 'success'
+      && (needs.docs.result == 'success' || needs.docs.result == 'skipped')
+    name: publish the build
+    needs: [build, lint, suite, docs]
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/ci
+
+      - name: Publish
+        env:
+          BUILD_ID: ${{ needs.build.outputs.build_id }}
+          BRANCH: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          python3 .github/ci/build_cache.py publish --cache "$HOME/.cache/davinci-ci" \
+            --build-id "$BUILD_ID" ${BRANCH:+--branch "$BRANCH"}
+
+  # THE PDK DECKS, AFTER THE PUBLISH -- so a deck run never races the build
+  # it installs. Each deck runs unless a run of it has already passed on
+  # this deck key; a CI run started by hand runs all three regardless (an
+  # empty key).
+  #
+  # `davinci_ref` IS `github.sha`, THE COMMIT THIS RUN BUILT -- on a pull
+  # request the merge commit, which a deck checks out by its sha. The PR's
+  # head would be a different source whenever the base has moved a build
+  # input since the branch point, and no build of it would exist.
+  decks:
+    if: "!cancelled() && needs.publish.result == 'success'"
+    name: PDK regressions
+    needs: [build, publish]
+    uses: ./.github/workflows/pdk_regressions.yml
+    with:
+      davinci_ref: ${{ github.sha }}
+      deck_key: ${{ github.event_name != 'workflow_dispatch' && needs.build.outputs.deck_key || '' }}
+    secrets: inherit

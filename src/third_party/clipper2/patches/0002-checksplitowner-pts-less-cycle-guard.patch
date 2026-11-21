@@ -1,0 +1,27 @@
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 99afaf4..1c6a3ce 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -2943,9 +2943,19 @@ namespace Clipper2Lib {
+     // nb: use indexing (not an iterator) in case 'splits' is modified inside this loop (#1029)
+     for (size_t idx = 0; idx < splits->size(); ++idx)
+     {
+-      OutRec* split = (*splits)[idx]; 
+-      if (!split->pts && split->splits &&
+-        CheckSplitOwner(outrec, split->splits)) return true; //#942
++      OutRec* split = (*splits)[idx];
++      if (!split->pts && split->splits && split->recursive_split != outrec)
++      {
++        // #942: merged-away split records may form cycles through their
++        // `splits` lists. Reuse recursive_split as an active-stack token
++        // before descending, then restore its previous value so shared
++        // acyclic subgraphs may still be revisited through another branch.
++        OutRec* prev = split->recursive_split;
++        split->recursive_split = outrec;
++        const bool split_owned = CheckSplitOwner(outrec, split->splits);
++        split->recursive_split = prev;
++        if (split_owned) return true;
++      }
+       split = GetRealOutRec(split);
+       if (!split || split == outrec || split->recursive_split == outrec) continue;
+       split->recursive_split = outrec; // prevent infinite loops

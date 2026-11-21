@@ -1,0 +1,91 @@
+# {{ rule }} -- {{ command }} :: {{ command_variant }}  [{{ tech }}]
+# Flat quick deck, generated from one row of the distinct KLayout deck commands.
+# ONE case: one command, one sample layout, and only the layers the check
+# needs are touched. Rendered from dv_template.py.j2 -- edit the template,
+# never a render. Mirrors kl_template.drc.j2 phase for phase so the PCF
+# lines of the two engines line up.
+#
+# Jinja context: identical to the kl template, except the check comes in
+# as dv_check -- the FULL check implementation as a multi-line code block
+# over a (and b), real values inlined, ending with the violation layer
+# assigned to `viol`. The report goes to report_path via the
+# engine's own writer (davinci.report -> Report.add_output -> save);
+# unlike the KLayout side, write_s here INCLUDES the file write. The API
+# surface follows davinci/docs/SYNTAX.md and the landed flat command
+# set; if a landed name differs, fix the template, not the renders.
+#
+# THREE NAMES CORRECTED 2026-08-27 against the engine, because the
+# template had been written against a planned surface:
+#   layout.polygons(l, d)  -> layout.read_layer(l, d)   (_core.pyx)
+#   .count                 -> .size                     (layer.py; there
+#                                                        is no `count`)
+#   davinci.report(p, layout, ...) -> ..., layout.core, ...
+#       Report.__cinit__ is typed `Layout layout not None` -- the CYTHON
+#       Layout -- and davinci.Layout is a wrapper that forwards. The
+#       wrapper must be unwrapped or the constructor refuses it.
+# rep.save(hierarchical=True) is CORRECT as written: the flag picks the
+# WRITER (hierarchical = multi-processed), not a property of the subject.
+
+import os
+import time
+
+import davinci
+
+# DEVICE -- the campaign's standing convention, wired here by the first
+# unit that needed it. `davinci.settings` is the engine's ONLY
+# configuration surface and it reads NO environment variables by design;
+# settings.py says so and gives the reason: a run's behaviour must be
+# visible in the script that produced it. A deck IS that script, so the
+# harness's device knob becomes an explicit setting HERE, never in the
+# engine. Two details are load-bearing:
+#   * the API word is "gpu". settings.device REFUSES a vendor's name
+#     for the device (ValueError), so "cuda" is translated here;
+#   * it is set BEFORE the layout is opened, as settings.py advises.
+# The PCF line makes the run self-attesting -- a device that is only
+# labelled by the harness, and never read back out of the engine's own
+# setting, is not a measurement.
+_dev = os.environ.get("DAVINCI_DEVICE", "cpu").strip().lower()
+davinci.settings.device = "gpu" if _dev in ("gpu", "cuda") else "cpu"
+print(f"PCF device={davinci.settings.device}")
+
+t0 = time.time()
+layout = davinci.Layout("{{ layout_path }}")
+a = layout.read_layer({{ l1 }}, {{ d1 }})
+print(f"PCF read_s={time.time() - t0:.3f}")
+print(f"PCF polygons_1={a.size} expected_1={{ p1 }}")
+{% if l2 is defined and l2 is not none %}
+b = layout.read_layer({{ l2 }}, {{ d2 }})
+print(f"PCF polygons_2={b.size} expected_2={{ p2 }}")
+{% endif %}
+{% if extra_setup %}
+
+{{ extra_setup }}
+{% endif %}
+
+t1 = time.time()
+{{ dv_check }}
+print(f"PCF check_s={time.time() - t1:.3f}")
+print(f"PCF violations={viol.size}")
+
+t2 = time.time()
+rep = davinci.report("{{ report_path }}", layout.core, title="{{ rule }}")
+t2a = time.time()
+rep.add_output(viol, "{{ rule }}", "{{ command }} :: {{ command_variant }}")
+t2b = time.time()
+rep.save(hierarchical=True)  # the multi-processed hierarchical writer
+t2c = time.time()
+# THE WRITE PATH, SPLIT. One term was hiding two unrelated costs.
+# add_output is EAGERLY SERIALISING (_core.pyx:849): it formats every item
+# and writes it to a side file as it is called. save() then writes the real
+# header into the 1 MiB pad reserved at construction and PROMOTES that file
+# by rename -- no byte copy -- whenever the header fits
+# (lyrdb_dump.cpp:945-979). So register_s is the FORMATTING term, and a
+# save_s of seconds rather than milliseconds is itself a finding: it means
+# the pad overflowed and the whole-file copy fallback fired.
+# write_s keeps its old meaning (the sum), so every number measured before
+# this split stays comparable with every number measured after it.
+print(f"PCF report_init_s={t2a - t2:.3f}")
+print(f"PCF register_s={t2b - t2a:.3f}")
+print(f"PCF save_s={t2c - t2b:.3f}")
+print(f"PCF write_s={t2c - t2:.3f}")
+print(f"PCF total_s={time.time() - t0:.3f}")

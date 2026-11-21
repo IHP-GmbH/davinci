@@ -1,0 +1,59 @@
+{
+ "_source": {
+  "kernel": "side_projects/interact_bench/interact.py",
+  "note": "Generated ONCE from the external bench kernel. If davinci disagrees, that is the finding -- investigate it, do not regenerate.",
+  "samples": "1% per layer, tracked in testing/unit/data"
+ },
+ "m1xm2": {
+  "labelled_1": 8823,
+  "labelled_2": 8809,
+  "labels_digest": "5d9931405b648ab5814b274efd76f852",
+  "n_components": 8584,
+  "pairs": 9050,
+  "pairs_digest": "ea301496c2e9cd920e8402b9b5c56652"
+ },
+ "m1xm4": {
+  "labelled_1": 3121,
+  "labelled_2": 2018,
+  "labels_digest": "814f238587de40da5ca5c9ea32e7159f",
+  "n_components": 1935,
+  "pairs": 3204,
+  "pairs_digest": "14e684bc42e8f53d7b1aa354fa682fbe"
+ },
+ "m2xm4": {
+  "labelled_1": 1889,
+  "labelled_2": 1413,
+  "labels_digest": "5b808347bd45956862a9d9df82de9182",
+  "n_components": 1405,
+  "pairs": 1898,
+  "pairs_digest": "adba239e070be8245c707a6c725d2d90"
+ },
+ "m4xno2": {
+  "labelled_1": 115,
+  "labelled_2": 113,
+  "labels_digest": "0817b8c5f5f88ea36017f6352534ebe4",
+  "n_components": 111,
+  "pairs": 117,
+  "pairs_digest": "079a29b8654f78bcebd9831ee45dd012"
+ },
+ "no1xno2": {
+  "labelled_1": 63,
+  "labelled_2": 63,
+  "labels_digest": "8063f97d2de02f9ac0138cde47e45494",
+  "n_components": 63,
+  "pairs": 63,
+  "pairs_digest": "6c6c467a8921ec678a88abcbd25ddb3d"
+ },
+ "self:m4": {
+  "pairs": 301,
+  "pairs_digest": "868b61ae3298e758166f5a113fe438b0"
+ },
+ "self:no1": {
+  "pairs": 124,
+  "pairs_digest": "995a08b70617e7b92821bc25229fc899"
+ },
+ "self:no2": {
+  "pairs": 8,
+  "pairs_digest": "3c84c5361e768fa4f9594e81f4bb2708"
+ }
+}

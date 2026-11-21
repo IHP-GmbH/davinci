@@ -1,0 +1,180 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.core.h b/src/third_party/clipper2/include/clipper2/clipper.core.h
+index 557c76b..f1c5cc7 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.core.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.core.h
+@@ -107,6 +107,65 @@ namespace Clipper2Lib
+   //https://en.wikipedia.org/wiki/Nonzero-rule
+   enum class FillRule { EvenOdd, NonZero, Positive, Negative };
+
++  // DAVINCI PATCH 0003 (patches/README.md): a computed crossing goes to the
++  // NEAREST grid point, a point exactly half way to the LOWER coordinate --
++  // the rounding the reference DRC tool's merge and booleans apply, so a
++  // sloped crossing lands where its answer puts it. Upstream truncates
++  // toward zero, which puts a crossing up to sqrt(2) units off the true
++  // boundary.
++
++  // NearestIfDecided - whether a floating-point value within a relative error
++  // of about 2^-51 (four roundings of 2^-53) decides its nearest integer, and
++  // that integer (in `nearest`). It decides unless it lies within 2^-50 of
++  // its magnitude of a half-way point (k + 1/2), where the true value could
++  // be on either side or a tie; the caller then computes exactly. Values of
++  // 2^50 or more never decide. Off a tie every rounding to nearest agrees, so
++  // nearbyint (ties to even, the default mode upstream relies on too) gives
++  // the answer; the one test after it is a branch almost always taken, which
++  // matters here: it runs for every sloped edge on every scanline (a version
++  // choosing between the two neighbours by the sign of the fraction cost ~20 %
++  // of the sweep on dense sloped input, `f9_ab.cpp`).
++  inline bool NearestIfDecided(double approx, int64_t& nearest)
++  {
++    if (!(std::fabs(approx) < 0x1p50)) return false;
++    const double rounded = std::nearbyint(approx);
++    // |approx - rounded| <= 1/2 exactly; its distance from 1/2 is the margin
++    if (std::fabs(std::fabs(approx - rounded) - 0.5) <= std::fabs(approx) * 0x1p-50 + 0x1p-60)
++      return false;
++    nearest = static_cast<int64_t>(rounded);
++    return true;
++  }
++
++#if (defined(__clang__) || defined(__GNUC__)) && UINTPTR_MAX >= UINT64_MAX
++#define CLIPPER2_DAVINCI_EXACT_ROUNDING 1
++
++  // NearestQuotient - the integer nearest to num / den, a tie (k + 1/2)
++  // going down to k. Exact: no floating-point quotient is formed, so a value
++  // a hair off a half cannot round the wrong way. The callers ask it only
++  // where a floating-point estimate did not decide (NearestIfDecided).
++  // Preconditions: den != 0, and |num|, |den| < 2^125 (2 * num + den must
++  // not wrap). O(1): one 128-bit division.
++  inline int64_t NearestQuotient(__int128_t num, __int128_t den)
++  {
++    if (den < 0) { num = -num; den = -den; }
++    // nearest-with-ties-down(num / den) = floor((2 num + den - 1) / (2 den))
++    const __int128_t scaled = 2 * num + den - 1;
++    const __int128_t twice_den = 2 * den;
++    __int128_t q = scaled / twice_den;  // C++ division truncates toward zero
++    if (scaled < 0 && q * twice_den != scaled) --q;
++    return static_cast<int64_t>(q);
++  }
++#endif
++
++  // NearestOfDouble - the integer nearest to an approximate value, a tie
++  // going down. Used where the operands are too wide for the exact path
++  // (coordinate differences of 2^31 units or more), and only there.
++  template <typename T>
++  inline T NearestOfDouble(double value)
++  {
++    return static_cast<T>(std::ceil(value - 0.5));
++  }
++
+ #ifdef USINGZ
+   using z_type = int64_t;
+ #endif
+@@ -951,6 +1010,54 @@ namespace Clipper2Lib
+   inline bool GetLineIntersectPt(const Point<T>& ln1a, const Point<T>& ln1b,
+     const Point<T>& ln2a, const Point<T>& ln2b, Point<T>& ip)
+   {
++#ifdef CLIPPER2_DAVINCI_EXACT_ROUNDING
++    // DAVINCI PATCH 0003: integer points cross in EXACT arithmetic. The
++    // parameter t = along / det along line 1 stays a fraction of exact
++    // integer products and each coordinate is ln1a + along * d1 / det rounded
++    // once, to nearest: by its floating-point estimate wherever that provably
++    // decides (NearestIfDecided), else by the exact 128-bit quotient
++    // (NearestQuotient). Exact while every difference involved is under 2^31
++    // units (products under 2^94); wider operands take the floating-point path
++    // below, rounded to nearest as well. |det|, along < 2^63 here.
++    if constexpr (std::is_integral_v<T>)
++    {
++      const int64_t dx1 = static_cast<int64_t>(ln1b.x - ln1a.x);
++      const int64_t dy1 = static_cast<int64_t>(ln1b.y - ln1a.y);
++      const int64_t dx2 = static_cast<int64_t>(ln2b.x - ln2a.x);
++      const int64_t dy2 = static_cast<int64_t>(ln2b.y - ln2a.y);
++      const int64_t wx = static_cast<int64_t>(ln1a.x - ln2a.x);
++      const int64_t wy = static_cast<int64_t>(ln1a.y - ln2a.y);
++      constexpr int64_t exact_span = int64_t(1) << 31;
++      const auto within = [](int64_t v) { return v > -exact_span && v < exact_span; };
++      if (within(dx1) && within(dy1) && within(dx2) && within(dy2) && within(wx) && within(wy))
++      {
++        __int128_t det = static_cast<__int128_t>(dy1) * dx2 - static_cast<__int128_t>(dy2) * dx1;
++        if (det == 0) return false;
++        __int128_t along = static_cast<__int128_t>(wx) * dy2 - static_cast<__int128_t>(wy) * dx2;
++        if (det < 0) { det = -det; along = -along; }
++        if (along <= 0) ip = ln1a;
++        else if (along >= det) ip = ln1b;
++        else
++        {
++          // along and det convert with one rounding each; t * d then carries
++          // four (about 2^-51), which NearestIfDecided allows for.
++          const double t = static_cast<double>(static_cast<int64_t>(along)) /
++            static_cast<double>(static_cast<int64_t>(det));
++          int64_t offset_x, offset_y;
++          if (!NearestIfDecided(t * static_cast<double>(dx1), offset_x))
++            offset_x = NearestQuotient(along * dx1, det);
++          if (!NearestIfDecided(t * static_cast<double>(dy1), offset_y))
++            offset_y = NearestQuotient(along * dy1, det);
++          ip.x = ln1a.x + static_cast<T>(offset_x);
++          ip.y = ln1a.y + static_cast<T>(offset_y);
++#ifdef USINGZ
++          ip.z = 0;
++#endif
++        }
++        return true;
++      }
++    }
++#endif
+     // https://en.wikipedia.org/wiki/Line%E2%80%93line_intersection
+     double dx1 = static_cast<double>(ln1b.x - ln1a.x);
+     double dy1 = static_cast<double>(ln1b.y - ln1a.y);
+@@ -964,8 +1071,19 @@ namespace Clipper2Lib
+     else if (t >= 1.0) ip = ln1b;
+     else
+     {
+-      ip.x = static_cast<T>(ln1a.x + t * dx1);
+-      ip.y = static_cast<T>(ln1a.y + t * dy1);
++      const double ix = ln1a.x + t * dx1;
++      const double iy = ln1a.y + t * dy1;
++      if constexpr (std::is_integral_v<T>)
++      {
++        // DAVINCI PATCH 0003: nearest, not truncated (upstream: static_cast).
++        ip.x = NearestOfDouble<T>(ix);
++        ip.y = NearestOfDouble<T>(iy);
++      }
++      else
++      {
++        ip.x = static_cast<T>(ix);
++        ip.y = static_cast<T>(iy);
++      }
+ #ifdef USINGZ
+       ip.z = 0;
+ #endif
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 6fa753a..a7aa2e2 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -128,8 +128,26 @@ namespace Clipper2Lib {
+   {
+     if ((currentY == ae.top.y) || (ae.top.x == ae.bot.x)) return ae.top.x;
+     else if (currentY == ae.bot.y) return ae.bot.x;
+-    else return ae.bot.x + static_cast<int64_t>(nearbyint(ae.dx * (currentY - ae.bot.y)));
+-    // nb: std::nearbyint (or std::round) substantially *improves* performance here
++    // DAVINCI PATCH 0003: where a sloped edge meets the scanline, rounded to
++    // the NEAREST unit, a tie going down -- exactly, since this is the vertex
++    // a horizontal edge's crossing takes. (Upstream: nearbyint of the
++    // floating-point product, which rounds a tie to even and can round a
++    // near-tie the wrong way.) The floating-point value decides whenever it
++    // lies clearly off the half-way point: its relative error is under 2^-52
++    // (one division, one product of exact integers), so a distance from the
++    // half above 2^-50 of its magnitude cannot change the answer. Only a tie
++    // or a near-tie pays for the exact 128-bit quotient.
++    const int64_t rise = currentY - ae.bot.y;
++    const double offset = ae.dx * static_cast<double>(rise);
++    int64_t decided;
++    if (NearestIfDecided(offset, decided)) return ae.bot.x + decided;
++#ifdef CLIPPER2_DAVINCI_EXACT_ROUNDING
++    if (ae.top.y != ae.bot.y)  // a horizontal edge has no x of its own off its y
++      return ae.bot.x + NearestQuotient(
++        static_cast<__int128_t>(ae.top.x - ae.bot.x) * rise, ae.top.y - ae.bot.y);
++#endif
++    return ae.bot.x + NearestOfDouble<int64_t>(offset);
++    // nb (upstream): rounding to nearest substantially *improves* performance here
+     // as it greatly improves the likelihood of edge adjacency in ProcessIntersectList().
+   }
+

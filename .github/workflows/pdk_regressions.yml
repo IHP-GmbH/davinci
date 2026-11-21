@@ -1,0 +1,481 @@
+# The three PDK DRC regressions, fired from the engine side.
+#
+# WHAT THIS DOES. Called by CI once a green run has published its engine
+# build (on `main`, `dev` and pull requests), and on demand, it dispatches
+# `drc.yml` in mabrains/davinci_IHP_PDK, mabrains/davinci_adk and
+# mabrains/davinci_gf180 with `davinci_ref` set to THE COMMIT UNDER
+# TEST -- the commit CI built, or the ref given by hand -- so each deck
+# installs the engine that changed rather than a stale `main`. A deck that
+# has already passed on that engine build is not dispatched again (see
+# "THE SCOPING IS BY CONTENT"). When asked to wait, it WATCHES each run to
+# its end and fails this job if that run did not succeed.
+#
+# ON THE CPU. The engine has one route, the C++ one, and a deck run names
+# no device, so each deck runs on the engine's default device -- the CPU
+# -- which is what a user's deck run takes. CI's suite job checks the
+# runner gives that default ("The default device").
+#
+# WHY IT WATCHES. A dispatch that fires and never looks is nearly
+# useless: the deck result would be three clicks away in another
+# repository and nobody would follow the link. So the result is brought
+# back here, one job per deck, with the run's URL in the step summary.
+# (A job per deck only when the run WAITS; a dispatch-only run -- CI's --
+# sends the three from one job, see `dispatch`.)
+#
+# WHAT IT DOES ON FAILURE -- decided, and stated. Each deck is its own
+# job and each job FAILS when its deck run FAILS or TIMES OUT, so a red
+# deck shows on the pull request as a red check named for that deck.
+#
+# `cancelled` IS NOT `failure`, AND CONFLATING THE TWO MADE THIS
+# WORKFLOW LIE. The decks set `concurrency: cancel-in-progress` keyed on
+# their own ref, so a newer push to a deck CANCELS the run this workflow
+# dispatched -- and the waiter used to read that `cancelled` and report
+# a DECK FAILURE. Measured on 2026-09-05: run 33956951740 on `main`
+# reported `davinci_gf180: failure` while gf180's deck was 728/0/0 and
+# its own DRC regression on `main` was `success`. The two words mean
+# different things. `failure` means THE DECK IS BROKEN. `cancelled`
+# means THIS RUN WAS SUPERSEDED AND WE LEARNED NOTHING.
+#
+# So a cancelled run is RE-DISPATCHED ONCE and watched again: a
+# superseded run is exactly the case a retry is correct for. ONCE, and
+# only once, so a cancel-storm on a busy deck cannot loop this job to
+# its own timeout.
+#
+# IF THE RETRY IS CANCELLED TOO the job reports INCONCLUSIVE. It does
+# not fail, and it says -- in a warning annotation and in the step
+# summary, in those words -- that the deck was NOT VERIFIED. Neither
+# verdict would be honest there: failing reports a breakage nobody has
+# observed, and passing claims a check that never ran. This is the one
+# path in this workflow that lets a push land with no deck evidence,
+# which is why it is loud and why it is only reachable after two
+# cancellations in a row.
+#
+# WHAT IS DELIBERATELY NOT DONE: `cancelled` is never treated as
+# `success`. Making it green would silence a genuinely cancelled run,
+# and a check that reports green without having run is worse than no
+# check at all. That was the tempting one-line version of this fix.
+#
+# This workflow does NOT itself block a merge:
+# whether "PDK regressions" is a required check is a branch-protection
+# setting, left to the repository's owners, because three full deck
+# runs (roughly 7-15 minutes each, in parallel) may be too slow to
+# gate every change on. Until it is required it is a loud, visible
+# advisory. (As of 2026-10-19 neither `main` nor `dev` has branch
+# protection or any required check, `ci.yml` included.)
+#
+# THE TOKEN. `secrets.PDK_DISPATCH_TOKEN` must be able to dispatch and
+# read workflow runs (`actions: write` and `actions: read`) on the three
+# deck repositories. The default `GITHUB_TOKEN` cannot: it is scoped to
+# this repository. The decks' own `DAVINCI_TOKEN` is the reverse
+# direction (their runs reading this repository).
+#
+# WHICH DECK BRANCH. All three decks are dispatched on `main`; the IHP
+# deck's `main` reconciliation landed on 2026-09-05. The branch is
+# still a matrix value below so that a deck whose work moves off `main`
+# is changed in one place.
+#
+# THE RACE, KNOWN AND NARROWED. GitHub's dispatch API returns no run id,
+# so the run is found by listing the deck's `workflow_dispatch` runs
+# created after the dispatch and taking the newest. Two dispatches of
+# the same deck inside the same second could still be confused. The
+# OTHER half of that race -- the decks' own `concurrency` group
+# cancelling the run we dispatched -- is no longer reported as a deck
+# failure; see the retry above.
+name: PDK regressions
+
+on:
+  # ON PUSH, since 2026-09-05: a change to the ENGINE is exactly what the
+  # decks need re-checking against, and until now nothing fired them.
+  #
+  # SCOPED TO THE ENGINE, because these are the most expensive checks in
+  # the project. The number that belongs in this argument is the
+  # MEASURED one: roughly 7-15 minutes per deck, the three in parallel
+  # -- which is what this file's own "WHAT IT DOES ON FAILURE" note has
+  # recorded all along.
+  #
+  # 120 minutes was quoted here as the cost and it never was one. It is
+  # the CAP -- `timeout-minutes: 120` in each deck's own `drc.yml`, the
+  # ceiling a hung run is killed at, and the reason the job below waits
+  # 150. That history is worth keeping, because the cap is real and a
+  # deck that ever approaches it is a deck in trouble; it is just not
+  # the price of an ordinary run.
+  #
+  # The scoping stands on the measured number anyway. A README or a docs
+  # change cannot alter what a deck computes, and firing three sweeps of
+  # a quarter of an hour for one is how a useful check becomes a
+  # nuisance people route around.
+  #
+  # The paths are what `drc.yml` actually consumes: the engine's build
+  # inputs (python/, src/, LICENSE), `requirements-test.txt` and
+  # the build cache's helper. davinci's OWN `testing/` tree is
+  # deliberately NOT among them -- the decks do not run it.
+  #
+  # CALLED BY CI, AFTER CI HAS PUBLISHED THE BUILD (since 2026-10-25). A
+  # deck run never builds the engine: it installs the build CI published
+  # for the commit under test, verified by its sha256 and its source id,
+  # and fails when there is none. So the decks may only start once that
+  # build exists -- which is why this no longer runs on `push` and
+  # `pull_request` beside CI, but as CI's last job (`decks` in ci.yml).
+  #
+  # THE SCOPING IS BY CONTENT NOW, NOT BY PATH. CI hands over a DECK KEY:
+  # the build it published plus what a deck takes from the engine checkout
+  # besides the wheel (the requirements, the build cache helper, this
+  # file) -- davinci's `testing/` and docs are not in it, so a change there
+  # fires nothing. Each deck run records its own verdict under that key in
+  # the build cache when it ends, and each leg below dispatches its deck
+  # only when no run of that deck has PASSED on the key. A cancelled or red
+  # engine run in between therefore cannot cost an engine its deck run, as
+  # a diff against the previous push could; and a deck that has not passed
+  # is dispatched again by the next green engine run.
+  workflow_call:
+    inputs:
+      davinci_ref:
+        description: "Commit of mabrains/davinci the decks test (its build must be published)"
+        required: true
+        type: string
+      deck_key:
+        description: "Deck key of that build (ci.yml); a deck that passed on it is not run again. Blank = run every deck"
+        required: false
+        type: string
+        default: ""
+      wait:
+        description: "Wait for the deck runs and report their verdict"
+        required: false
+        type: string
+        default: "false"
+  # BY HAND: a ref whose build CI has already published (any green CI run
+  # of that commit); otherwise each deck reports that no verified build
+  # exists.
+  workflow_dispatch:
+    inputs:
+      davinci_ref:
+        description: "Ref of mabrains/davinci to build the decks against (blank = this commit)"
+        required: false
+        default: ""
+      wait:
+        description: "Wait for the deck runs and report their verdict (needs a second ORG-LEVEL runner slot -- see the runs-on note)"
+        required: false
+        default: "false"
+
+concurrency:
+  group: pdk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # DISPATCH ONLY (the default, and CI's path): ONE job sends all three.
+  # One leg per deck cost two waves, because the engine repository has two
+  # runners and three legs: the third leg queued behind the first two, 31 s
+  # from first leg to last for about 2 s of API calls each (run
+  # 40194368658). A dispatch holds no runner once sent, so nothing is gained
+  # by a job per deck; the three run URLs go to the step summary as before.
+  # A run that WAITS for its decks takes the per-deck legs below instead.
+  dispatch:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04); see `deck`.
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && inputs.wait != 'true'
+    name: dispatch the decks
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.PDK_DISPATCH_TOKEN }}
+      # The same values the per-deck legs take; see their notes.
+      DECKS: davinci_IHP_PDK davinci_adk davinci_gf180
+      DECK_BRANCH: main
+      DAVINCI_REF: ${{ inputs.davinci_ref || github.sha }}
+      DECK_KEY: ${{ inputs.deck_key }}
+    steps:
+      - name: Refuse to run without the token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::PDK_DISPATCH_TOKEN is not set; cannot dispatch the decks"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: env.DECK_KEY != ''
+        with:
+          sparse-checkout: .github/ci
+
+      # Per deck: skip it when a run of its branch has already passed on this
+      # engine build (the same `deck-seen` question as a leg's), else
+      # dispatch it. All dispatches first, then each run is looked up, so the
+      # wait for the runs to appear is paid once, not once per deck.
+      - name: Dispatch each deck's DRC regression
+        run: |
+          set -euo pipefail
+          since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          sent=""
+          for deck in $DECKS; do
+            if [ -n "$DECK_KEY" ]; then
+              GITHUB_OUTPUT="$RUNNER_TEMP/seen-$deck" python3 .github/ci/build_cache.py deck-seen \
+                --cache "$HOME/.cache/davinci-ci" --key "$DECK_KEY" --deck "$deck" \
+                --deck-ref "refs/heads/$DECK_BRANCH"
+              if grep -qx 'seen=true' "$RUNNER_TEMP/seen-$deck"; then
+                echo "- **$deck**: already passed on this engine build, not dispatched" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+            fi
+            echo "dispatching $deck@$DECK_BRANCH drc.yml with davinci_ref=$DAVINCI_REF"
+            gh workflow run drc.yml -R "mabrains/$deck" --ref "$DECK_BRANCH" -f "davinci_ref=$DAVINCI_REF"
+            sent="$sent $deck"
+          done
+
+          # The dispatch API returns no run id: each run is the newest
+          # workflow_dispatch run of its deck created at or after `since`.
+          for deck in $sent; do
+            run_id=""
+            for _ in $(seq 1 24); do
+              # -X GET, or gh sends the fields as a POST body and the API
+              # answers 404 for a workflow-runs listing.
+              run_id="$(gh api -X GET "repos/mabrains/$deck/actions/workflows/drc.yml/runs" \
+                -f event=workflow_dispatch -f "created=>=$since" \
+                -f per_page=5 --jq '.workflow_runs | sort_by(.created_at) | reverse | .[0].id // empty')"
+              if [ -n "$run_id" ]; then break; fi
+              sleep 2
+            done
+            if [ -z "$run_id" ]; then
+              echo "::error::no $deck run appeared within a minute of the dispatch"
+              exit 1
+            fi
+            url="https://github.com/mabrains/$deck/actions/runs/$run_id"
+            echo "::notice::$deck dispatched, not waited for -- $url"
+            echo "- **$deck** (\`$DECK_BRANCH\`) against davinci \`$DAVINCI_REF\`: $url (dispatched only)" \
+              >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  deck:
+    # FORK PRS DO NOT EXECUTE HERE (audit I04). Every job in these
+    # workflows runs on the shared self-hosted runner, and an
+    # unguarded pull_request trigger hands that machine to whatever
+    # code an outside fork proposes. Same-repo PRs and pushes are
+    # unaffected; a fork PR simply runs nothing until a maintainer
+    # takes the change onto a branch of this repository.
+    #
+    # ONLY WHEN WAITING. Without `wait`, `dispatch` above sends the decks.
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && inputs.wait == 'true'
+    name: ${{ matrix.deck }}
+    # ONE RUNNER SLOT IS SHARED BY THE WAITER AND THE THING IT WAITS
+    # FOR -- that was the deadlock (2026-09-07). These legs are pinned
+    # to [self-hosted, linux, x64] and so is the deck `drc.yml` each
+    # one dispatches, and the mabrains pool has ONE slot for all four
+    # repositories. Leg 1 took it, then waited up to 150 minutes for a
+    # deck run that could not start until leg 1 gave the slot back.
+    #
+    # ubuntu-latest WAS TRIED AND DOES NOT WORK HERE: runs 34107104808
+    # and 34107107269 failed in 2 seconds with `runner_name: ""` and
+    # zero steps -- GitHub never assigned a hosted runner to this
+    # private org repo. Every workflow in this repository is
+    # self-hosted for that reason. Do not "simplify" this back.
+    #
+    # WHAT THE POOL IS (2026-09-27, measured, not assumed). ONE org-level
+    # runner, `ihp-davinci-cpu`, serves all four repositories -- the job
+    # timeline of a dev push showed twelve jobs on that one runner id,
+    # strictly one after another, 657 s of work back to back; an earlier
+    # version of this note said "two slots" and was wrong. Since
+    # 2026-09-27 a second runner instance on the same server,
+    # `ihp-davinci-cpu-2`, is registered at REPOSITORY level: it takes
+    # this repository's jobs (CI, these legs) and nothing from
+    # the deck repositories, whose runs still have the org slot alone.
+    # `max-parallel` below keeps this workflow to ONE waiter at a time
+    # WHEN IT WAITS; when it only dispatches (the default, WAIT false)
+    # the three legs run side by side -- see the strategy note.
+    runs-on: [self-hosted, linux, x64]
+    # A ceiling, not a budget: the decks' own timeout is 120 minutes
+    # and this must outlast it to report a timeout as a timeout. It
+    # also has to hold ONE retry of a cancelled run, which is why it is
+    # not 130.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      # ONE WAITER AT A TIME, AND ONLY WHEN THERE IS A WAITER. A leg
+      # that waits holds a slot for the whole deck run, so two of them
+      # would take both slots and re-create the deadlock this workflow
+      # came out of (see the runs-on note). A leg that only dispatches
+      # holds a slot for about ten seconds -- measured 2026-09-27: each
+      # leg ran 11-12 s and sat 6-12 minutes in the queue behind the
+      # previous leg and the other workflows, so `max-parallel: 1` was
+      # costing the whole wall clock of this workflow and protecting
+      # nothing. The guard now applies only to a by-hand `wait=true`
+      # dispatch; on a push the three legs go at once (user directive
+      # 2026-09-27).
+      max-parallel: ${{ inputs.wait == 'true' && 1 || 3 }}
+      matrix:
+        include:
+          - deck: davinci_IHP_PDK
+            branch: main
+          - deck: davinci_adk
+            branch: main
+          - deck: davinci_gf180
+            branch: main
+    env:
+      GH_TOKEN: ${{ secrets.PDK_DISPATCH_TOKEN }}
+      DECK: ${{ matrix.deck }}
+      DECK_BRANCH: ${{ matrix.branch }}
+      # The commit whose build CI published -- from CI, `github.sha` of its
+      # run, which on a pull request is the MERGE commit CI built and
+      # tested (the PR's head is a different source once the base has
+      # moved a build input, and no build of it exists). By hand: the ref
+      # given, else this run's commit.
+      DAVINCI_REF: ${{ inputs.davinci_ref || github.sha }}
+      DECK_KEY: ${{ inputs.deck_key }}
+      # DEFAULT false, AND THAT IS THE DEADLOCK FIX. See the runs-on
+      # note: the deck run can start only on the ORG-LEVEL slot, and a
+      # leg that waits may be sitting on exactly that slot (GitHub hands
+      # a leg to whichever matching runner is idle, the repo-level one
+      # or the org one). Dispatching and linking the run is worth
+      # something; deadlocking for 150 minutes and reporting a red check
+      # is worth less than nothing. Flip this to true by hand once a
+      # second ORG-LEVEL slot exists.
+      WAIT: ${{ inputs.wait || 'false' }}
+
+    steps:
+      - name: Refuse to run without the token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::PDK_DISPATCH_TOKEN is not set; cannot dispatch $DECK"
+            exit 1
+          fi
+
+      # HAS THIS DECK'S BRANCH ALREADY PASSED ON THIS ENGINE BUILD? The
+      # record is written by the deck run itself into the build cache on the
+      # runner host (see the header), under the deck ref that run tested --
+      # so a green by-hand run of a deck feature branch does not answer for
+      # the branch dispatched here. No key (by hand) means run it.
+      - uses: actions/checkout@v4
+        if: env.DECK_KEY != ''
+        with:
+          sparse-checkout: .github/ci
+
+      - name: Has a run of this deck passed on this engine build?
+        id: seen
+        if: env.DECK_KEY != ''
+        run: |
+          python3 .github/ci/build_cache.py deck-seen --cache "$HOME/.cache/davinci-ci" \
+            --key "$DECK_KEY" --deck "$DECK" --deck-ref "refs/heads/$DECK_BRANCH"
+
+      # ONE STEP, not the three this used to be, because the retry needs
+      # all three as a unit: a superseded run has to be dispatched
+      # again, found again, and watched again.
+      - name: Dispatch the deck's DRC regression and watch it
+        if: steps.seen.outputs.seen != 'true'
+        run: |
+          set -euo pipefail
+
+          # Dispatches drc.yml and finds the run it started -- the
+          # dispatch API returns no id, so the run is the newest
+          # workflow_dispatch run created at or after this moment.
+          # Sets RUN_ID and RUN_URL.
+          dispatch_and_find() {
+            local since
+            since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "dispatching $DECK@$DECK_BRANCH drc.yml with davinci_ref=$DAVINCI_REF"
+            gh workflow run drc.yml -R "mabrains/$DECK" --ref "$DECK_BRANCH" \
+              -f "davinci_ref=$DAVINCI_REF"
+            RUN_ID=""
+            for _ in $(seq 1 24); do
+              sleep 5
+              # -X GET, or gh sends the fields as a POST body and the API
+              # answers 404 for a workflow-runs listing.
+              RUN_ID="$(gh api -X GET "repos/mabrains/$DECK/actions/workflows/drc.yml/runs" \
+                -f event=workflow_dispatch -f "created=>=$since" \
+                -f per_page=5 --jq '.workflow_runs | sort_by(.created_at) | reverse | .[0].id // empty')"
+              # `if`, not `&& break`: under `set -e` a failing test on the
+              # last pass is the loop's exit status and would kill the
+              # script before the error below could name the cause.
+              if [ -n "$RUN_ID" ]; then break; fi
+            done
+            if [ -z "$RUN_ID" ]; then
+              echo "::error::no $DECK run appeared within two minutes of the dispatch"
+              exit 1
+            fi
+            RUN_URL="https://github.com/mabrains/$DECK/actions/runs/$RUN_ID"
+            echo "dispatched $RUN_URL"
+            echo "- **$DECK** (\`$DECK_BRANCH\`) against davinci \`$DAVINCI_REF\`: $RUN_URL" \
+              >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          # Watches RUN_ID to its end. Sets STATUS and CONCLUSION.
+          watch_run() {
+            STATUS=""
+            CONCLUSION=""
+            # 140 minutes at 60 s: longer than the deck's own 120-minute
+            # ceiling, so a deck timeout arrives as its conclusion.
+            for _ in $(seq 1 140); do
+              read -r STATUS CONCLUSION < <(gh api "repos/mabrains/$DECK/actions/runs/$RUN_ID" \
+                --jq '[.status, (.conclusion // "")] | @tsv')
+              echo "$(date -u +%H:%M:%S) $DECK run $RUN_ID: $STATUS ${CONCLUSION:-}"
+              if [ "$STATUS" = "completed" ]; then break; fi
+              sleep 60
+            done
+            echo "  conclusion: **${CONCLUSION:-none}**" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          dispatch_and_find
+
+          # STOP HERE UNLESS ASKED TO WAIT. The deck run needs the one
+          # org-level slot, which this job may be occupying, so waiting
+          # cannot be relied on -- see the WAIT note in env above. The
+          # dispatch has happened and its URL is in the step summary;
+          # that is the honest amount of work this pool can do today.
+          if [ "${WAIT:-false}" != "true" ]; then
+            echo "::notice::$DECK dispatched, not waited for -- $RUN_URL"
+            echo "  (dispatched only; set the workflow's \`wait\` input to" \
+                 "\`true\` once a second org-level runner slot exists)" \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          watch_run
+
+          # THE ONE RETRY. `cancelled` is the deck's own
+          # cancel-in-progress superseding OUR dispatch, not a deck
+          # defect -- see this workflow's header. Dispatch once more and
+          # watch that instead. ONCE: `retried` is what makes it once.
+          retried=no
+          if [ "$STATUS" = "completed" ] && [ "$CONCLUSION" = "cancelled" ]; then
+            retried=yes
+            echo "::warning::$DECK run $RUN_ID was CANCELLED, which is superseded and not" \
+                 "failed -- re-dispatching once: $RUN_URL"
+            echo "  \`cancelled\` -- superseded by a newer deck run, re-dispatching ONCE" \
+              >> "$GITHUB_STEP_SUMMARY"
+            dispatch_and_find
+            watch_run
+          fi
+
+          if [ "$STATUS" != "completed" ]; then
+            echo "::error::$DECK run $RUN_ID did not complete: $RUN_URL"
+            exit 1
+          fi
+
+          case "$CONCLUSION" in
+            success)
+              echo "$DECK: success"
+              ;;
+            cancelled)
+              # INCONCLUSIVE. Cancelled after a retry means we still have
+              # no evidence about this deck. Do not fail -- that would
+              # report a breakage nobody has seen -- but do not let it
+              # pass quietly either.
+              echo "::warning::$DECK NOT VERIFIED -- its run was cancelled (retried=$retried)," \
+                   "so this job proves nothing about the deck: $RUN_URL"
+              {
+                echo "  **INCONCLUSIVE -- $DECK WAS NOT VERIFIED.** Its dispatched run was"
+                echo "  cancelled, and so was the retry. This is not a deck failure and not a"
+                echo "  pass: nothing was measured. Re-run this workflow when the deck is quiet."
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              # EVERYTHING ELSE STILL FAILS, `failure` and `timed_out`
+              # first among them. IHP's deck is red today on one named
+              # rule (`LU.b`); that red is the check working and it must
+              # keep arriving here as a red.
+              echo "::error::$DECK run $RUN_ID concluded '$CONCLUSION': $RUN_URL"
+              exit 1
+              ;;
+          esac

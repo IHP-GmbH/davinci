@@ -1,0 +1,17 @@
+{
+ "what": "expected answers of test_port_p7_near_join, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_native_near_join_matches_old_body[euclidean-False-False]": {"sha256":"24ff051fbbc14c1dd6391473e5cfb0333c0f4bad266ddbefe2cfa0c636d46d54","json_bytes":3845},
+  "test_native_near_join_matches_old_body[euclidean-False-True]": {"sha256":"24ff051fbbc14c1dd6391473e5cfb0333c0f4bad266ddbefe2cfa0c636d46d54","json_bytes":3845},
+  "test_native_near_join_matches_old_body[euclidean-True-False]": {"sha256":"857c4b178478f5b44bc23a545e6cf30c3467414c8e537ea939e09ec23432b9b3","json_bytes":1144},
+  "test_native_near_join_matches_old_body[euclidean-True-True]": {"sha256":"857c4b178478f5b44bc23a545e6cf30c3467414c8e537ea939e09ec23432b9b3","json_bytes":1144},
+  "test_native_near_join_matches_old_body[projection-False-False]": {"sha256":"ddc3c5255ae15313f6367181e4c1ed0478d31832128f1ee58290159a544d5ec9","json_bytes":2997},
+  "test_native_near_join_matches_old_body[projection-False-True]": {"sha256":"ddc3c5255ae15313f6367181e4c1ed0478d31832128f1ee58290159a544d5ec9","json_bytes":2997},
+  "test_native_near_join_matches_old_body[projection-True-False]": {"sha256":"19d379111840dcd149acaad56a07981f29a85163e5f828258154e5dbeaad63fa","json_bytes":1184},
+  "test_native_near_join_matches_old_body[projection-True-True]": {"sha256":"19d379111840dcd149acaad56a07981f29a85163e5f828258154e5dbeaad63fa","json_bytes":1184},
+  "test_native_near_join_matches_old_body[square-False-False]": {"sha256":"f88260ff07f1f4f49f7c19e2281328b919d2cfee4f00b83649e7657b4fd5c95b","json_bytes":3845},
+  "test_native_near_join_matches_old_body[square-False-True]": {"sha256":"f88260ff07f1f4f49f7c19e2281328b919d2cfee4f00b83649e7657b4fd5c95b","json_bytes":3845},
+  "test_native_near_join_matches_old_body[square-True-False]": {"sha256":"c5e53dd3390f27c118d0080a38c127f3fc1f67d7c967c20a216a3b67e8550627","json_bytes":1144},
+  "test_native_near_join_matches_old_body[square-True-True]": {"sha256":"c5e53dd3390f27c118d0080a38c127f3fc1f67d7c967c20a216a3b67e8550627","json_bytes":1144}
+ }
+}

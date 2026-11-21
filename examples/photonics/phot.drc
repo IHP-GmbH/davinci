@@ -1,0 +1,108 @@
+# Davinci
+# Copyright (C) 2026  Mabrains LLC
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# A 40-rule curved-shape check deck for photonic layouts -- the KLayout form (deep mode, threads).
+# Its twin is phot_deck.py (the same 40 rules, in the same order, with the same values, for Davinci), so the two
+# reports can be compared rule by rule.
+#
+#   klayout -b -r phot.drc -rd input=<layout> -rd report=<out.lyrdb> -rd la=1/0 -rd lb=68/0 \
+#           [-rd topcell=<name>] [-rd threads=12]
+#
+# la = the primary (curved) layer every one-layer rule runs on -- a waveguide core; lb = the secondary layer of the
+# two-layer rules -- a heater metal, a ground plane or a device-recognition layer. Every value is in microns.
+
+$threads = ($threads || 12).to_i
+$topcell ? source($input, $topcell) : source($input)
+report("40-rule curved-shape check deck", $report)
+deep
+threads($threads)
+verbose(false)
+
+def lay(spec)
+  l, d = spec.split("/").map(&:to_i)
+  input(l, d)
+end
+
+A = lay($la)
+B = lay($lb)
+
+# ---- the read itself (merged): circle point counts, round path ends, sloped-edge rounding
+A.merged.output("PH.MRG1", "the primary layer as read, merged")
+B.merged.output("PH.MRG2", "the secondary layer as read, merged")
+
+# ---- one-layer distance checks (edge pairs)
+A.width(0.55.um, euclidian).output("PH.W1", "width < 0.55 um, euclidian")
+A.width(0.55.um, projection).output("PH.W2", "width < 0.55 um, projection")
+A.width(0.5.um, euclidian).output("PH.W4", "width < 0.5 um, euclidian (chords of a 0.5 um arc)")
+A.space(0.25.um, euclidian).output("PH.S1", "space < 0.25 um, euclidian")
+A.space(0.25.um, square).output("PH.S2", "space < 0.25 um, square")
+A.notch(0.6.um, euclidian).output("PH.N1", "notch < 0.6 um")
+A.isolated(0.25.um, euclidian).output("PH.I1", "isolated < 0.25 um")
+B.width(1.0.um, euclidian).output("PH.W3", "secondary width < 1.0 um")
+
+# ---- two-layer distance checks (edge pairs)
+A.separation(B, 0.3.um, euclidian).output("PH.SEP1", "separation primary-secondary < 0.3 um")
+A.enclosed(B, 0.5.um, euclidian).output("PH.ENC1", "primary enclosed by secondary < 0.5 um")
+B.enclosing(A, 0.5.um, euclidian).output("PH.ENC2", "secondary enclosing primary < 0.5 um")
+A.overlap(B, 0.3.um, euclidian).output("PH.OVL1", "primary overlap of secondary < 0.3 um")
+
+# ---- polygons built from edge pairs
+A.space(0.25.um, euclidian).polygons.output("PH.EPP1", "space < 0.25 um as polygons")
+
+# ---- sizing (grow, shrink, closing, opening)
+A.sized(0.05.um).output("PH.SZ1", "grown by 0.05 um")
+A.sized(-0.15.um).output("PH.SZ2", "shrunk by 0.15 um")
+A.sized(0.15.um).sized(-0.15.um).not(A).output("PH.SZ3", "gaps closed by 0.15 um sizing, minus the layer")
+A.sized(-0.2.um).sized(0.2.um).output("PH.SZ4", "opened by 0.2 um")
+
+# ---- booleans
+(A & B).output("PH.AND", "primary and secondary")
+(A - B).output("PH.NOT", "primary not secondary")
+(A | B).output("PH.OR", "primary or secondary")
+(A ^ B).output("PH.XOR", "primary xor secondary")
+
+# ---- relational selections
+A.interacting(B).output("PH.INT", "primary interacting secondary")
+B.not_interacting(A).output("PH.NINT", "secondary not interacting primary")
+A.inside(B).output("PH.INS", "primary inside secondary")
+B.outside(A).output("PH.OUTS", "secondary outside primary")
+
+# ---- row filters
+A.with_area(40.0, 500.0).output("PH.AREA", "primary area in [40, 500) um2")
+A.holes.output("PH.HOLE1", "holes of the primary")
+A.with_holes.output("PH.HOLE2", "primary polygons with holes")
+A.non_rectilinear.with_area(0, 100.0).output("PH.NONR", "non-rectilinear primary polygons, area < 100 um2")
+A.extents.output("PH.EXT", "primary extents")
+
+# ---- edges and angles
+A.edges.without_angle(0, absolute).without_angle(90, absolute).with_length(0.05.um, nil).output("PH.ANG90", "non-orthogonal primary edges >= 0.05 um")
+A.edges.with_angle(20, 70).output("PH.ANGW", "primary edges at [20, 70) degrees")
+A.edges.with_length(nil, 0.1.um).output("PH.LEN", "primary edges shorter than 0.1 um")
+A.with_angle(0, 89.9).output("PH.ACUTE", "primary corners sharper than 89.9 degrees")
+A.with_angle(150, 179.7).output("PH.CORN", "primary corners in [150, 179.7) degrees")
+
+# ---- off-grid vertices
+A.ongrid(5.nm).output("PH.GRID", "primary vertices off the 5 nm grid")
+
+# ---- circles: square bounding box, no holes, at least 16 vertices, bounding-box-to-area ratio in [1.260, 1.290)
+# (a true circle has 4/pi = 1.2732; a 32-point circle spanning its full diameter has 1.2691)
+def get_circle(polygons)
+  square_box = polygons.with_bbox_aspect_ratio(1)
+  enough_points = square_box.select { |polygon| polygon.num_points >= 16 }
+  enough_points.without_holes.with_area_ratio(1.260, 1.290)
+end
+get_circle(A).output("PH.CIRC1", "circles of the primary")
+A.not(get_circle(A)).ongrid(5.nm).output("PH.GRIDNC", "primary vertices off grid, circles excluded")

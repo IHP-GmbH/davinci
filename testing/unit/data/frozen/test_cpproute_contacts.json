@@ -1,0 +1,7 @@
+{
+ "what": "expected answers of test_cpproute_contacts, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_layer_command_is_the_1_2_0_answer": {"sha256":"eca7e2aa83840de8ebb84b16841504d8bfa48ff053ca716ebcc3e3618fb2f82e","json_bytes":1405},
+  "test_the_layer_commands_answer": {"sha256":"b681503a4b2db4e1a2702abbb5cb5699bed1ac1df1c08f8c7cff7a0235cf4bc9","json_bytes":4701}
+ }
+}

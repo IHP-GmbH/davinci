@@ -1,0 +1,8 @@
+{
+ "what": "expected answers of test_cpproute_box_extent, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_a_selection_of_no_row_joins_as_the_other_side[False]": {"sha256":"a256761602172f38d0bbad217b5a2bd743caddbdc8b89c19011f9f7dcca615d5","json_bytes":433},
+  "test_a_selection_of_no_row_joins_as_the_other_side[True]": {"sha256":"a256761602172f38d0bbad217b5a2bd743caddbdc8b89c19011f9f7dcca615d5","json_bytes":433},
+  "test_two_selections_sharing_rows_join_without_the_owners_columns": {"sha256":"beb4b81537109ca4ddde554fc9b6d00ef5812fff63ddae709670f3d0acd8ef13","json_bytes":781}
+ }
+}

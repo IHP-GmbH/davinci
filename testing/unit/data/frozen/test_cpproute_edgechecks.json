@@ -1,0 +1,8 @@
+{
+ "what": "expected answers of test_cpproute_edgechecks, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_a_polygon_partner_is_refused_alike": "enclosed needs the same type on both sides: the receiver holds edge rows and the other layer holds polygon rows",
+  "test_every_check_is_klayouts[random3]#enclosing-projection": [[[24,17,10,10],[13,40,3,40]]],
+  "test_every_check_is_klayouts[random3]#overlap-projection": [[[42,26,53,32],[53,25,42,25]]]
+ }
+}

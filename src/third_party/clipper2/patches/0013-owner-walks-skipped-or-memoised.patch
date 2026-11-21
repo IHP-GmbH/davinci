@@ -1,0 +1,322 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index 5c8b4f78..f299fc8f 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -91,6 +91,10 @@ namespace Clipper2Lib {
+ 		Rect64 bounds = {};
+ 		Path64 path;
+ 		bool is_open = false;
++		// DAVINCI PATCH 0013: GetRealOutRec's answer for this record, valid
++		// while real_stamp is the stamp of the running horizontal-join pass
++		OutRec* real = nullptr;
++		uint64_t real_stamp = 0;
+ 
+ 		~OutRec() {
+ 			if (splits) delete splits;
+@@ -220,6 +224,7 @@ namespace Clipper2Lib {
+ 		uint64_t insert_steps = 0;
+ 		uint64_t check_violations = 0;
+ 		uint64_t maxima_pair_steps = 0;  // DAVINCI PATCH 0012: active edges GetMaximaPair stepped over
++		uint64_t owner_steps = 0;  // DAVINCI PATCH 0013: owner links SetOwner's cycle check and the horizontal-join pass stepped over
+ 	};
+ 	DavinciSweepCounts GetDavinciSweepCounts();
+ 	bool SetDavinciSweepChecks(bool enabled);
+@@ -234,6 +239,18 @@ namespace Clipper2Lib {
+ 		uint64_t insert_steps_ = 0, check_violations_ = 0;  // DAVINCI PATCH 0011: this Execute's counts
+ 		uint64_t maxima_pair_steps_ = 0;  // DAVINCI PATCH 0012: this Execute's count
+ 		Active* GetMaximaPair(const Active& e);  // DAVINCI PATCH 0012: a member, to read the switch
++		// DAVINCI PATCH 0013: owner links. Every write of OutRec::owner goes
++		// through LinkOwner, which counts the links to a record created no
++		// earlier than the record itself (backward_owners_); SetOwner, a
++		// member, skips its cycle check when that count proves it would find
++		// nothing; the horizontal-join pass resolves records through a memo
++		// stamped once per pass.
++		uint64_t owner_steps_ = 0;
++		size_t backward_owners_ = 0;
++		uint64_t real_stamp_ = 0;
++		inline void LinkOwner(OutRec* outrec, OutRec* owner);
++		void SetOwner(OutRec* outrec, OutRec* new_owner);
++		OutRec* RealOutRecInPass(OutRec* outrec);
+ 		bool AelInXOrder() const;  // DAVINCI PATCH 0011: the hint's precondition (checks only)
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 3a31c909..89b6c563 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -36,6 +36,7 @@ namespace Clipper2Lib {
+   static std::atomic<uint64_t> davinci_insert_steps{0};
+   static std::atomic<uint64_t> davinci_check_violations{0};
+   static std::atomic<uint64_t> davinci_maxima_pair_steps{0};  // DAVINCI PATCH 0012
++  static std::atomic<uint64_t> davinci_owner_steps{0};  // DAVINCI PATCH 0013
+ 
+   bool SetDavinciSweepChecks(bool enabled)
+   {
+@@ -48,6 +49,7 @@ namespace Clipper2Lib {
+     counts.insert_steps = davinci_insert_steps.load(std::memory_order_relaxed);
+     counts.check_violations = davinci_check_violations.load(std::memory_order_relaxed);
+     counts.maxima_pair_steps = davinci_maxima_pair_steps.load(std::memory_order_relaxed);
++    counts.owner_steps = davinci_owner_steps.load(std::memory_order_relaxed);
+     return counts;
+   }
+ 
+@@ -588,14 +590,54 @@ namespace Clipper2Lib {
+     return e.join_with != JoinWith::NoJoin;
+   }
+ 
+-  inline void SetOwner(OutRec* outrec, OutRec* new_owner)
++  // DAVINCI PATCH 0013: every write of OutRec::owner. A link from a record to
++  // one created no earlier (owner->idx >= outrec->idx; idx is the creation
++  // order and never changes) is BACKWARD; backward_owners_ counts the
++  // backward links there are now. While it is zero every owner chain
++  // strictly descends in idx.
++  inline void ClipperBase::LinkOwner(OutRec* outrec, OutRec* owner)
++  {
++    if (outrec->owner && outrec->owner->idx >= outrec->idx) --backward_owners_;
++    outrec->owner = owner;
++    if (owner && owner->idx >= outrec->idx) ++backward_owners_;
++  }
++
++  // DAVINCI PATCH 0013: a member. Upstream's cycle check walks new_owner's
++  // owner chain to its end, looking for outrec (outrec must not come to own
++  // itself), and a chain can be as long as the records made so far: a row of
++  // boxes gives each new box's record the previous one as its owner, and
++  // every box walked the whole chain (CHAIN: n^2). The walk only decides
++  // whether outrec is on new_owner's chain. With no backward link (see
++  // LinkOwner) every record on that chain has idx <= new_owner->idx, so when
++  // outrec->idx > new_owner->idx outrec is not on it: the walk would end at
++  // nullptr and is skipped -- exactly upstream's outcome. Otherwise
++  // upstream's walk, unchanged. The test-only checks run the walk anyway and
++  // count a skip it contradicts.
++  void ClipperBase::SetOwner(OutRec* outrec, OutRec* new_owner)
+   {
+     //precondition1: new_owner is never null
+-    new_owner->owner = GetRealOutRec(new_owner->owner);
+-    OutRec* tmp = new_owner;
+-    while (tmp && tmp != outrec) tmp = tmp->owner;
+-    if (tmp) new_owner->owner = outrec->owner;
+-    outrec->owner = new_owner;
++    LinkOwner(new_owner, GetRealOutRec(new_owner->owner));
++    OutRec* tmp = nullptr;
++    if (fast_sweep_ && backward_owners_ == 0 && outrec->idx > new_owner->idx)
++    {
++      if (sweep_checks_)
++      {
++        const OutRec* t = new_owner;
++        while (t && t != outrec) t = t->owner;
++        if (t) ++check_violations_;
++        size_t backward = 0;  // and the count is what a scan finds
++        for (const OutRec* r : outrec_list_)
++          if (r->owner && r->owner->idx >= r->idx) ++backward;
++        if (backward != backward_owners_) ++check_violations_;
++      }
++    }
++    else
++    {
++      tmp = new_owner;
++      while (tmp && tmp != outrec) { tmp = tmp->owner; ++owner_steps_; }
++    }
++    if (tmp) LinkOwner(new_owner, outrec->owner);
++    LinkOwner(outrec, new_owner);
+   }
+ 
+   static PointInPolygonResult PointInOpPolygon(const Point64& pt, OutPt* op)
+@@ -1002,6 +1044,7 @@ namespace Clipper2Lib {
+       delete outrec;
+     }
+     outrec_list_.resize(0);
++    backward_owners_ = 0;  // DAVINCI PATCH 0013: no records, no links
+   }
+ 
+   void ClipperBase::DisposeVerticesAndLocalMinima()
+@@ -1555,7 +1598,7 @@ namespace Clipper2Lib {
+ 
+     if (IsOpen(e1))
+     {
+-      outrec->owner = nullptr;
++      LinkOwner(outrec, nullptr);  // DAVINCI PATCH 0013: counted
+       outrec->is_open = true;
+       if (e1.wind_dx > 0)
+         SetSides(*outrec, e1, e2);
+@@ -1580,7 +1623,7 @@ namespace Clipper2Lib {
+       }
+       else
+       {
+-        outrec->owner = nullptr;
++        LinkOwner(outrec, nullptr);  // DAVINCI PATCH 0013: counted
+         if (is_new)
+           SetSides(*outrec, e1, e2);
+         else
+@@ -1622,7 +1665,7 @@ namespace Clipper2Lib {
+       {
+         Active* e = GetPrevHotEdge(e1);
+         if (!e)
+-          outrec.owner = nullptr;
++          LinkOwner(&outrec, nullptr);  // DAVINCI PATCH 0013: counted
+         else
+           SetOwner(&outrec, e->outrec);
+         // nb: outRec.owner here is likely NOT the real
+@@ -1632,7 +1675,7 @@ namespace Clipper2Lib {
+       UncoupleOutRec(e1);
+       result = outrec.pts;
+       if (outrec.owner && !outrec.owner->front_edge)
+-        outrec.owner = GetRealOutRec(outrec.owner);
++        LinkOwner(&outrec, GetRealOutRec(outrec.owner));  // DAVINCI PATCH 0013: counted
+     }
+     //and to preserve the winding orientation of outrec ...
+     else if (IsOpen(e1))
+@@ -1703,7 +1746,7 @@ namespace Clipper2Lib {
+     result->idx = outrec_list_.size();
+     outrec_list_.emplace_back(result);
+     result->pts = nullptr;
+-    result->owner = nullptr;
++    result->owner = nullptr;  // (a new record links nothing: nothing to count)
+     result->polypath = nullptr;
+     result->is_open = false;
+     result->splits = nullptr;
+@@ -1933,7 +1976,7 @@ namespace Clipper2Lib {
+       (absArea2 > absArea1 || (area2 > 0) == (area1 > 0)))
+     {
+       OutRec* newOr = NewOutRec();
+-      newOr->owner = outrec->owner;
++      LinkOwner(newOr, outrec->owner);  // DAVINCI PATCH 0013: counted
+ 
+       splitOp->outrec = newOr;
+       splitOp->next->outrec = newOr;
+@@ -2456,7 +2499,7 @@ namespace Clipper2Lib {
+     using_polytree_ = use_polytrees;
+     fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
+     sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
+-    insert_steps_ = check_violations_ = maxima_pair_steps_ = 0;
++    insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = 0;
+     struct FlushCounts {  // the counts reach the totals on every way out
+       ClipperBase& c;
+       ~FlushCounts()
+@@ -2464,6 +2507,7 @@ namespace Clipper2Lib {
+         davinci_insert_steps.fetch_add(c.insert_steps_, std::memory_order_relaxed);
+         davinci_check_violations.fetch_add(c.check_violations_, std::memory_order_relaxed);
+         davinci_maxima_pair_steps.fetch_add(c.maxima_pair_steps_, std::memory_order_relaxed);
++        davinci_owner_steps.fetch_add(c.owner_steps_, std::memory_order_relaxed);
+       }
+     } flush{*this};
+     Reset();
+@@ -2520,10 +2564,11 @@ namespace Clipper2Lib {
+     return true;
+   }
+ 
+-  inline bool UpdateHorzSegment(HorzSegment& hs)
++  // DAVINCI PATCH 0013: the caller resolves hs.left_op's record (upstream:
++  // GetRealOutRec(op->outrec) here) -- ConvertHorzSegsToJoins, through a memo.
++  inline bool UpdateHorzSegment(HorzSegment& hs, OutRec* outrec)
+   {
+     OutPt* op = hs.left_op;
+-    OutRec* outrec = GetRealOutRec(op->outrec);
+     bool outrecHasEdges = outrec->front_edge;
+     int64_t curr_y = op->pt.y;
+     OutPt* opP = op, * opN = op;
+@@ -2553,11 +2598,49 @@ namespace Clipper2Lib {
+     return result;
+   }
+ 
++  // DAVINCI PATCH 0013: the record an OutPt's outrec resolves to, as
++  // GetRealOutRec answers, during one pass of ConvertHorzSegsToJoins over its
++  // segments. GetRealOutRec walks owner links from a record without points to
++  // the first record with points; chains of emptied records grow with the
++  // joins (CHAIN: 25 M steps at 10,000 boxes, x4 for x2 the boxes). The pass
++  // writes no owner and no pts (UpdateHorzSegment and SetHorzSegHeadingForward
++  // touch only the segment and OutPt::horz), so every answer stays right for
++  // the whole pass: each record walked is stamped with it, and a later walk
++  // stops at the first stamped record. A record is walked at most once a pass.
++  OutRec* ClipperBase::RealOutRecInPass(OutRec* outrec)
++  {
++    OutRec* result = outrec;
++    while (result && !result->pts && result->real_stamp != real_stamp_)
++    {
++      result = result->owner;
++      ++owner_steps_;
++    }
++    if (result && !result->pts) result = result->real;  // stamped this pass
++    for (OutRec* w = outrec; w && !w->pts && w->real_stamp != real_stamp_; w = w->owner)
++    {
++      w->real = result;
++      w->real_stamp = real_stamp_;
++    }
++    if (sweep_checks_ && result != GetRealOutRec(outrec)) ++check_violations_;
++    return result;
++  }
++
+   void ClipperBase::ConvertHorzSegsToJoins()
+   {
++    ++real_stamp_;  // DAVINCI PATCH 0013: a new pass, every memo stale
+     auto j = std::count_if(horz_seg_list_.begin(),
+       horz_seg_list_.end(),
+-      [](HorzSegment& hs) { return UpdateHorzSegment(hs); });
++      [this](HorzSegment& hs) {
++        OutRec* outrec;  // DAVINCI PATCH 0013: resolved here
++        if (fast_sweep_)
++          outrec = RealOutRecInPass(hs.left_op->outrec);
++        else
++        {
++          outrec = hs.left_op->outrec;  // upstream's GetRealOutRec, counted
++          while (outrec && !outrec->pts) { outrec = outrec->owner; ++owner_steps_; }
++        }
++        return UpdateHorzSegment(hs, outrec);
++      });
+     if (j < 2) return;
+ 
+     std::stable_sort(horz_seg_list_.begin(), horz_seg_list_.end(), HorzSegSorter());
+@@ -2652,20 +2735,20 @@ namespace Clipper2Lib {
+             FixOutRecPts(or1);
+             FixOutRecPts(or2);
+             //or2 is now inside or1
+-            or2->owner = or1;
++            LinkOwner(or2, or1);  // DAVINCI PATCH 0013: counted
+           }
+           else if (Path2ContainsPath1(or2->pts, or1->pts))
+           {
+-            or2->owner = or1;
++            LinkOwner(or2, or1);  // DAVINCI PATCH 0013: counted
+           }
+           else
+-            or2->owner = or1->owner;
++            LinkOwner(or2, or1->owner);  // DAVINCI PATCH 0013: counted
+ 
+           if (!or1->splits) or1->splits = new OutRecList();
+           or1->splits->emplace_back(or2);
+         }
+         else
+-          or2->owner = or1;
++          LinkOwner(or2, or1);  // DAVINCI PATCH 0013: counted
+       }
+       else // joining, not splitting
+       {
+@@ -2677,7 +2760,7 @@ namespace Clipper2Lib {
+             MoveSplits(or2, or1); //#618
+         }
+         else
+-          or2->owner = or1;
++          LinkOwner(or2, or1);  // DAVINCI PATCH 0013: counted
+       }
+     }
+   }
+@@ -3373,9 +3456,9 @@ namespace Clipper2Lib {
+         !Path2ContainsPath1(outrec->pts, split->pts)) continue;
+      
+       if (!IsValidOwner(outrec, split)) // split is owned by outrec! (#957)
+-          split->owner = outrec->owner;
++          LinkOwner(split, outrec->owner);  // DAVINCI PATCH 0013: counted
+ 
+-      outrec->owner = split;
++      LinkOwner(outrec, split);  // DAVINCI PATCH 0013: counted
+       return true;
+       
+     }
+@@ -3394,7 +3477,7 @@ namespace Clipper2Lib {
+       if (outrec->owner->pts && CheckBounds(outrec->owner) &&
+         outrec->owner->bounds.Contains(outrec->bounds) &&
+         Path2ContainsPath1(outrec->pts, outrec->owner->pts)) break;
+-      outrec->owner = outrec->owner->owner;
++      LinkOwner(outrec, outrec->owner->owner);  // DAVINCI PATCH 0013: counted
+     }
+ 
+     if (outrec->owner)

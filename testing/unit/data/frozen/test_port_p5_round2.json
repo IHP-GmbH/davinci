@@ -1,0 +1,13 @@
+{
+ "what": "expected answers of test_port_p5_round2, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[0-1-False]": {"sha256":"378cda0d5f0e967e79b4ee72a1fcfee7da7a4a541f6cc53d80a45bacee36d3bc","json_bytes":1507},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[0-1-True]": {"sha256":"378cda0d5f0e967e79b4ee72a1fcfee7da7a4a541f6cc53d80a45bacee36d3bc","json_bytes":1507},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[30-1-False]": {"sha256":"800a83543abc5355613e235277f1f00d5a9b74432a79cf473ce8118fba252d82","json_bytes":1715},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[30-1-True]": {"sha256":"800a83543abc5355613e235277f1f00d5a9b74432a79cf473ce8118fba252d82","json_bytes":1715},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[37-0.75-False]": {"sha256":"b8642b6e96eed38a161384faed9de156123134f8162d3e402c76a9f8a5a4e315","json_bytes":1619},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[37-0.75-True]": {"sha256":"b8642b6e96eed38a161384faed9de156123134f8162d3e402c76a9f8a5a4e315","json_bytes":1619},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[90-2-False]": {"sha256":"64289f3a933aebfa198ba3592e59f0629fdb116896fcd6b3f6d42f5d691ccdaf","json_bytes":1491},
+  "test_extraction_and_antenna_match_the_old_body_on_general_placements[90-2-True]": {"sha256":"64289f3a933aebfa198ba3592e59f0629fdb116896fcd6b3f6d42f5d691ccdaf","json_bytes":1491}
+ }
+}

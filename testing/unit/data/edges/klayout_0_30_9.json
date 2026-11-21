@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "command": "edges",
+  "klayout": "0.30.9",
+  "vars": [1],
+  "source": [55, 0],
+  "dbu": 1000,
+  "generation": "closed-form deterministic; no RNG",
+  "edge_row_convention": "row j ends at source vertex j",
+  "klayout_expression": "input(55, 0).raw.edges",
+  "davinci_expression": "layout.read_layer(55, 0).to_edges()",
+  "thresholds": [],
+  "provenance": {
+    "source_manifest_sha256": "0878dedccb58351acc06968f54e696d98e5519460d54ed03a865af48c8eae0ef",
+    "readback_stamp_sha256": "1de0d258e1853d0d3e92357acdb7b5b97c8ebefa88f7cf99f9ff20824ffb03a4",
+    "readback_status": "READBACK_OK",
+    "readback_layouts": 3,
+    "readback_polygons": 10,
+    "readback_vertices": 65580,
+    "artifacts_outside_workdir": 0
+  },
+  "s4_reference": {
+    "classification": "IN_WINDOW",
+    "design": "caravel_180056c6.oas",
+    "layer": [33, 0],
+    "source_polygons": 13998826,
+    "output_edges": 55995304,
+    "driver_wall_ms": 187410,
+    "gnu_wall_ms": 187370,
+    "peak_kib": 24589788,
+    "report_bytes": 15366120766,
+    "report_complete": true,
+    "log_sha256": "2374dd9516fdc4edac70667fcdc39c2e90b2daf182ef81f6d63ee07487bbdc7b"
+  },
+  "cases": [
+    {
+      "stem": "case",
+      "coord_dtype": "int32",
+      "polygon_count": 8,
+      "edge_count": 65572,
+      "ordered_edge_sha256": "1ed7affbb08c78a565d8b2a7055aa38596cf6e668f542b8aebccfb240b36b595",
+      "ordered_edge_with_poly_id_sha256": "7b8b37fc394ec151a26524497ea3bfff762fc113d3b7468e55e5bfb9987a2ba6",
+      "reader_risks": [
+        "adjacent repeated vertex compacted",
+        "exact-zero-area collinear ring dropped"
+      ],
+      "rings": [
+        {
+          "tag": "rect",
+          "points": [[0, 0], [0, 4000], [6000, 4000], [6000, 0]],
+          "edge_count": 4,
+          "edge_sha256": "0597618dd16deecb7b0fce81feeebc92a38a9a0fbfed329a8f2fc95e874c53d8",
+          "edge_samples": [
+            {"row": 0, "edge": [6000, 0, 0, 0]},
+            {"row": 3, "edge": [6000, 4000, 6000, 0]}
+          ]
+        },
+        {
+          "tag": "triangle_45",
+          "points": [[10000, 0], [10000, 6000], [16000, 0]],
+          "edge_count": 3,
+          "edge_sha256": "b7dac5ea60813505bf637eab5f692e0a30da536bff1f4a8e16510ceb09b310cb",
+          "edge_samples": [
+            {"row": 0, "edge": [16000, 0, 10000, 0]},
+            {"row": 2, "edge": [10000, 6000, 16000, 0]}
+          ]
+        },
+        {
+          "tag": "arbitrary_slope",
+          "points": [[22000, 0], [22000, 7000], [27000, 10000], [33000, 0]],
+          "edge_count": 4,
+          "edge_sha256": "e4fb13eb0af4604fb0b918e56aaad80d0859941ca487fb447f6ba514ae3dd271",
+          "edge_samples": [
+            {"row": 0, "edge": [33000, 0, 22000, 0]},
+            {"row": 2, "edge": [22000, 7000, 27000, 10000]}
+          ]
+        },
+        {
+          "tag": "stitched_hole",
+          "points": [
+            [40000, 0], [40000, 8000], [48000, 8000], [52000, 8000],
+            [52000, 12000], [48000, 12000], [48000, 8000],
+            [40000, 8000], [40000, 20000], [60000, 20000], [60000, 0]
+          ],
+          "edge_count": 11,
+          "edge_sha256": "cd69b3c3319d6ce6c140ded8af41cf32e0b534f18b6348ca72f05233363c4893",
+          "edge_samples": [
+            {"row": 0, "edge": [60000, 0, 40000, 0]},
+            {"row": 6, "edge": [48000, 12000, 48000, 8000]},
+            {"row": 10, "edge": [60000, 20000, 60000, 0]}
+          ]
+        },
+        {
+          "tag": "repeated_vertex",
+          "points": [[70000, 0], [70000, 6000], [74000, 6000], [78000, 0]],
+          "edge_count": 4,
+          "edge_sha256": "71ac1e842e60ab0d126c1daa99507efd19f937529faddab63f131b5f147a7e2f",
+          "edge_samples": [
+            {"row": 0, "edge": [78000, 0, 70000, 0]},
+            {"row": 3, "edge": [74000, 6000, 78000, 0]}
+          ]
+        },
+        {
+          "tag": "signed_low",
+          "points": [
+            [-268427264, -7000], [-268427264, -3000],
+            [-268423264, -3000], [-268423264, -7000]
+          ],
+          "edge_count": 4,
+          "edge_sha256": "505565c9428bfe41aad0fadbfb5f634f43006a55edc37a656976daa3bd9d6d55",
+          "edge_samples": [
+            {"row": 0, "edge": [-268423264, -7000, -268427264, -7000]},
+            {"row": 3, "edge": [-268423264, -3000, -268423264, -7000]}
+          ]
+        },
+        {
+          "tag": "signed_high",
+          "points": [[268419072, 0], [268419072, 5000], [268425072, 0]],
+          "edge_count": 3,
+          "edge_sha256": "5d61121ddde72ef59193bf0604e674db03c24bc16f6b75021a70873b021159e6",
+          "edge_samples": [
+            {"row": 0, "edge": [268425072, 0, 268419072, 0]},
+            {"row": 2, "edge": [268419072, 5000, 268425072, 0]}
+          ]
+        },
+        {
+          "tag": "heavy_zigzag",
+          "generator": {
+            "kind": "x_monotone_zigzag",
+            "x0": 100000,
+            "y0": 1000000,
+            "sloped_edges": 65536
+          },
+          "edge_count": 65539,
+          "edge_sha256": "025906b2a068b77aa860d080f4534b268ef2ebdd55bb986415676b62bc81b41e",
+          "point_samples": [
+            {"row": 0, "point": [100000, 0]},
+            {"row": 1, "point": [100000, 1000000]},
+            {"row": 32769, "point": [132768, 1000000]},
+            {"row": 65537, "point": [165536, 1000000]},
+            {"row": 65538, "point": [165536, 0]}
+          ],
+          "edge_samples": [
+            {"row": 0, "edge": [165536, 0, 100000, 0]},
+            {"row": 1, "edge": [100000, 0, 100000, 1000000]},
+            {"row": 32769, "edge": [132767, 1000001, 132768, 1000000]},
+            {"row": 65537, "edge": [165535, 1000001, 165536, 1000000]},
+            {"row": 65538, "edge": [165536, 1000000, 165536, 0]}
+          ]
+        }
+      ]
+    },
+    {
+      "stem": "int64",
+      "coord_dtype": "int64",
+      "polygon_count": 2,
+      "edge_count": 8,
+      "ordered_edge_sha256": "95f6d4a555b91fcd9d4b9ad6e3f3460f9d26b9ef1af72dacd376a398f826c5f2",
+      "ordered_edge_with_poly_id_sha256": "2d74f019f510adccd8c4dbe5a802287a93b7176213acf4373de35c4e5a508242",
+      "reader_risks": [],
+      "rings": [
+        {
+          "tag": "wide_negative",
+          "points": [
+            [-8589934592, -4000], [-8589934592, 0],
+            [-8589928592, 0], [-8589928592, -4000]
+          ],
+          "edge_count": 4,
+          "edge_sha256": "e8ed42c11a2ee0029d6f310e5faeb6e07ffac882d23bbab64901c859f8ca2377",
+          "edge_samples": [
+            {"row": 0, "edge": [-8589928592, -4000, -8589934592, -4000]},
+            {"row": 3, "edge": [-8589928592, 0, -8589928592, -4000]}
+          ]
+        },
+        {
+          "tag": "wide_positive",
+          "points": [
+            [8589934592, 0], [8589934592, 7000],
+            [8589939592, 9000], [8589943592, 0]
+          ],
+          "edge_count": 4,
+          "edge_sha256": "4f4a4384ee74a0f7c84a2c1096d6023636b5e3e3b6bd9e65493ee87553342204",
+          "edge_samples": [
+            {"row": 0, "edge": [8589943592, 0, 8589934592, 0]},
+            {"row": 3, "edge": [8589939592, 9000, 8589943592, 0]}
+          ]
+        }
+      ]
+    },
+    {
+      "stem": "empty",
+      "coord_dtype": "int32",
+      "polygon_count": 0,
+      "edge_count": 0,
+      "ordered_edge_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "ordered_edge_with_poly_id_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "reader_risks": [],
+      "rings": []
+    }
+  ]
+}

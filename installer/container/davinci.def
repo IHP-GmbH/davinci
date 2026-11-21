@@ -1,0 +1,48 @@
+# Davinci
+# Copyright (C) 2026  Mabrains LLC
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# Davinci as an Apptainer / Singularity image (HPC sites). Build from an
+# unpacked release bundle (install.sh, installer/, wheels/):
+#
+#     apptainer build davinci-<version>.sif installer/container/davinci.def
+#     apptainer exec davinci-<version>.sif python -c 'import davinci; print(davinci.__version__)'
+#
+# A rule deck is installed into the image in %post from its own checkout
+# (copied in with %files): /opt/davinci/bin/python -I -m pip install --no-deps <deck>.
+#
+# Apptainer mounts the current folder and $HOME, so paths work as on the host.
+# For the GPU's OpenCL lane: build with --runtimes system in %post (the OpenCL
+# ICD loader) and run with --nv (NVIDIA) or --rocm (AMD).
+Bootstrap: docker
+From: debian:12-slim
+
+%files
+    install.sh /opt/davinci-bundle/install.sh
+    installer /opt/davinci-bundle/installer
+    wheels /opt/davinci-bundle/wheels
+
+%post
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl python3
+    /opt/davinci-bundle/install.sh --mode root --yes --prefix /opt/davinci \
+        --runtimes skip --no-link
+    rm -rf /opt/davinci-bundle /var/lib/apt/lists/* /root/.cache
+
+%environment
+    export PATH=/opt/davinci/bin:$PATH
+
+%runscript
+    exec "$@"

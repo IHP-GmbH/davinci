@@ -1,0 +1,882 @@
+{
+ "command": "bbox",
+ "dbu_per_um": 1000,
+ "edge_receivers": {
+  "generated_bbox": {
+   "coord_width": 32,
+   "coords_dbu": [
+    "0",
+    "-3",
+    "105",
+    "20"
+   ],
+   "dbu_per_um": "1000",
+   "empty": false,
+   "kind": "box"
+  },
+  "generated_owner_rows": [
+   0,
+   22,
+   32
+  ],
+  "generated_select_bbox": {
+   "coord_width": 32,
+   "coords_dbu": [
+    "0",
+    "-3",
+    "105",
+    "0"
+   ],
+   "dbu_per_um": "1000",
+   "empty": false,
+   "kind": "box"
+  },
+  "generated_select_positions": [
+   0,
+   2
+  ],
+  "generated_select_ultimate_rows": [
+   0,
+   32
+  ],
+  "implicit_bbox": {
+   "coord_width": 32,
+   "coords_dbu": [
+    "0",
+    "-3",
+    "105",
+    "20"
+   ],
+   "dbu_per_um": "1000",
+   "empty": false,
+   "kind": "box"
+  },
+  "implicit_owner_rows": [
+   0,
+   22,
+   32
+  ],
+  "implicit_ref_local_rows": [
+   0,
+   13,
+   15
+  ],
+  "implicit_ref_polygon_rows": [
+   0,
+   4,
+   7
+  ]
+ },
+ "guard_layer": [
+  99,
+  0
+ ],
+ "layouts": [
+  {
+   "answers": {
+    "edges": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "0",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    },
+    "polygon": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "0",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "artifact_sha256": "e2a3779b0e185684e9859117b5eb87a0f741a03a9145c0dd829afad4c5a20de9",
+   "coord_width": 32,
+   "file": "case.oas",
+   "format": "oasis",
+   "guard_rings": [],
+   "implicit_edge_count": 36,
+   "polygon_count": 8,
+   "source_rings": [
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       4
+      ],
+      [
+       6,
+       4
+      ],
+      [
+       6,
+       0
+      ]
+     ],
+     "tag": "box"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       10,
+       0
+      ],
+      [
+       10,
+       1
+      ],
+      [
+       11,
+       0
+      ]
+     ],
+     "tag": "odd_half_a"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       20,
+       0
+      ],
+      [
+       21,
+       0
+      ],
+      [
+       20,
+       1
+      ]
+     ],
+     "tag": "odd_half_b_reverse"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       30,
+       0
+      ],
+      [
+       30,
+       5
+      ],
+      [
+       36,
+       0
+      ]
+     ],
+     "tag": "triangle"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       40,
+       0
+      ],
+      [
+       40,
+       8
+      ],
+      [
+       48,
+       8
+      ],
+      [
+       52,
+       8
+      ],
+      [
+       52,
+       12
+      ],
+      [
+       48,
+       12
+      ],
+      [
+       48,
+       8
+      ],
+      [
+       40,
+       8
+      ],
+      [
+       40,
+       20
+      ],
+      [
+       60,
+       20
+      ],
+      [
+       60,
+       0
+      ]
+     ],
+     "tag": "stitched_hole"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       70,
+       0
+      ],
+      [
+       70,
+       10
+      ],
+      [
+       80,
+       10
+      ],
+      [
+       80,
+       0
+      ]
+     ],
+     "tag": "overlap_a"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       75,
+       0
+      ],
+      [
+       75,
+       10
+      ],
+      [
+       85,
+       10
+      ],
+      [
+       85,
+       0
+      ]
+     ],
+     "tag": "overlap_b"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       90,
+       -3
+      ],
+      [
+       90,
+       7
+      ],
+      [
+       97,
+       11
+      ],
+      [
+       105,
+       -3
+      ]
+     ],
+     "tag": "arbitrary_slope"
+    }
+   ],
+   "top": "SCALAR_CASE_OAS",
+   "vertex_count": 36
+  },
+  {
+   "answers": {
+    "edges": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "0",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    },
+    "polygon": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "0",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "artifact_sha256": "f4720a7c7a6dcb334f71770abaf655113ee5d87ed80e6ea184afc50e832a4a71",
+   "coord_width": 32,
+   "file": "case.gds",
+   "format": "gds",
+   "guard_rings": [],
+   "implicit_edge_count": 36,
+   "polygon_count": 8,
+   "source_rings": [
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       4
+      ],
+      [
+       6,
+       4
+      ],
+      [
+       6,
+       0
+      ]
+     ],
+     "tag": "box"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       10,
+       0
+      ],
+      [
+       10,
+       1
+      ],
+      [
+       11,
+       0
+      ]
+     ],
+     "tag": "odd_half_a"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       20,
+       0
+      ],
+      [
+       21,
+       0
+      ],
+      [
+       20,
+       1
+      ]
+     ],
+     "tag": "odd_half_b_reverse"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       30,
+       0
+      ],
+      [
+       30,
+       5
+      ],
+      [
+       36,
+       0
+      ]
+     ],
+     "tag": "triangle"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       40,
+       0
+      ],
+      [
+       40,
+       8
+      ],
+      [
+       48,
+       8
+      ],
+      [
+       52,
+       8
+      ],
+      [
+       52,
+       12
+      ],
+      [
+       48,
+       12
+      ],
+      [
+       48,
+       8
+      ],
+      [
+       40,
+       8
+      ],
+      [
+       40,
+       20
+      ],
+      [
+       60,
+       20
+      ],
+      [
+       60,
+       0
+      ]
+     ],
+     "tag": "stitched_hole"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       70,
+       0
+      ],
+      [
+       70,
+       10
+      ],
+      [
+       80,
+       10
+      ],
+      [
+       80,
+       0
+      ]
+     ],
+     "tag": "overlap_a"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       75,
+       0
+      ],
+      [
+       75,
+       10
+      ],
+      [
+       85,
+       10
+      ],
+      [
+       85,
+       0
+      ]
+     ],
+     "tag": "overlap_b"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       90,
+       -3
+      ],
+      [
+       90,
+       7
+      ],
+      [
+       97,
+       11
+      ],
+      [
+       105,
+       -3
+      ]
+     ],
+     "tag": "arbitrary_slope"
+    }
+   ],
+   "top": "SCALAR_CASE_GDS",
+   "vertex_count": 36
+  },
+  {
+   "answers": {
+    "edges": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "-268434432",
+      "-9",
+      "268434432",
+      "105"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    },
+    "polygon": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "-268434432",
+      "-9",
+      "268434432",
+      "105"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "artifact_sha256": "6430d91f88e7dc840711533ec31109d5a70fdb8af97e996aba75a130ae50604e",
+   "coord_width": 32,
+   "file": "limits_int32.oas",
+   "format": "oasis",
+   "guard_rings": [],
+   "implicit_edge_count": 7,
+   "polygon_count": 2,
+   "source_rings": [
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       -268434432,
+       -9
+      ],
+      [
+       -268434432,
+       -5
+      ],
+      [
+       -268434426,
+       -5
+      ],
+      [
+       -268434426,
+       -9
+      ]
+     ],
+     "tag": "limit_negative_box"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       268434426,
+       100
+      ],
+      [
+       268434426,
+       105
+      ],
+      [
+       268434432,
+       100
+      ]
+     ],
+     "tag": "limit_positive_triangle"
+    }
+   ],
+   "top": "SCALAR_LIMITS_I32",
+   "vertex_count": 7
+  },
+  {
+   "answers": {
+    "edges": {
+     "coord_width": 64,
+     "coords_dbu": [
+      "-8589934592",
+      "-4000",
+      "8589939592",
+      "7000"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    },
+    "polygon": {
+     "coord_width": 64,
+     "coords_dbu": [
+      "-8589934592",
+      "-4000",
+      "8589939592",
+      "7000"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "artifact_sha256": "834e849cf5333ea6de622b35332a66f9417c845c7d4e0cc7061f3d4f5c39a6e8",
+   "coord_width": 64,
+   "file": "int64.oas",
+   "format": "oasis",
+   "guard_rings": [],
+   "implicit_edge_count": 7,
+   "polygon_count": 2,
+   "source_rings": [
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       -8589934592,
+       -4000
+      ],
+      [
+       -8589934592,
+       0
+      ],
+      [
+       -8589934586,
+       0
+      ],
+      [
+       -8589934586,
+       -4000
+      ]
+     ],
+     "tag": "wide_negative_box"
+    },
+    {
+     "datatype": 0,
+     "layer": 55,
+     "points": [
+      [
+       8589934592,
+       0
+      ],
+      [
+       8589934592,
+       7000
+      ],
+      [
+       8589939592,
+       0
+      ]
+     ],
+     "tag": "wide_positive_triangle"
+    }
+   ],
+   "top": "SCALAR_I64",
+   "vertex_count": 7
+  },
+  {
+   "answers": {
+    "edges": {
+     "coord_width": 32,
+     "coords_dbu": null,
+     "dbu_per_um": "1000",
+     "empty": true,
+     "kind": "box"
+    },
+    "polygon": {
+     "coord_width": 32,
+     "coords_dbu": null,
+     "dbu_per_um": "1000",
+     "empty": true,
+     "kind": "box"
+    }
+   },
+   "artifact_sha256": "70e27828023c81679bfaf565bf99c042b4a0250d39e7b0f8630e1abcfee4b602",
+   "coord_width": 32,
+   "file": "empty.oas",
+   "format": "oasis",
+   "guard_rings": [
+    {
+     "datatype": 0,
+     "layer": 99,
+     "points": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       2
+      ],
+      [
+       3,
+       2
+      ],
+      [
+       3,
+       0
+      ]
+     ],
+     "tag": "empty_guard"
+    }
+   ],
+   "implicit_edge_count": 0,
+   "polygon_count": 0,
+   "source_rings": [],
+   "top": "SCALAR_EMPTY",
+   "vertex_count": 0
+  }
+ ],
+ "polygon_receivers": [
+  {
+   "answers": {
+    "bbox@full_polygon_select": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "0",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "name": "owner_or_full_select",
+   "select_positions": null,
+   "ultimate_rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ]
+  },
+  {
+   "answers": {
+    "bbox@full_polygon_select": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "10",
+      "-3",
+      "105",
+      "20"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "name": "non_contiguous_ref",
+   "select_positions": null,
+   "ultimate_rows": [
+    1,
+    4,
+    7
+   ]
+  },
+  {
+   "answers": {
+    "bbox@full_polygon_select": {
+     "coord_width": 32,
+     "coords_dbu": [
+      "10",
+      "-3",
+      "105",
+      "11"
+     ],
+     "dbu_per_um": "1000",
+     "empty": false,
+     "kind": "box"
+    }
+   },
+   "name": "select_of_select",
+   "select_positions": [
+    0,
+    2
+   ],
+   "ultimate_rows": [
+    1,
+    7
+   ]
+  },
+  {
+   "answers": {
+    "bbox@full_polygon_select": {
+     "coord_width": 32,
+     "coords_dbu": null,
+     "dbu_per_um": "1000",
+     "empty": true,
+     "kind": "box"
+    }
+   },
+   "name": "empty_ref",
+   "select_positions": [],
+   "ultimate_rows": []
+  }
+ ],
+ "reference": {
+  "tool": "klayout",
+  "version": "0.30.9"
+ },
+ "source": {
+  "canonical_result_schema": "decimal-string-scaled-area/explicit-empty-integer-box/bool-v1",
+  "generation": "closed-form deterministic; no RNG",
+  "generator": "side_projects/flat_command_impl/group_03/gen.py",
+  "group": "scalar_outputs",
+  "implicit_edge_convention": "row j ends at vertex j",
+  "manifest_sha256": "7439d95423de33833dce32af25d9c73dba7c6aea3ca423858678c5da593bea5d",
+  "projector": "side_projects/flat_command_impl/group_03/project_fixtures.py",
+  "schema": 1
+ },
+ "source_layer": [
+  55,
+  0
+ ],
+ "variants": [
+  "bbox@full_polygon_select",
+  "bbox@full_edge_select"
+ ]
+}

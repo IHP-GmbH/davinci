@@ -1,0 +1,169 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index 54b01e40..aec200bb 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -200,10 +200,35 @@ namespace Clipper2Lib {
+ 		void AddPaths(const Paths64& paths, PathType polytype, bool is_open);
+ 	};
+ 
++	// DAVINCI PATCH 0011 (patches/README.md): the switch between the sweep's
++	// fast walks (on, the default) and upstream's own code (off), which an
++	// oracle test compares byte for byte. Read once per Execute; production
++	// never sets it; a test sets it only while no sweep runs. Returns the
++	// setting it replaces.
++	bool SetDavinciFastSweep(bool enabled);
++
++	// DAVINCI PATCH 0011: work counters of the patched walks since the process
++	// began (tests: a scaling test counts work, W324) -- the active edges an
++	// edge's insertion stepped over -- and the checks a test may switch on
++	// (SetDavinciSweepChecks): the precondition each fast walk relies on,
++	// verified by a full scan of the active edge list at every use, with the
++	// violations counted. Off in production (a full scan per use).
++	struct DavinciSweepCounts {
++		uint64_t insert_steps = 0;
++		uint64_t check_violations = 0;
++	};
++	DavinciSweepCounts GetDavinciSweepCounts();
++	bool SetDavinciSweepChecks(bool enabled);
++
+ 	// ClipperBase -------------------------------------------------------------
+ 
+ 	class ClipperBase {
+ 	private:
++		bool fast_sweep_ = true;  // DAVINCI PATCH 0011: the switch, as this Execute read it
++		bool sweep_checks_ = false;  // DAVINCI PATCH 0011: the test-only checks, as this Execute read them
++		Active* insert_hint_ = nullptr;  // DAVINCI PATCH 0011: the left bound inserted last on this scanline
++		uint64_t insert_steps_ = 0, check_violations_ = 0;  // DAVINCI PATCH 0011: this Execute's counts
++		bool AelInXOrder() const;  // DAVINCI PATCH 0011: the hint's precondition (checks only)
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+ 		FillRule fillpos = FillRule::Positive;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 61045cf8..b7fcde7d 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -10,6 +10,7 @@
+ #include "clipper2/clipper.engine.h"
+ #include "clipper2/clipper.h"
+ #include <stdexcept>
++#include <atomic>
+ 
+ // https://github.com/AngusJohnson/Clipper2/discussions/334
+ // #discussioncomment-4248602
+@@ -23,6 +24,31 @@
+ 
+ namespace Clipper2Lib {
+ 
++  // DAVINCI PATCH 0011: the fast walks' switch (SetDavinciFastSweep).
++  static std::atomic<bool> davinci_fast_sweep{true};
++
++  bool SetDavinciFastSweep(bool enabled)
++  {
++    return davinci_fast_sweep.exchange(enabled, std::memory_order_relaxed);
++  }
++
++  static std::atomic<bool> davinci_sweep_checks{false};
++  static std::atomic<uint64_t> davinci_insert_steps{0};
++  static std::atomic<uint64_t> davinci_check_violations{0};
++
++  bool SetDavinciSweepChecks(bool enabled)
++  {
++    return davinci_sweep_checks.exchange(enabled, std::memory_order_relaxed);
++  }
++
++  DavinciSweepCounts GetDavinciSweepCounts()
++  {
++    DavinciSweepCounts counts;
++    counts.insert_steps = davinci_insert_steps.load(std::memory_order_relaxed);
++    counts.check_violations = davinci_check_violations.load(std::memory_order_relaxed);
++    return counts;
++  }
++
+   static const Rect64 invalid_rect = Rect64(false);
+ 
+   // Every closed path (ie polygon) is made up of a series of vertices forming edge 
+@@ -1250,6 +1276,16 @@ namespace Clipper2Lib {
+   }
+ 
+ 
++  // DAVINCI PATCH 0011: whether the active edge list is in non-decreasing
++  // curr_x order, the precondition of the insertion hint. O(active edges);
++  // only the test-only checks call it.
++  bool ClipperBase::AelInXOrder() const
++  {
++    for (const Active* a = actives_; a && a->next_in_ael; a = a->next_in_ael)
++      if (a->next_in_ael->curr_x < a->curr_x) return false;
++    return true;
++  }
++
+   void ClipperBase::InsertLeftEdge(Active& e)
+   {
+     Active* e2;
+@@ -1269,8 +1305,33 @@ namespace Clipper2Lib {
+     else
+     {
+       e2 = actives_;
++      // DAVINCI PATCH 0011: the walk starts at the last resident strictly
++      // left of `e`, found from the left bound this scanline inserted last
++      // (its local minima come in ascending x), instead of at the head.
++      // IsValidAelOrder answers by curr_x where the two differ, and the
++      // active edge list is in non-decreasing curr_x order here, so every
++      // resident up to that start passes and the walk below meets the same
++      // residents after it: the same e2. Only ties are stepped over back
++      // from the hint. Without a resident strictly left, upstream's walk.
++      if (fast_sweep_ && insert_hint_)
++      {
++        Active* start = insert_hint_;
++        while (start && start->curr_x >= e.curr_x)
++        {
++          start = start->prev_in_ael;
++          ++insert_steps_;
++        }
++        if (start)
++        {
++          if (sweep_checks_ && !AelInXOrder()) ++check_violations_;
++          e2 = start;
++        }
++      }
+       while (e2->next_in_ael && IsValidAelOrder(*e2->next_in_ael, e))
++      {
+         e2 = e2->next_in_ael;
++        ++insert_steps_;
++      }
+       if (e2->join_with == JoinWith::Right)
+         e2 = e2->next_in_ael;
+       if (!e2) return; // should never happen and stops compiler warning :)
+@@ -1298,6 +1359,7 @@ namespace Clipper2Lib {
+     //Add any local minima (if any) at BotY ...
+     //nb: horizontal local minima edges should contain locMin.vertex.prev
+ 
++    insert_hint_ = nullptr;  // DAVINCI PATCH 0011: a hint lives one scanline's insertions
+     while (PopLocalMinima(bot_y, local_minima))
+     {
+       if ((local_minima->vertex->flags & VertexFlags::OpenStart) != VertexFlags::Empty)
+@@ -1356,6 +1418,7 @@ namespace Clipper2Lib {
+       bool contributing;
+       left_bound->is_left_bound = true;
+       InsertLeftEdge(*left_bound);
++      insert_hint_ = left_bound;  // DAVINCI PATCH 0011
+ 
+       if (IsOpen(*left_bound))
+       {
+@@ -2332,6 +2395,17 @@ namespace Clipper2Lib {
+     cliptype_ = ct;
+     fillrule_ = fillrule;
+     using_polytree_ = use_polytrees;
++    fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
++    sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
++    insert_steps_ = check_violations_ = 0;
++    struct FlushCounts {  // the counts reach the totals on every way out
++      ClipperBase& c;
++      ~FlushCounts()
++      {
++        davinci_insert_steps.fetch_add(c.insert_steps_, std::memory_order_relaxed);
++        davinci_check_violations.fetch_add(c.check_violations_, std::memory_order_relaxed);
++      }
++    } flush{*this};
+     Reset();
+     int64_t y;
+     if (ct == ClipType::NoClip || !PopScanline(y)) return true;

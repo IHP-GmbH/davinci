@@ -1,0 +1,57 @@
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -2599,6 +2599,40 @@ namespace Clipper2Lib {
+     intersect_nodes_.emplace_back(&e1, &e2, ip);
+   }
+
++  // DAVINCI PATCH 0010 (patches/README.md): whether `right` lies EXACTLY left
++  // of `left` on the scanline y, two sloped edges whose positions there
++  // round to the same integer x. Rounded alone, such a pair is never found
++  // out of order, though the two crossed inside the scanbeam (two edges
++  // leaving one vertex at slightly different slopes); they then stay in the
++  // wrong order, and a maximum further up forces their crossing at its own
++  // vertex, which puts that vertex on an edge that never passes through it.
++  // Exact: x(e, y) = bot.x + (top.x - bot.x) (y - bot.y) / (top.y - bot.y),
++  // the difference of the two scaled by both (nonzero) denominators, one
++  // 128-bit sum of products of three coordinate differences -- so only for
++  // coordinates within +-2^40, where those products fit; beyond that the
++  // rounded comparison stands as upstream has it.
++  inline bool ExactlyLeftAtY(const Active& right, const Active& left, int64_t y)
++  {
++#ifdef CLIPPER2_DAVINCI_EXACT_ROUNDING
++    if (IsHorizontal(right) || IsHorizontal(left)) return false;
++    constexpr int64_t kLimit = int64_t{1} << 40;
++    for (const int64_t v : {right.bot.x, right.bot.y, right.top.x, right.top.y,
++                            left.bot.x, left.bot.y, left.top.x, left.top.y, y})
++      if (v > kLimit || v < -kLimit) return false;
++    using Wide = __int128_t;
++    const Wide dr = static_cast<Wide>(right.top.y) - right.bot.y;
++    const Wide dl = static_cast<Wide>(left.top.y) - left.bot.y;
++    const Wide nr = (static_cast<Wide>(right.top.x) - right.bot.x) * (static_cast<Wide>(y) - right.bot.y);
++    const Wide nl = (static_cast<Wide>(left.top.x) - left.bot.x) * (static_cast<Wide>(y) - left.bot.y);
++    const Wide scaled = (static_cast<Wide>(right.bot.x) - left.bot.x) * dr * dl + nr * dl - nl * dr;
++    // sign(x_right - x_left) = sign(scaled) * sign(dr * dl)
++    return ((dr < 0) != (dl < 0)) ? scaled > 0 : scaled < 0;
++#else
++    (void)right; (void)left; (void)y;
++    return false;
++#endif
++  }
++
+   bool ClipperBase::BuildIntersectList(const int64_t top_y)
+   {
+     if (!actives_ || !actives_->next_in_ael) return false;
+@@ -2625,7 +2659,11 @@ namespace Clipper2Lib {
+         left->jump = r_end;
+         while (left != l_end && right != r_end)
+         {
+-          if (right->curr_x < left->curr_x)
++          // DAVINCI PATCH 0010: under the Positive fill rule (the sizer's swept
++          // rings) a tie of the rounded positions is decided exactly
++          if (right->curr_x < left->curr_x ||
++            (fillrule_ == FillRule::Positive && right->curr_x == left->curr_x &&
++             ExactlyLeftAtY(*right, *left, top_y)))
+           {
+             tmp = right->prev_in_sel;
+             for (; ; )

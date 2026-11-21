@@ -1,0 +1,5959 @@
+{
+ "klayout": "0.30.9",
+ "dbu": 0.001,
+ "edge_cases": [
+  {
+   "id": "same",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "reversed_arg",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "abut_cover",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "abut_cover_reversed_piece",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     1000,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "overlap_cover",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     600,
+     0
+    ],
+    [
+     400,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "gap",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     400,
+     0
+    ],
+    [
+     600,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "partial",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     0,
+     1500,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "inner_piece",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     200,
+     0,
+     800,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "superset",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     -100,
+     0,
+     1100,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "end_touch_collinear",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     1000,
+     0,
+     1500,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "end_touch_L",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     1000,
+     0,
+     1000,
+     500
+    ]
+   ]
+  },
+  {
+   "id": "cross_x",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     -100,
+     500,
+     100
+    ]
+   ]
+  },
+  {
+   "id": "t_arg_end_on_interior",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     0,
+     500,
+     100
+    ]
+   ]
+  },
+  {
+   "id": "t_receiver_end_on_arg",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     1000,
+     -100,
+     1000,
+     100
+    ]
+   ]
+  },
+  {
+   "id": "parallel_offset",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     1,
+     1000,
+     1
+    ]
+   ]
+  },
+  {
+   "id": "sloped_cover",
+   "receiver": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     150,
+     100
+    ],
+    [
+     150,
+     100,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "id": "sloped_partial",
+   "receiver": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ],
+   "argument": [
+    [
+     150,
+     100,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "id": "sloped_cross",
+   "receiver": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     200,
+     300,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "sloped_vs_h_touch",
+   "receiver": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     300,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_cancel_pair",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_point",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_repeated",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_partial_cancel",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     600,
+     0
+    ],
+    [
+     1000,
+     0,
+     400,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_reverse_hole",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     700,
+     0,
+     300,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_two_forward_one_back",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "arg_chain_straight_through",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     -100,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     100
+    ]
+   ]
+  },
+  {
+   "id": "arg_chain_bent_through",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     400,
+     -100,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     100
+    ]
+   ]
+  },
+  {
+   "id": "arg_sloped_split_cover",
+   "receiver": [
+    [
+     0,
+     0,
+     600,
+     400
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     300,
+     200
+    ],
+    [
+     300,
+     200,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "id": "receiver_split_covered",
+   "receiver": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "receiver_split_partial",
+   "receiver": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "receiver_split_crossed",
+   "receiver": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     250,
+     -50,
+     250,
+     50
+    ]
+   ]
+  },
+  {
+   "id": "receiver_repeated",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     300,
+     400,
+     300
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "receiver_reversed_cancel",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "id": "receiver_reversed_cancel_crossed",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ],
+   "argument": [
+    [
+     500,
+     -50,
+     500,
+     400
+    ]
+   ]
+  },
+  {
+   "id": "receiver_antiparallel_partial",
+   "receiver": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     700,
+     0,
+     300,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     300,
+     0,
+     700,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "box_edges_vs_side",
+   "receiver": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     100,
+     100
+    ],
+    [
+     100,
+     100,
+     100,
+     0
+    ],
+    [
+     100,
+     0,
+     0,
+     0
+    ]
+   ],
+   "argument": [
+    [
+     0,
+     100,
+     100,
+     100
+    ],
+    [
+     100,
+     50,
+     100,
+     0
+    ]
+   ]
+  },
+  {
+   "id": "mixed",
+   "receiver": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     2000,
+     900,
+     2600
+    ],
+    [
+     1000,
+     1000,
+     0,
+     1000
+    ],
+    [
+     0,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     900,
+     2600,
+     1500,
+     3000
+    ],
+    [
+     3000,
+     0,
+     3000,
+     700
+    ]
+   ],
+   "argument": [
+    [
+     250,
+     0,
+     750,
+     0
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     0,
+     1500,
+     400,
+     1500
+    ],
+    [
+     400,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     300,
+     2200,
+     600,
+     2400
+    ],
+    [
+     3000,
+     700,
+     3000,
+     0
+    ],
+    [
+     1200,
+     2700,
+     1200,
+     2900
+    ],
+    [
+     500,
+     900,
+     500,
+     1100
+    ]
+   ]
+  },
+  {"id": "pt_on_arg_interior", "receiver": [[500, 0, 500, 0]], "argument": [[0, 0, 1000, 0]]},
+  {"id": "pt_on_arg_end", "receiver": [[1000, 0, 1000, 0]], "argument": [[0, 0, 1000, 0]]},
+  {"id": "pt_on_arg_start", "receiver": [[0, 0, 0, 0]], "argument": [[0, 0, 1000, 0]]},
+  {"id": "pt_off_arg", "receiver": [[500, 100, 500, 100]], "argument": [[0, 0, 1000, 0]]},
+  {"id": "pt_on_pt", "receiver": [[500, 0, 500, 0]], "argument": [[500, 0, 500, 0]]},
+  {"id": "pt_beside_pt", "receiver": [[500, 0, 500, 0]], "argument": [[501, 0, 501, 0]]},
+  {"id": "pt_on_sloped", "receiver": [[300, 200, 300, 200]], "argument": [[0, 0, 900, 600]]},
+  {"id": "pt_beside_sloped", "receiver": [[301, 200, 301, 200]], "argument": [[0, 0, 900, 600]]},
+  {"id": "pt_on_crossing", "receiver": [[500, 0, 500, 0]], "argument": [[500, -100, 500, 100]]},
+  {"id": "pt_on_joint", "receiver": [[500, 0, 500, 0]], "argument": [[0, 0, 500, 0], [500, 0, 1000, 0]]},
+  {"id": "pt_on_opposite_joint", "receiver": [[500, 0, 500, 0]], "argument": [[0, 0, 500, 0], [1000, 0, 500, 0]]},
+  {"id": "pt_on_cancelled_arg", "receiver": [[500, 0, 500, 0]], "argument": [[0, 0, 1000, 0], [1000, 0, 0, 0]]},
+  {"id": "pt_plus_edge_held", "receiver": [[500, 0, 500, 0], [0, 0, 1000, 0]], "argument": [[0, 0, 1000, 0]]},
+  {"id": "pt_lone_plus_edge", "receiver": [[500, 300, 500, 300], [0, 0, 1000, 0]], "argument": [[0, 0, 1000, 0], [500, 300, 500, 300]]},
+  {"id": "pts_mixed", "receiver": [[100, 0, 100, 0], [2000, 0, 2000, 0], [300, 5, 300, 5], [0, 300, 0, 300]], "argument": [[0, 0, 1000, 0], [0, 200, 0, 400]]},
+  {"id": "cross_diag_half_grid", "receiver": [[0, 0, 3, 3]], "argument": [[0, 3, 3, 0]]},
+  {"id": "cross_diag_on_grid", "receiver": [[0, 0, 4, 4]], "argument": [[0, 4, 4, 0]]},
+  {"id": "cross_fz222", "receiver": [[600, 500, 300, 100]], "argument": [[700, 100, 400, 400]]},
+  {"id": "cross_fz222_swapped", "receiver": [[700, 100, 400, 400]], "argument": [[600, 500, 300, 100]]},
+  {"id": "cross_horiz_recv_sloped_arg", "receiver": [[0, 0, 10, 0]], "argument": [[3, -1, 4, 1]]},
+  {"id": "cross_sloped_recv_vert_arg", "receiver": [[0, 0, 10, 7]], "argument": [[5, -10, 5, 10]]},
+  {"id": "cross_sloped_recv_vert_arg_on_grid", "receiver": [[0, 0, 10, 10]], "argument": [[5, -10, 5, 10]]},
+  {"id": "cross_snap_down", "receiver": [[0, 0, 10, 0]], "argument": [[0, -5, 2, 5]]},
+  {"id": "cross_snap_up", "receiver": [[0, 0, 10, 0]], "argument": [[1, -5, 2, 5]]},
+  {"id": "cross_sloped_both", "receiver": [[0, 0, 1000, 3]], "argument": [[500, -5, 501, 10]]},
+  {"id": "cross_slope_1_1000_at_500", "receiver": [[0, 0, 1000, 1]], "argument": [[500, -5, 500, 5]]},
+  {"id": "cross_slope_1_1000_at_499", "receiver": [[0, 0, 1000, 1]], "argument": [[499, -5, 499, 5]]},
+  {"id": "cross_slope_1_1000_at_501", "receiver": [[0, 0, 1000, 1]], "argument": [[501, -5, 501, 5]]}
+ ],
+ "chain_cases": [
+  {
+   "id": "abutting_boxes",
+   "a": [
+    [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      100
+     ],
+     [
+      500,
+      100
+     ],
+     [
+      500,
+      0
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      500,
+      0
+     ],
+     [
+      500,
+      100
+     ],
+     [
+      1000,
+      100
+     ],
+     [
+      1000,
+      0
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "shared_partial_side",
+   "a": [
+    [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      100
+     ],
+     [
+      500,
+      100
+     ],
+     [
+      500,
+      0
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      500,
+      20
+     ],
+     [
+      500,
+      60
+     ],
+     [
+      900,
+      60
+     ],
+     [
+      900,
+      20
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "contained",
+   "a": [
+    [
+     [
+      100,
+      100
+     ],
+     [
+      100,
+      320
+     ],
+     [
+      320,
+      320
+     ],
+     [
+      320,
+      100
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      80,
+      70
+     ],
+     [
+      80,
+      350
+     ],
+     [
+      400,
+      350
+     ],
+     [
+      400,
+      70
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "flush_one_side",
+   "a": [
+    [
+     [
+      100,
+      100
+     ],
+     [
+      100,
+      320
+     ],
+     [
+      320,
+      320
+     ],
+     [
+      320,
+      100
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      100,
+      70
+     ],
+     [
+      100,
+      350
+     ],
+     [
+      400,
+      350
+     ],
+     [
+      400,
+      70
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "two_contacts",
+   "a": [
+    [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      220
+     ],
+     [
+      220,
+      220
+     ],
+     [
+      220,
+      0
+     ]
+    ],
+    [
+     [
+      500,
+      0
+     ],
+     [
+      500,
+      220
+     ],
+     [
+      720,
+      220
+     ],
+     [
+      720,
+      0
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      -30,
+      -60
+     ],
+     [
+      -30,
+      280
+     ],
+     [
+      250,
+      280
+     ],
+     [
+      250,
+      -60
+     ]
+    ],
+    [
+     [
+      470,
+      -10
+     ],
+     [
+      470,
+      230
+     ],
+     [
+      760,
+      230
+     ],
+     [
+      760,
+      -10
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "diamond_on_box",
+   "a": [
+    [
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      100
+     ],
+     [
+      1000,
+      100
+     ],
+     [
+      1000,
+      0
+     ]
+    ]
+   ],
+   "b": [
+    [
+     [
+      500,
+      100
+     ],
+     [
+      400,
+      200
+     ],
+     [
+      500,
+      300
+     ],
+     [
+      600,
+      200
+     ]
+    ]
+   ]
+  }
+ ],
+ "region_cases": [
+  {"id": "rpt_on_side", "receiver": [[240, 60, 240, 60]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_on_top", "receiver": [[400, 110, 400, 110]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_on_vertex", "receiver": [[240, 0, 240, 0]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_inside", "receiver": [[300, 50, 300, 50]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_outside", "receiver": [[600, 50, 600, 50]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_on_sloped_side", "receiver": [[450, 150, 450, 150]], "b": [[[500, 100], [400, 200], [500, 300], [600, 200]]]},
+  {"id": "rpt_on_hole_side", "receiver": [[100, 200, 100, 200]], "b": [[[0, 0], [0, 400], [400, 400], [400, 0], [100, 0], [100, 100], [300, 100], [300, 300], [100, 300], [100, 100], [100, 0]]]},
+  {"id": "rpt_in_hole", "receiver": [[200, 200, 200, 200]], "b": [[[0, 0], [0, 400], [400, 400], [400, 0], [100, 0], [100, 100], [300, 100], [300, 300], [100, 300], [100, 100], [100, 0]]]},
+  {"id": "rpt_mixed", "receiver": [[240, 60, 240, 60], [300, 50, 300, 50], [600, 50, 600, 50], [240, 0, 240, 110], [260, 20, 300, 20], [500, 50, 700, 50]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]]]},
+  {"id": "rpt_on_shared_side", "receiver": [[540, 50, 540, 50]], "b": [[[240, 0], [240, 110], [540, 110], [540, 0]], [[540, 0], [540, 110], [700, 110], [700, 0]]]}
+ ],
+ "answers": [
+  {
+   "case": "same",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "same",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "same",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "same",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "same",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "same",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "same",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "same",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "reversed_arg",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abut_cover_reversed_piece",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "overlap_cover",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "gap",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "gap",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "gap",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "gap",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "gap",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "gap",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "gap",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "gap",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "partial",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "partial",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "partial",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "partial",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "partial",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "partial",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "partial",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "partial",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "inner_piece",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "superset",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "superset",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "superset",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "superset",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "superset",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "superset",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "superset",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "superset",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_collinear",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "end_touch_L",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "cross_x",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "cross_x",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "cross_x",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "cross_x",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "cross_x",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "cross_x",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "cross_x",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "cross_x",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "t_arg_end_on_interior",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "t_receiver_end_on_arg",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "parallel_offset",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cover",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_partial",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_cross",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     200
+    ]
+   ]
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "sloped_vs_h_touch",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_cancel_pair",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_point",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_point",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_point",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_point",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_point",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_point",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_point",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_point",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_repeated",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_partial_cancel",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_reverse_hole",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_two_forward_one_back",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_straight_through",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_chain_bent_through",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "case": "arg_sloped_split_cover",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     600,
+     400
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_covered",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_partial",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_split_crossed",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     300,
+     400,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     300,
+     400,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     300,
+     400,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     300,
+     400,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_repeated",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     300,
+     700,
+     300
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     300,
+     700,
+     300
+    ]
+   ]
+  },
+  {
+   "case": "receiver_reversed_cancel_crossed",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     300,
+     700,
+     300
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges",
+   "method": "inside",
+   "edges": []
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     700,
+     0,
+     300,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     0
+    ],
+    [
+     700,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     300,
+     0
+    ],
+    [
+     700,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": []
+  },
+  {
+   "case": "receiver_antiparallel_partial",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     700,
+     0,
+     300,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     100,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     100,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     100,
+     0,
+     0,
+     0
+    ],
+    [
+     100,
+     100,
+     100,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     100,
+     0,
+     0,
+     0
+    ],
+    [
+     100,
+     100,
+     100,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     100,
+     100,
+     100
+    ],
+    [
+     100,
+     100,
+     100,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "box_edges_vs_side",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     100,
+     100,
+     100
+    ],
+    [
+     100,
+     100,
+     100,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     3000,
+     0,
+     3000,
+     700
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges_raw",
+   "method": "inside",
+   "edges": [
+    [
+     0,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     3000,
+     0,
+     3000,
+     700
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "mixed",
+   "form": "edges_raw",
+   "method": "outside",
+   "edges": []
+  },
+  {
+   "case": "mixed",
+   "form": "edges",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     2000,
+     1500,
+     3000
+    ],
+    [
+     1000,
+     1000,
+     0,
+     1000
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges_raw",
+   "method": "not_inside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     0,
+     2000,
+     900,
+     2600
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ],
+    [
+     900,
+     2600,
+     1500,
+     3000
+    ],
+    [
+     1000,
+     1000,
+     0,
+     1000
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     1000,
+     0
+    ],
+    [
+     0,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     0,
+     2000,
+     1500,
+     3000
+    ],
+    [
+     1000,
+     1000,
+     0,
+     1000
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     3000,
+     0,
+     3000,
+     700
+    ]
+   ]
+  },
+  {
+   "case": "mixed",
+   "form": "edges_raw",
+   "method": "not_outside",
+   "edges": [
+    [
+     0,
+     0,
+     500,
+     0
+    ],
+    [
+     0,
+     1500,
+     1000,
+     1500
+    ],
+    [
+     0,
+     2000,
+     900,
+     2600
+    ],
+    [
+     500,
+     0,
+     1000,
+     0
+    ],
+    [
+     900,
+     2600,
+     1500,
+     3000
+    ],
+    [
+     1000,
+     1000,
+     0,
+     1000
+    ],
+    [
+     2000,
+     0,
+     2400,
+     0
+    ],
+    [
+     3000,
+     0,
+     3000,
+     700
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "abutting_boxes",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": []
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     500,
+     100
+    ],
+    [
+     500,
+     0,
+     0,
+     0
+    ],
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     500,
+     100,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "shared_partial_side",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": []
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ],
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ],
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "contained",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": [
+    [
+     80,
+     100,
+     80,
+     320
+    ],
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     100,
+     350,
+     320,
+     350
+    ],
+    [
+     320,
+     70,
+     100,
+     70
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ],
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ],
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     320,
+     320,
+     320,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "flush_one_side",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": [
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     100,
+     100,
+     320
+    ],
+    [
+     100,
+     320,
+     320,
+     320
+    ],
+    [
+     100,
+     350,
+     320,
+     350
+    ],
+    [
+     320,
+     70,
+     100,
+     70
+    ],
+    [
+     320,
+     100,
+     100,
+     100
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     220
+    ],
+    [
+     220,
+     220,
+     220,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     220
+    ],
+    [
+     500,
+     220,
+     720,
+     220
+    ],
+    [
+     720,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     220
+    ],
+    [
+     0,
+     220,
+     220,
+     220
+    ],
+    [
+     220,
+     0,
+     0,
+     0
+    ],
+    [
+     220,
+     220,
+     220,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     220
+    ],
+    [
+     500,
+     220,
+     720,
+     220
+    ],
+    [
+     720,
+     0,
+     500,
+     0
+    ],
+    [
+     720,
+     220,
+     720,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     220,
+     220,
+     220
+    ],
+    [
+     220,
+     0,
+     0,
+     0
+    ],
+    [
+     720,
+     220,
+     720,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     220
+    ],
+    [
+     0,
+     220,
+     220,
+     220
+    ],
+    [
+     220,
+     0,
+     0,
+     0
+    ],
+    [
+     220,
+     220,
+     220,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     220
+    ],
+    [
+     500,
+     220,
+     720,
+     220
+    ],
+    [
+     720,
+     0,
+     500,
+     0
+    ],
+    [
+     720,
+     220,
+     720,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     220,
+     220,
+     220
+    ],
+    [
+     220,
+     0,
+     0,
+     0
+    ],
+    [
+     720,
+     220,
+     720,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     220
+    ],
+    [
+     220,
+     220,
+     220,
+     0
+    ],
+    [
+     500,
+     0,
+     500,
+     220
+    ],
+    [
+     500,
+     220,
+     720,
+     220
+    ],
+    [
+     720,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "two_contacts",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": [
+    [
+     -30,
+     0,
+     -30,
+     220
+    ],
+    [
+     0,
+     0,
+     0,
+     220
+    ],
+    [
+     220,
+     220,
+     220,
+     0
+    ],
+    [
+     250,
+     220,
+     250,
+     0
+    ],
+    [
+     470,
+     0,
+     470,
+     220
+    ],
+    [
+     500,
+     0,
+     500,
+     220
+    ],
+    [
+     500,
+     220,
+     720,
+     220
+    ],
+    [
+     500,
+     230,
+     720,
+     230
+    ],
+    [
+     720,
+     -10,
+     500,
+     -10
+    ],
+    [
+     720,
+     0,
+     500,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "inside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "inside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "outside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     1000,
+     100
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     1000,
+     100,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "outside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     1000,
+     100
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     1000,
+     100,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "b_edges",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     1000,
+     100
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     1000,
+     100,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "not_inside",
+   "argument": "co6b_pairs",
+   "edges": [
+    [
+     0,
+     0,
+     0,
+     100
+    ],
+    [
+     0,
+     100,
+     1000,
+     100
+    ],
+    [
+     1000,
+     0,
+     0,
+     0
+    ],
+    [
+     1000,
+     100,
+     1000,
+     0
+    ]
+   ]
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "b_edges",
+   "edges": []
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "not_outside",
+   "argument": "co6b_pairs",
+   "edges": []
+  },
+  {
+   "case": "diamond_on_box",
+   "form": "chains",
+   "method": "co6b_argument",
+   "argument": null,
+   "edges": []
+  },
+  {"case": "pt_on_arg_interior", "form": "edges", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_arg_interior", "form": "edges_raw", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_arg_interior", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_arg_interior", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_arg_interior", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_interior", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_interior", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_arg_interior", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_arg_end", "form": "edges", "method": "inside", "edges": [[1000, 0, 1000, 0]]},
+  {"case": "pt_on_arg_end", "form": "edges_raw", "method": "inside", "edges": [[1000, 0, 1000, 0]]},
+  {"case": "pt_on_arg_end", "form": "edges", "method": "outside", "edges": [[1000, 0, 1000, 0]]},
+  {"case": "pt_on_arg_end", "form": "edges_raw", "method": "outside", "edges": [[1000, 0, 1000, 0]]},
+  {"case": "pt_on_arg_end", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_end", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_end", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_arg_end", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_arg_start", "form": "edges", "method": "inside", "edges": [[0, 0, 0, 0]]},
+  {"case": "pt_on_arg_start", "form": "edges_raw", "method": "inside", "edges": [[0, 0, 0, 0]]},
+  {"case": "pt_on_arg_start", "form": "edges", "method": "outside", "edges": [[0, 0, 0, 0]]},
+  {"case": "pt_on_arg_start", "form": "edges_raw", "method": "outside", "edges": [[0, 0, 0, 0]]},
+  {"case": "pt_on_arg_start", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_start", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_arg_start", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_arg_start", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_off_arg", "form": "edges", "method": "inside", "edges": []},
+  {"case": "pt_off_arg", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "pt_off_arg", "form": "edges", "method": "outside", "edges": [[500, 100, 500, 100]]},
+  {"case": "pt_off_arg", "form": "edges_raw", "method": "outside", "edges": [[500, 100, 500, 100]]},
+  {"case": "pt_off_arg", "form": "edges", "method": "not_inside", "edges": [[500, 100, 500, 100]]},
+  {"case": "pt_off_arg", "form": "edges_raw", "method": "not_inside", "edges": [[500, 100, 500, 100]]},
+  {"case": "pt_off_arg", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_off_arg", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_pt", "form": "edges", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_pt", "form": "edges_raw", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_pt", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_pt", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_pt", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_pt", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_pt", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_pt", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_beside_pt", "form": "edges", "method": "inside", "edges": []},
+  {"case": "pt_beside_pt", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "pt_beside_pt", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_beside_pt", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_beside_pt", "form": "edges", "method": "not_inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_beside_pt", "form": "edges_raw", "method": "not_inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_beside_pt", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_beside_pt", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_sloped", "form": "edges", "method": "inside", "edges": [[300, 200, 300, 200]]},
+  {"case": "pt_on_sloped", "form": "edges_raw", "method": "inside", "edges": [[300, 200, 300, 200]]},
+  {"case": "pt_on_sloped", "form": "edges", "method": "outside", "edges": [[300, 200, 300, 200]]},
+  {"case": "pt_on_sloped", "form": "edges_raw", "method": "outside", "edges": [[300, 200, 300, 200]]},
+  {"case": "pt_on_sloped", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_sloped", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_sloped", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_sloped", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_beside_sloped", "form": "edges", "method": "inside", "edges": []},
+  {"case": "pt_beside_sloped", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "pt_beside_sloped", "form": "edges", "method": "outside", "edges": [[301, 200, 301, 200]]},
+  {"case": "pt_beside_sloped", "form": "edges_raw", "method": "outside", "edges": [[301, 200, 301, 200]]},
+  {"case": "pt_beside_sloped", "form": "edges", "method": "not_inside", "edges": [[301, 200, 301, 200]]},
+  {"case": "pt_beside_sloped", "form": "edges_raw", "method": "not_inside", "edges": [[301, 200, 301, 200]]},
+  {"case": "pt_beside_sloped", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_beside_sloped", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_crossing", "form": "edges", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_crossing", "form": "edges_raw", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_crossing", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_crossing", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_crossing", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_crossing", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_crossing", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_crossing", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_joint", "form": "edges", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_joint", "form": "edges_raw", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_joint", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_joint", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_joint", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_joint", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_joint", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_joint", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_opposite_joint", "form": "edges", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_opposite_joint", "form": "edges_raw", "method": "inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_opposite_joint", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_opposite_joint", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_opposite_joint", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_on_opposite_joint", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_on_opposite_joint", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_opposite_joint", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_on_cancelled_arg", "form": "edges", "method": "inside", "edges": []},
+  {"case": "pt_on_cancelled_arg", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "pt_on_cancelled_arg", "form": "edges", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_cancelled_arg", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_cancelled_arg", "form": "edges", "method": "not_inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_cancelled_arg", "form": "edges_raw", "method": "not_inside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_on_cancelled_arg", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pt_on_cancelled_arg", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "pt_plus_edge_held", "form": "edges", "method": "inside", "edges": [[0, 0, 1000, 0]]},
+  {"case": "pt_plus_edge_held", "form": "edges_raw", "method": "inside", "edges": [[0, 0, 1000, 0], [500, 0, 500, 0]]},
+  {"case": "pt_plus_edge_held", "form": "edges", "method": "outside", "edges": []},
+  {"case": "pt_plus_edge_held", "form": "edges_raw", "method": "outside", "edges": [[500, 0, 500, 0]]},
+  {"case": "pt_plus_edge_held", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_plus_edge_held", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_plus_edge_held", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 0]]},
+  {"case": "pt_plus_edge_held", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 0]]},
+  {"case": "pt_lone_plus_edge", "form": "edges", "method": "inside", "edges": [[0, 0, 1000, 0], [500, 300, 500, 300]]},
+  {"case": "pt_lone_plus_edge", "form": "edges_raw", "method": "inside", "edges": [[0, 0, 1000, 0], [500, 300, 500, 300]]},
+  {"case": "pt_lone_plus_edge", "form": "edges", "method": "outside", "edges": [[500, 300, 500, 300]]},
+  {"case": "pt_lone_plus_edge", "form": "edges_raw", "method": "outside", "edges": [[500, 300, 500, 300]]},
+  {"case": "pt_lone_plus_edge", "form": "edges", "method": "not_inside", "edges": []},
+  {"case": "pt_lone_plus_edge", "form": "edges_raw", "method": "not_inside", "edges": []},
+  {"case": "pt_lone_plus_edge", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 0]]},
+  {"case": "pt_lone_plus_edge", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 0]]},
+  {"case": "pts_mixed", "form": "edges", "method": "inside", "edges": [[0, 300, 0, 300], [100, 0, 100, 0]]},
+  {"case": "pts_mixed", "form": "edges_raw", "method": "inside", "edges": [[0, 300, 0, 300], [100, 0, 100, 0]]},
+  {"case": "pts_mixed", "form": "edges", "method": "outside", "edges": [[0, 300, 0, 300], [100, 0, 100, 0], [300, 5, 300, 5], [2000, 0, 2000, 0]]},
+  {"case": "pts_mixed", "form": "edges_raw", "method": "outside", "edges": [[0, 300, 0, 300], [100, 0, 100, 0], [300, 5, 300, 5], [2000, 0, 2000, 0]]},
+  {"case": "pts_mixed", "form": "edges", "method": "not_inside", "edges": [[300, 5, 300, 5], [2000, 0, 2000, 0]]},
+  {"case": "pts_mixed", "form": "edges_raw", "method": "not_inside", "edges": [[300, 5, 300, 5], [2000, 0, 2000, 0]]},
+  {"case": "pts_mixed", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "pts_mixed", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "cross_diag_half_grid", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_diag_half_grid", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_diag_half_grid", "form": "edges", "method": "outside", "edges": [[0, 0, 3, 3]]},
+  {"case": "cross_diag_half_grid", "form": "edges_raw", "method": "outside", "edges": [[0, 0, 3, 3]]},
+  {"case": "cross_diag_half_grid", "form": "edges", "method": "not_inside", "edges": [[0, 0, 3, 3]]},
+  {"case": "cross_diag_half_grid", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 3, 3]]},
+  {"case": "cross_diag_half_grid", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "cross_diag_half_grid", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "cross_diag_on_grid", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_diag_on_grid", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_diag_on_grid", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_diag_on_grid", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_diag_on_grid", "form": "edges", "method": "not_inside", "edges": [[0, 0, 4, 4]]},
+  {"case": "cross_diag_on_grid", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 4, 4]]},
+  {"case": "cross_diag_on_grid", "form": "edges", "method": "not_outside", "edges": [[0, 0, 4, 4]]},
+  {"case": "cross_diag_on_grid", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 4, 4]]},
+  {"case": "cross_fz222", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_fz222", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_fz222", "form": "edges", "method": "outside", "edges": [[600, 500, 300, 100]]},
+  {"case": "cross_fz222", "form": "edges_raw", "method": "outside", "edges": [[600, 500, 300, 100]]},
+  {"case": "cross_fz222", "form": "edges", "method": "not_inside", "edges": [[600, 500, 300, 100]]},
+  {"case": "cross_fz222", "form": "edges_raw", "method": "not_inside", "edges": [[600, 500, 300, 100]]},
+  {"case": "cross_fz222", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "cross_fz222", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "cross_fz222_swapped", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_fz222_swapped", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_fz222_swapped", "form": "edges", "method": "outside", "edges": [[700, 100, 400, 400]]},
+  {"case": "cross_fz222_swapped", "form": "edges_raw", "method": "outside", "edges": [[700, 100, 400, 400]]},
+  {"case": "cross_fz222_swapped", "form": "edges", "method": "not_inside", "edges": [[700, 100, 400, 400]]},
+  {"case": "cross_fz222_swapped", "form": "edges_raw", "method": "not_inside", "edges": [[700, 100, 400, 400]]},
+  {"case": "cross_fz222_swapped", "form": "edges", "method": "not_outside", "edges": []},
+  {"case": "cross_fz222_swapped", "form": "edges_raw", "method": "not_outside", "edges": []},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_horiz_recv_sloped_arg", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges", "method": "not_inside", "edges": [[0, 0, 10, 7]]},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 10, 7]]},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges", "method": "not_outside", "edges": [[0, 0, 10, 7]]},
+  {"case": "cross_sloped_recv_vert_arg", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 10, 7]]},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges", "method": "not_inside", "edges": [[0, 0, 10, 10]]},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 10, 10]]},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges", "method": "not_outside", "edges": [[0, 0, 10, 10]]},
+  {"case": "cross_sloped_recv_vert_arg_on_grid", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 10, 10]]},
+  {"case": "cross_snap_down", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_snap_down", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_snap_down", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_snap_down", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_snap_down", "form": "edges", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_down", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_down", "form": "edges", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_down", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_up", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_snap_up", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_snap_up", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_snap_up", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_snap_up", "form": "edges", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_up", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_up", "form": "edges", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_snap_up", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 10, 0]]},
+  {"case": "cross_sloped_both", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_sloped_both", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_sloped_both", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_sloped_both", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_sloped_both", "form": "edges", "method": "not_inside", "edges": [[0, 0, 1000, 3]]},
+  {"case": "cross_sloped_both", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 1000, 3]]},
+  {"case": "cross_sloped_both", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 3]]},
+  {"case": "cross_sloped_both", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 3]]},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_500", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_499", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges_raw", "method": "inside", "edges": []},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges_raw", "method": "outside", "edges": []},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges_raw", "method": "not_inside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "cross_slope_1_1000_at_501", "form": "edges_raw", "method": "not_outside", "edges": [[0, 0, 1000, 1]]},
+  {"case": "rpt_on_side", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_on_side", "form": "region", "method": "outside", "edges": [[240, 60, 240, 60]]},
+  {"case": "rpt_on_side", "form": "region", "method": "not_inside", "edges": [[240, 60, 240, 60]]},
+  {"case": "rpt_on_side", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_on_top", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_on_top", "form": "region", "method": "outside", "edges": [[400, 110, 400, 110]]},
+  {"case": "rpt_on_top", "form": "region", "method": "not_inside", "edges": [[400, 110, 400, 110]]},
+  {"case": "rpt_on_top", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_on_vertex", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_on_vertex", "form": "region", "method": "outside", "edges": [[240, 0, 240, 0]]},
+  {"case": "rpt_on_vertex", "form": "region", "method": "not_inside", "edges": [[240, 0, 240, 0]]},
+  {"case": "rpt_on_vertex", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_inside", "form": "region", "method": "inside", "edges": [[300, 50, 300, 50]]},
+  {"case": "rpt_inside", "form": "region", "method": "outside", "edges": []},
+  {"case": "rpt_inside", "form": "region", "method": "not_inside", "edges": []},
+  {"case": "rpt_inside", "form": "region", "method": "not_outside", "edges": [[300, 50, 300, 50]]},
+  {"case": "rpt_outside", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_outside", "form": "region", "method": "outside", "edges": [[600, 50, 600, 50]]},
+  {"case": "rpt_outside", "form": "region", "method": "not_inside", "edges": [[600, 50, 600, 50]]},
+  {"case": "rpt_outside", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_on_sloped_side", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_on_sloped_side", "form": "region", "method": "outside", "edges": [[450, 150, 450, 150]]},
+  {"case": "rpt_on_sloped_side", "form": "region", "method": "not_inside", "edges": [[450, 150, 450, 150]]},
+  {"case": "rpt_on_sloped_side", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_on_hole_side", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_on_hole_side", "form": "region", "method": "outside", "edges": [[100, 200, 100, 200]]},
+  {"case": "rpt_on_hole_side", "form": "region", "method": "not_inside", "edges": [[100, 200, 100, 200]]},
+  {"case": "rpt_on_hole_side", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_in_hole", "form": "region", "method": "inside", "edges": []},
+  {"case": "rpt_in_hole", "form": "region", "method": "outside", "edges": [[200, 200, 200, 200]]},
+  {"case": "rpt_in_hole", "form": "region", "method": "not_inside", "edges": [[200, 200, 200, 200]]},
+  {"case": "rpt_in_hole", "form": "region", "method": "not_outside", "edges": []},
+  {"case": "rpt_mixed", "form": "region", "method": "inside", "edges": [[240, 0, 240, 110], [260, 20, 300, 20], [300, 50, 300, 50]]},
+  {"case": "rpt_mixed", "form": "region", "method": "outside", "edges": [[240, 0, 240, 110]]},
+  {"case": "rpt_mixed", "form": "region", "method": "not_inside", "edges": [[500, 50, 700, 50]]},
+  {"case": "rpt_mixed", "form": "region", "method": "not_outside", "edges": [[260, 20, 300, 20], [300, 50, 300, 50], [500, 50, 700, 50]]},
+  {"case": "rpt_on_shared_side", "form": "region", "method": "inside", "edges": [[540, 50, 540, 50]]},
+  {"case": "rpt_on_shared_side", "form": "region", "method": "outside", "edges": []},
+  {"case": "rpt_on_shared_side", "form": "region", "method": "not_inside", "edges": []},
+  {"case": "rpt_on_shared_side", "form": "region", "method": "not_outside", "edges": [[540, 50, 540, 50]]}
+ ]
+}

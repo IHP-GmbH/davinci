@@ -1,0 +1,27 @@
+{
+ "what": "expected answers of test_cpproute_edgemeet, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_a_count_and_a_polygon_argument#counted": [[0,0,100,100]],
+  "test_a_count_and_a_polygon_argument#polygons": [[0,0,100,100]],
+  "test_polygon_array_after_a_collection[with_length]": [2,[true,true],[false,false]],
+  "test_polygon_array_after_a_collection[without_length]": [0,[],[]],
+  "test_rows_and_order[1]": {"sha256":"381ff2aa45bc82d60353a8002e847469b4de6631200355446d561c5601c01f6c","json_bytes":78490},
+  "test_rows_and_order[2]": {"sha256":"bf61469103eb8537bf9dc512d17683727bd5691b0c070dff32e0d3a9a19d8b3d","json_bytes":78467},
+  "test_rows_and_order[collinear-gap]": {"interacting":[],"not_interacting":[[0,0,100,0]]},
+  "test_rows_and_order[collinear-overlap]": {"interacting":[[0,0,100,0]],"not_interacting":[]},
+  "test_rows_and_order[collinear-touch]": {"interacting":[[0,0,100,0]],"not_interacting":[]},
+  "test_rows_and_order[cross]": {"interacting":[[0,0,100,100]],"not_interacting":[[0,200,100,300]]},
+  "test_rows_and_order[dot-on-edge]": {"interacting":[[30,0,30,0]],"not_interacting":[[31,1,31,1]]},
+  "test_rows_and_order[empty-argument]": {"interacting":[],"not_interacting":[[0,0,100,0]]},
+  "test_rows_and_order[empty-receiver]": {"interacting":[],"not_interacting":[]},
+  "test_rows_and_order[end-on-edge]": {"interacting":[[50,0,50,40]],"not_interacting":[]},
+  "test_rows_and_order[ends-touch]": {"interacting":[[0,0,10,0]],"not_interacting":[[30,0,40,0]]},
+  "test_rows_and_order[near-miss-slope]": {"interacting":[],"not_interacting":[[0,0,100,37]]},
+  "test_rows_and_order[own-copy]": {"interacting":[[0,0,100,0]],"not_interacting":[[0,10,100,10]]},
+  "test_rows_and_order[parallel-apart]": {"interacting":[],"not_interacting":[[0,0,100,0]]},
+  "test_rows_and_order[random1]": {"sha256":"577614368bfe873e92c900f0fa92976379d0c2eb9a6e37935ce68bce2525f77a","json_bytes":1575},
+  "test_rows_and_order[random2]": {"sha256":"54c73e1786407433958fe089b8b1cbcadd7daef10029c0823efc35e94b90683f","json_bytes":1394},
+  "test_rows_and_order[random3]": {"sha256":"e35d3d0682420dad68a17031bc7e8c021ff3e11c80f96902ae87c96455ed7773","json_bytes":1498},
+  "test_with_length_and_its_complement[1]": {"sha256":"8bda7551fc813d4087322c1df6d40cf6862a1a48968f601500fcd2f2c0abfb22","json_bytes":6996}
+ }
+}

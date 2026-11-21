@@ -1,0 +1,121 @@
+diff --git a/src/third_party/clipper2/src/clipper.rectclip.cpp b/src/third_party/clipper2/src/clipper.rectclip.cpp
+index e497f5f..af64c5d 100644
+--- a/src/third_party/clipper2/src/clipper.rectclip.cpp
++++ b/src/third_party/clipper2/src/clipper.rectclip.cpp
+@@ -115,6 +115,21 @@ namespace Clipper2Lib {
+     return GetLineIntersectPt(p1, p2, p3, p4, ip);
+   }
+ 
++  // DAVINCI VENDOR PATCH (see src/third_party/clipper2/patches/README.md):
++  // Rect-edge intersections have one coordinate known exactly.
++  // Restore that coordinate to avoid floating-point truncation moving
++  // negative intersections 1 integer unit inside the clipping rectangle.
++  // (GetLineIntersectPt computes the point in doubles and casts with
++  // truncation toward zero, so e.g. -78671 can come back as -78670.)
++  inline bool GetSegmentIntersectionWithRectEdge(const Point64& p1,
++    const Point64& p2, const Point64& e1, const Point64& e2, Point64& ip)
++  {
++    if (!GetSegmentIntersection(p1, p2, e1, e2, ip)) return false;
++    if (e1.x == e2.x) ip.x = e1.x;
++    else if (e1.y == e2.y) ip.y = e1.y;
++    return true;
++  }
++
+   inline bool GetIntersection(const Path64& rectPath,
+     const Point64& p, const Point64& p2, Location& loc, Point64& ip)
+   {
+@@ -123,13 +138,13 @@ namespace Clipper2Lib {
+     switch (loc)
+     {
+     case Location::Left:
+-      if (GetSegmentIntersection(p, p2, rectPath[0], rectPath[3], ip)) return true;
+-      else if ((p.y < rectPath[0].y) && GetSegmentIntersection(p, p2, rectPath[0], rectPath[1], ip))
++      if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[3], ip)) return true;
++      else if ((p.y < rectPath[0].y) && GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[1], ip))
+       {
+         loc = Location::Top;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[2], rectPath[3], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[2], rectPath[3], ip))
+       {
+         loc = Location::Bottom;
+         return true;
+@@ -137,13 +152,13 @@ namespace Clipper2Lib {
+       else return false;
+ 
+     case Location::Top:
+-      if (GetSegmentIntersection(p, p2, rectPath[0], rectPath[1], ip)) return true;
+-      else if ((p.x < rectPath[0].x) && GetSegmentIntersection(p, p2, rectPath[0], rectPath[3], ip))
++      if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[1], ip)) return true;
++      else if ((p.x < rectPath[0].x) && GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[3], ip))
+       {
+         loc = Location::Left;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[1], rectPath[2], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[1], rectPath[2], ip))
+       {
+         loc = Location::Right;
+         return true;
+@@ -151,13 +166,13 @@ namespace Clipper2Lib {
+       else return false;
+ 
+     case Location::Right:
+-      if (GetSegmentIntersection(p, p2, rectPath[1], rectPath[2], ip)) return true;
+-      else if ((p.y < rectPath[1].y) && GetSegmentIntersection(p, p2, rectPath[0], rectPath[1], ip))
++      if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[1], rectPath[2], ip)) return true;
++      else if ((p.y < rectPath[1].y) && GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[1], ip))
+       {
+         loc = Location::Top;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[2], rectPath[3], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[2], rectPath[3], ip))
+       {
+         loc = Location::Bottom;
+         return true;
+@@ -165,13 +180,13 @@ namespace Clipper2Lib {
+       else return false;
+ 
+     case Location::Bottom:
+-      if (GetSegmentIntersection(p, p2, rectPath[2], rectPath[3], ip)) return true;
+-      else if ((p.x < rectPath[3].x) && GetSegmentIntersection(p, p2, rectPath[0], rectPath[3], ip))
++      if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[2], rectPath[3], ip)) return true;
++      else if ((p.x < rectPath[3].x) && GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[3], ip))
+       {
+         loc = Location::Left;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[1], rectPath[2], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[1], rectPath[2], ip))
+       {
+         loc = Location::Right;
+         return true;
+@@ -179,22 +194,22 @@ namespace Clipper2Lib {
+       else return false;
+ 
+     default: // loc == rInside
+-      if (GetSegmentIntersection(p, p2, rectPath[0], rectPath[3], ip))
++      if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[3], ip))
+       {
+         loc = Location::Left;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[0], rectPath[1], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[0], rectPath[1], ip))
+       {
+         loc = Location::Top;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[1], rectPath[2], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[1], rectPath[2], ip))
+       {
+         loc = Location::Right;
+         return true;
+       }
+-      else if (GetSegmentIntersection(p, p2, rectPath[2], rectPath[3], ip))
++      else if (GetSegmentIntersectionWithRectEdge(p, p2, rectPath[2], rectPath[3], ip))
+       {
+         loc = Location::Bottom;
+         return true;

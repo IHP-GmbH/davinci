@@ -1,0 +1,15 @@
+[flake8]
+# Line length, as in the PDK repos. The package happens to carry no
+# E501 today, so this can be tightened by dropping the line below if
+# the 79-column discipline is worth enforcing.
+#
+# extend-ignore, NOT ignore: `ignore` REPLACES flake8's default ignore
+# list, which would turn W503 back on -- and this code breaks lines
+# BEFORE the operator throughout (55 sites), which is what PEP 8 now
+# prefers and what W504, W503's mutually exclusive twin, forbids.
+# E203 is a pycodestyle bug against PEP 8 itself, not a concession: PEP 8
+# says a slice colon takes EQUAL space on either side, so `parts[i + 1 :]`
+# is correct and E203 flags it anyway. It is the one warning black and
+# pycodestyle have never agreed on.
+extend-ignore = E501, E203
+exclude = build,.git,__pycache__,external,python/build

@@ -1,0 +1,57 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index a58862cf..edab390c 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -239,6 +239,12 @@ namespace Clipper2Lib {
+ 	};
+ 	DavinciSweepCounts GetDavinciSweepCounts();
+ 	bool SetDavinciSweepChecks(bool enabled);
++	// DAVINCI PATCH 0016: the counts above reach GetDavinciSweepCounts only
++	// while a test counts (this switch) or checks (SetDavinciSweepChecks):
++	// flushing them at the end of every Execute put shared atomic additions on
++	// every thread's every call (a million small merges: +8% CPU). Off in
++	// production.
++	bool SetDavinciSweepCounting(bool enabled);
+ 
+ 	// ClipperBase -------------------------------------------------------------
+ 
+@@ -246,6 +252,7 @@ namespace Clipper2Lib {
+ 	private:
+ 		bool fast_sweep_ = true;  // DAVINCI PATCH 0011: the switch, as this Execute read it
+ 		bool sweep_checks_ = false;  // DAVINCI PATCH 0011: the test-only checks, as this Execute read them
++		bool sweep_counting_ = false;  // DAVINCI PATCH 0016: the test-only counting, as this Execute read it
+ 		Active* insert_hint_ = nullptr;  // DAVINCI PATCH 0011: the left bound inserted last on this scanline
+ 		uint64_t insert_steps_ = 0, check_violations_ = 0;  // DAVINCI PATCH 0011: this Execute's counts
+ 		uint64_t maxima_pair_steps_ = 0;  // DAVINCI PATCH 0012: this Execute's count
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 70cd0f91..f45b4afe 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -45,6 +45,13 @@ namespace Clipper2Lib {
+     return davinci_sweep_checks.exchange(enabled, std::memory_order_relaxed);
+   }
+ 
++  static std::atomic<bool> davinci_sweep_counting{false};  // DAVINCI PATCH 0016
++
++  bool SetDavinciSweepCounting(bool enabled)
++  {
++    return davinci_sweep_counting.exchange(enabled, std::memory_order_relaxed);
++  }
++
+   DavinciSweepCounts GetDavinciSweepCounts()
+   {
+     DavinciSweepCounts counts;
+@@ -2613,11 +2620,13 @@ namespace Clipper2Lib {
+     using_polytree_ = use_polytrees;
+     fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
+     sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
++    sweep_counting_ = davinci_sweep_counting.load(std::memory_order_relaxed);  // DAVINCI PATCH 0016
+     insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = prev_hot_steps_ = run_steps_ = 0;
+     struct FlushCounts {  // the counts reach the totals on every way out
+       ClipperBase& c;
+       ~FlushCounts()
+       {
++        if (!c.sweep_counting_ && !c.sweep_checks_) return;  // DAVINCI PATCH 0016: only while a test reads them
+         davinci_insert_steps.fetch_add(c.insert_steps_, std::memory_order_relaxed);
+         davinci_check_violations.fetch_add(c.check_violations_, std::memory_order_relaxed);
+         davinci_maxima_pair_steps.fetch_add(c.maxima_pair_steps_, std::memory_order_relaxed);

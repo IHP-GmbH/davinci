@@ -1,0 +1,9 @@
+{
+ "what": "expected answers of test_cpproute_density, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_a_raw_receiver_counts_its_rows_natively": {"sha256":"1f4e1cc25f8c8ae2ec0b2e5f56b8904a126685e2f822dd1f5a64416119eafdf5","json_bytes":5738},
+  "test_rectilinear_the_1_2_0_answer[False]": {"sha256":"7ba3dcf6f21cbf79d0cd7fecaed5788c3d8428aaf03ca5a50092be599c0d2272","json_bytes":32927},
+  "test_rectilinear_the_1_2_0_answer[True]": {"sha256":"0fcf7843cfdda2a653ebf1f0720c10b85b488b4314b0791d1b591908433ed2b5","json_bytes":17354},
+  "test_sloped_the_1_2_0_exact_answer": {"sha256":"9e5c3c9d7662f81f78724911415fcc12045801bef11f13566a42ee92d28447a6","json_bytes":32621}
+ }
+}

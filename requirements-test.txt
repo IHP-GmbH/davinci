@@ -1,0 +1,119 @@
+# Davinci -- everything the runtime needs, PLUS what it takes to build
+# the extension, run the suite and lint it.
+#
+# Layered on the runtime rather than repeating it, so the two cannot
+# drift:
+#
+#     pip install -r requirements-test.txt
+#
+# That is the one command for a development environment. It is also what
+# CI installs, so a green run here and a green run there mean the same
+# thing.
+
+-r requirements.txt
+
+# ---------------------------------------------------------------- build
+#
+# The extension is built with --no-build-isolation, deliberately: the
+# build runs against the Cython and setuptools installed from THIS file
+# (minimum versions, not pins), in the environment you can inspect,
+# rather than against whatever pip would fetch into a throw-away
+# environment for the occasion.
+#
+# It does NOT compile against the NumPy C API -- _core.pyx imports numpy
+# at the python level and never cimports it, the extension's include_dirs
+# name the engine's headers alone, and the built .so links only libz,
+# libstdc++, libgomp and libc. An earlier note here claimed a NumPy
+# header dependency and an import crash from mismatching it; neither is
+# real, so do not reach for that explanation.
+#
+# The cost of the choice is that pip no longer supplies the build
+# requirements from pyproject.toml's build-system table, so they have to
+# be present already -- which is why they are listed here and not in
+# requirements.txt.
+Cython>=3.0
+# 77: pyproject.toml's `license` is an SPDX string, which older setuptools refuse.
+setuptools>=77
+wheel
+
+# ----------------------------------------------------------------- test
+pytest>=7.0
+pytest-cov>=4.0
+
+# PARALLEL RUNS: `pytest -n auto` sizes itself to the machine's cores and
+# memory in testing/conftest.py (pytest_xdist_auto_num_workers) and keeps
+# each test file on one worker. Measured 2026-09-16 on 24 cores: 144 s
+# in one process, 49 s with 8 workers. Serial on the device, for the
+# benchmarks and under coverage; a 4-core runner gets one process.
+pytest-xdist>=3.5
+
+# THE REFERENCE IMPLEMENTATION, and a REQUIREMENT rather than a nicety.
+# testing/unit/_layoutgen.py writes the well-formed fixtures with it --
+# a disagreement about one of those is then davinci's, where a
+# hand-written file could always be the thing at fault -- and
+# testing/unit/test_union_degenerate.py builds its sloped operands the
+# same way.
+#
+# It used to be the `klayout` BINARY, installed best-effort from apt and
+# absent as often as not: when it was, roughly a hundred tests skipped
+# and the run stayed green while testing less than it claimed to. This
+# wheel carries the same implementation, pip installs it everywhere, and
+# CI now requires zero skips for its correctness selection.
+#
+# PINNED, NOT A FLOOR -- the one dependency in this file that is; every
+# other line here states a minimum version, or none.
+# `klayout>=0.29` floated to 0.30.12 while the deck workflows install
+# the klayout BINARY at 0.30.9, so a deck regression could run its
+# golden comparison through one KLayout and read the layouts and the
+# .lyrdb back through another IN THE SAME JOB. Two KLayouts inside one
+# verdict is a disagreement nobody can see, and it lands on davinci.
+#
+# DECIDED 2026-09-05: pin the wheel DOWN to the binary rather than
+# write the split down and live with it. The deck `drc.yml` files
+# already say the binary is pinned "to the version the deck is
+# developed against, so that a CI answer and a local answer are the
+# same answer" -- a floating wheel beside it contradicts that within a
+# single run, and a harness whose whole job is diffing against goldens
+# should not carry a silently floating dependency.
+#
+# Safe to pin, checked rather than assumed: every use of this wheel
+# here and in the three deck repositories is `klayout.db` -- Layout
+# read/write and the report database -- so nothing needs an API newer
+# than the floor it replaces. 0.30.9 ships manylinux x86_64 wheels for
+# cp310 through cp314, which covers CI's 3.12 and the local 3.14
+# environments.
+#
+# THERE ARE FOUR COPIES OF THIS PIN: here, and one per deck
+# requirements-test.txt. To bump it, move all four AND the
+# `KLAYOUT_VERSION` of every deck `drc.yml` that sets one together, then
+# re-run the deck regressions.
+klayout==0.30.9
+
+# A SECOND WRITER, and a REQUIREMENT for the same reason klayout is.
+# testing/unit/test_cmd_props_rowspace.py builds its net-property
+# operands with gdstk -- KLayout's python API cannot attach the
+# per-polygon properties that `props_eq`/`props_ne` exist to compare, so
+# the fixture needs a writer that can.
+#
+# It was UNDECLARED until 2026-09-05, and the cost was exactly what an
+# undeclared test dependency always costs: the test imported it locally,
+# skipped on CI, and the run stayed green over one test fewer than it
+# claimed. The zero-skips guard caught it the first time the suite ran
+# on a runner without it.
+gdstk>=0.9
+
+# ----------------------------------------------------------------- lint
+# Config is .flake8 at the repository root. E501 and E203 are
+# extended-ignored, each with its reason written beside it there.
+flake8>=6.0
+
+# Coverage of the NATIVE half needs the Cython plugin, which ships with
+# Cython above; this is the tool that drives it. Coverage is measured
+# locally, on demand -- CI does not run it; see DAVINCI_COVERAGE=1 in
+# docs/BUILDING.md.
+coverage>=7.0
+
+# ---- docs
+sphinx
+sphinx_rtd_theme
+myst-parser

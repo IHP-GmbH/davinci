@@ -1,0 +1,164 @@
+design,pdk,cpus,klayout_0.30.9_s (longest part),klayout_0.30.9_peak_gib (largest part),klayout_0.30.9_finished,davinci_1.3.1_wall_s,davinci_1.3.1_peak_gib,speed_up,memory_ratio,ratios_are,klayout_values_are,in_the_averages,report_vs_klayout_0.30.9,rules_compared,known_difference_rules
+caravel_18000abd,GF180MCU,12,697.6,11.52,yes,336.7,7.79,2.072,1.479,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18000aff,GF180MCU,12,699.0,11.44,yes,328.3,9.01,2.129,1.270,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800105a,GF180MCU,12,789.1,12.23,yes,350.7,9.33,2.250,1.310,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_180014fb,GF180MCU,12,666.2,11.00,yes,321.4,7.99,2.073,1.377,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18001e9a,GF180MCU,12,693.6,12.12,yes,333.6,8.37,2.079,1.448,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18001f37,GF180MCU,12,693.8,11.06,yes,339.3,7.61,2.045,1.453,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18004515,GF180MCU,12,720.3,12.18,yes,372.5,8.36,1.934,1.457,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_180045d6,GF180MCU,12,1604.6,21.17,yes,1124.6,9.81,1.427,2.158,measured,measured,yes,differ only on known items: MIM.3 (of 719 rules compared),719,MIM.3
+caravel_1800472a,GF180MCU,12,721.1,11.71,yes,356.6,7.54,2.022,1.553,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18004f9e,GF180MCU,12,664.7,11.56,yes,325.3,8.42,2.043,1.373,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_180056c6,GF180MCU,12,995.9,17.73,yes,1172.2,9.55,0.850,1.857,measured,measured,yes,differ only on known items: MIM.3 (of 721 rules compared),721,MIM.3
+caravel_180058d2,GF180MCU,12,667.3,11.43,yes,331.3,8.49,2.014,1.346,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18005f3a,GF180MCU,12,654.3,11.14,yes,331.2,8.38,1.976,1.330,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18005ff2,GF180MCU,12,691.9,11.21,yes,340.6,8.64,2.031,1.298,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18006079,GF180MCU,12,1001.6,13.76,yes,505.1,8.12,1.983,1.695,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18006106,GF180MCU,12,838.8,13.35,yes,505.2,8.49,1.660,1.573,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_180066ad,GF180MCU,12,779.3,11.89,yes,341.4,7.75,2.283,1.534,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800679d,GF180MCU,12,707.1,11.70,yes,351.3,8.63,2.013,1.355,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18006e0d,GF180MCU,12,694.7,11.03,yes,321.5,8.87,2.161,1.243,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18006f7b,GF180MCU,12,670.6,11.72,yes,344.0,7.89,1.950,1.485,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18007f0c,GF180MCU,12,704.4,11.81,yes,338.9,8.92,2.078,1.324,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18008455,GF180MCU,12,686.3,12.10,yes,362.6,7.74,1.893,1.564,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18008bb5,GF180MCU,12,763.1,12.62,yes,348.9,8.77,2.187,1.440,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18008d82,GF180MCU,12,665.5,11.55,yes,341.1,7.74,1.951,1.492,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18009c7c,GF180MCU,12,699.8,11.58,yes,334.6,8.60,2.092,1.347,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18009ddb,GF180MCU,12,690.2,11.29,yes,319.5,8.15,2.160,1.385,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800a006,GF180MCU,12,702.2,11.71,yes,349.6,7.86,2.008,1.490,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800a3a3,GF180MCU,12,660.5,10.93,yes,319.7,8.46,2.066,1.292,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800b22e,GF180MCU,12,677.4,11.60,yes,348.2,7.79,1.946,1.489,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800b676,GF180MCU,12,815.6,12.09,yes,374.2,9.19,2.180,1.315,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800bbe0,GF180MCU,12,653.0,11.13,yes,322.9,8.43,2.022,1.320,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800c301,GF180MCU,12,697.3,11.64,yes,342.5,8.02,2.036,1.451,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800c979,GF180MCU,12,1157.7,15.16,yes,558.5,9.39,2.073,1.614,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800e91d,GF180MCU,12,778.0,12.37,yes,382.1,8.30,2.036,1.491,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800ead1,GF180MCU,12,667.1,11.71,yes,340.6,8.94,1.959,1.310,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800eb3d,GF180MCU,12,708.8,11.69,yes,346.2,9.22,2.047,1.268,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800f0dd,GF180MCU,12,767.6,11.62,yes,338.1,8.97,2.270,1.296,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800f330,GF180MCU,12,702.1,11.32,yes,323.4,8.20,2.171,1.381,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800f4d8,GF180MCU,12,715.0,11.61,yes,339.2,8.37,2.108,1.387,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_1800ff8e,GF180MCU,12,2135.7,28.70,yes,1585.5,12.98,1.347,2.211,measured,measured,yes,differ only on known items: MIM.3 (of 723 rules compared),723,MIM.3
+caravel_18100001,GF180MCU,12,701.4,11.17,yes,321.8,8.66,2.180,1.289,measured,measured,yes,differ only on known items: MIM.3 (of 722 rules compared),722,MIM.3
+caravel_18100002,GF180MCU,12,737.5,12.53,yes,342.7,9.21,2.152,1.360,measured,measured,yes,differ only on known items: MIM.3 (of 724 rules compared),724,MIM.3
+caravel_18100003,GF180MCU,12,746.3,10.47,yes,408.5,8.19,1.827,1.278,measured,measured,yes,differ only on known items: MIM.3 (of 719 rules compared),719,MIM.3
+caravel_18100004,GF180MCU,12,940.5,12.16,yes,717.0,9.67,1.312,1.258,measured,measured,yes,"differ only on known items: MIM.10, MIM.2, MIM.3, MIM.9 (of 718 rules compared)",718,MIM.10 MIM.2 MIM.3 MIM.9
+CSA,IHP SG13G2,12,232.1,4.64,yes,12.7,0.57,18.306,8.137,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_00_40_GHz_Low_Noise_TIA,IHP SG13G2,12,26.3,3.45,yes,3.8,0.21,7.000,16.415,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_01_97_GHZ_LINEAR_TIA,IHP SG13G2,12,29.1,3.44,yes,3.8,0.22,7.723,15.630,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_02_tt_ihp0p2_d6e9a179,IHP SG13G2,12,6691.2,31.51,yes,749.2,16.99,8.931,1.855,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_03a_DC_to_130_GHz_TIA_Design,IHP SG13G2,12,20.3,3.46,yes,4.3,0.27,4.705,12.805,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_03b_2nd_Design_3_Stage,IHP SG13G2,12,21.6,3.44,yes,4.5,0.32,4.768,10.744,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_04_160GHz_LNA,IHP SG13G2,12,,,yes,3.5,0.19,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_05_SG13G2Top,IHP SG13G2,12,108.9,4.77,yes,13.9,1.84,7.831,2.591,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_06_tt_ihp25a_ae4d2f9e,IHP SG13G2,12,43200.0,43.11,no,1789.4,30.40,24.142,1.418,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,KLayout's main deck only (its antenna deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared),629,
+FMD_QNC_06_tt_ihp25a_ae4d2f9e,IHP SG13G2,48,43200.0,43.11,no,919.9,47.50,46.959,0.907,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,KLayout's main deck only (its antenna deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared),629,
+FMD_QNC_07a_20dBm_Psat_two_way_power_amp_180GHz,IHP SG13G2,12,25.0,3.44,yes,5.0,0.30,5.048,11.481,measured,measured,yes,differ only on known items: M1.e (of 629 rules compared),629,M1.e
+FMD_QNC_07b_23dBm_Psat_four_way_power_amp_180GHz,IHP SG13G2,12,23.9,3.50,yes,4.4,0.32,5.469,10.951,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_09_greyhound_ihp_top,IHP SG13G2,12,2419.7,24.91,yes,1057.0,21.02,2.289,1.185,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_10_8way_PA_180G,IHP SG13G2,12,45.4,3.52,yes,15.6,0.76,2.913,4.629,measured,measured,yes,differ only on known items: topmetal2_drw_Angle45 (of 629 rules compared),629,topmetal2_drw_Angle45
+FMD_QNC_10_gps_lns_fill,IHP SG13G2,12,65.1,3.60,yes,12.5,0.65,5.197,5.541,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_11_SG13G2Top,IHP SG13G2,12,2786.4,23.13,yes,527.4,13.66,5.283,1.693,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_140GHz_Oscillator,IHP SG13G2,12,28.7,3.45,yes,3.7,0.21,7.697,16.449,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_14__active_inductor_VCOs_MOS__3,IHP SG13G2,12,75.8,4.48,yes,10.8,1.69,6.982,2.648,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_15_WeakInvBGR,IHP SG13G2,12,20.6,3.39,yes,4.7,0.21,4.410,16.145,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_16_Mixer5GHz,IHP SG13G2,12,52.9,3.74,yes,10.3,0.63,5.123,5.936,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_17_ASCON,IHP SG13G2,12,303.2,7.23,yes,34.8,1.92,8.717,3.767,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_18_6502-cpu,IHP SG13G2,12,173.0,5.31,yes,26.2,4.08,6.607,1.302,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_19_VCO,IHP SG13G2,12,59.6,3.68,yes,11.2,0.49,5.307,7.514,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_207GHz_LNA,IHP SG13G2,12,22.0,3.52,yes,3.5,0.20,6.213,17.588,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_2a_Tricode_DA,IHP SG13G2,12,28.2,3.55,yes,5.5,0.37,5.181,9.604,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_2b_Quadcode_DA,IHP SG13G2,12,30.4,3.59,yes,6.5,0.48,4.660,7.482,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_60_GHZ_LA,IHP SG13G2,12,25.7,3.44,yes,4.0,0.29,6.360,11.867,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_60_ghz_mpa_filled,IHP SG13G2,12,43.4,3.69,yes,5.1,0.36,8.437,10.257,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_7_D_BAND_PD,IHP SG13G2,12,24.0,3.45,yes,5.8,0.35,4.177,9.867,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_AC3E_USM_TDBUCK,IHP SG13G2,12,154.0,3.94,yes,22.0,0.81,7.007,4.867,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_Arlet6502,IHP SG13G2,12,,,yes,15.9,1.30,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_Cascode_160GHz_LNA,IHP SG13G2,12,,,yes,3.7,0.25,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_Cascode_Doubler,IHP SG13G2,12,35.4,3.54,yes,5.1,0.33,6.891,10.722,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_Cavaboris,IHP SG13G2,12,1271.6,11.52,yes,109.0,4.07,11.669,2.830,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_CryoChip,IHP SG13G2,12,53.5,3.48,yes,24.9,0.59,2.150,5.900,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_D_Band_PA,IHP SG13G2,12,34.3,3.43,yes,6.3,0.44,5.468,7.796,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_D_Band_Phase_Shifter,IHP SG13G2,12,75.8,3.69,yes,13.8,0.54,5.494,6.837,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_FLDO,IHP SG13G2,12,72.8,4.36,yes,10.8,1.95,6.753,2.234,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_FLDO-integration,IHP SG13G2,12,70.0,4.26,yes,9.8,2.22,7.155,1.917,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_GbcUsb,IHP SG13G2,12,423.5,7.53,yes,41.6,1.81,10.174,4.163,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_HBT_ACT_L,IHP SG13G2,12,19.9,3.44,yes,3.2,0.14,6.169,24.595,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HBT_ACT_L_DUAL,IHP SG13G2,12,18.2,3.43,yes,3.3,0.15,5.542,22.851,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HBT_AMP2_v3_filled,IHP SG13G2,12,21.7,3.43,yes,3.2,0.15,6.708,22.854,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HBT_AMP_EH_v1_filled,IHP SG13G2,12,24.8,3.40,yes,3.5,0.16,7.124,21.220,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HBT_DiV_mmW,IHP SG13G2,12,21.9,3.40,yes,3.9,0.22,5.615,15.471,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HBT_RO90,IHP SG13G2,12,19.1,3.43,yes,3.2,0.15,5.943,22.891,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_HIGH_SPEED_TIA,IHP SG13G2,12,72.3,3.56,yes,7.5,0.44,9.590,8.092,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_LNA_2_45,IHP SG13G2,12,475.1,6.39,yes,60.4,2.35,7.866,2.719,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_Lumos,IHP SG13G2,12,,,yes,13.3,1.87,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_MARTIn,IHP SG13G2,12,244.8,6.27,yes,39.1,1.42,6.259,4.417,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_MOS_VCO_LC_141_filled,IHP SG13G2,12,21.9,3.42,yes,3.7,0.19,5.876,18.008,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_MS_Accelerator_AMux,IHP SG13G2,12,185.8,5.41,yes,25.1,1.39,7.407,3.893,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_OPEN_TEST,IHP SG13G2,12,23.9,3.50,yes,4.3,0.24,5.567,14.597,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_OTA_TIA,IHP SG13G2,12,19.9,3.39,yes,3.5,0.20,5.753,16.935,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_OpenTestChip_R1,IHP SG13G2,12,2498.0,13.74,no,178.1,8.21,14.026,1.673,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,KLayout's main deck only (its antenna deck did not finish): agree on all 644 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 15 rules that only Davinci's report holds are not compared,644,
+FMD_QNC_OpenTestChip_R123,IHP SG13G2,12,2737.5,14.69,yes,172.6,8.20,15.858,1.791,measured,measured,yes,agree on all 645 rules compared,645,
+FMD_QNC_PLL_3BIT_DIV,IHP SG13G2,12,21.2,3.40,yes,3.3,0.15,6.491,22.656,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_Quadcode_Doubler,IHP SG13G2,12,30.9,3.45,yes,5.5,0.36,5.645,9.579,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_ROTest24_1,IHP SG13G2,12,85.5,5.23,yes,13.0,1.15,6.593,4.549,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_SG13G2Top,IHP SG13G2,12,90.4,4.17,yes,12.3,0.96,7.365,4.342,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_SingleCell_TestStructures_filled,IHP SG13G2,12,384.1,4.53,yes,132.9,2.31,2.891,1.960,measured,measured,yes,agree on all 637 rules compared,637,
+FMD_QNC_Stacked_180GHz_PA,IHP SG13G2,12,40.4,3.47,yes,8.8,0.49,4.582,7.075,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_TIA_CASCODE,IHP SG13G2,12,23.0,3.41,yes,3.7,0.22,6.262,15.510,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_TTIHP0p3,IHP SG13G2,12,852.9,8.64,yes,69.3,3.26,12.310,2.652,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_TTIHP25b,IHP SG13G2,12,6920.0,20.66,yes,408.4,13.76,16.946,1.501,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_TrngEval,IHP SG13G2,12,204.9,6.48,yes,28.8,6.29,7.105,1.030,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_UWB_Pulse_Generator,IHP SG13G2,12,27.5,3.37,yes,3.3,0.19,8.213,17.720,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_UpConverter_5GHz,IHP SG13G2,12,59.6,3.52,yes,7.9,0.47,7.521,7.497,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_W_Band_BM_IC,IHP SG13G2,12,30.4,3.57,yes,4.3,0.31,6.997,11.504,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_amps_filled,IHP SG13G2,12,39.6,3.59,yes,5.7,0.31,6.918,11.585,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_coplanar_patch_140GHz,IHP SG13G2,12,188.5,11.01,yes,66.0,4.02,2.858,2.739,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_foldedcascode,IHP SG13G2,12,28.5,3.52,yes,4.4,0.35,6.411,10.051,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_greyhound_ihp,IHP SG13G2,12,2808.2,27.75,yes,1163.8,20.35,2.413,1.364,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_mWATTBAT,IHP SG13G2,12,78.7,3.69,yes,27.1,1.39,2.908,2.654,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_merged_aes,IHP SG13G2,12,,,yes,36.6,1.88,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_mmW_detector,IHP SG13G2,12,59.8,4.04,yes,36.0,0.98,1.662,4.125,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_ocdcpro_poc,IHP SG13G2,12,2140.4,18.03,yes,182.7,7.07,11.713,2.550,measured,measured,yes,agree on all 629 rules compared,629,
+FMD_QNC_ota_decoup,IHP SG13G2,12,27.5,3.51,yes,4.5,0.35,6.166,10.029,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+FMD_QNC_tetrisc_top,IHP SG13G2,12,43200.0,45.87,no,4062.3,30.61,10.634,1.498,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,KLayout's antenna deck only (its main deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 7 rules that only Davinci's report holds are not compared,629,
+FMD_QNC_tetrisc_top,IHP SG13G2,48,43200.0,45.87,no,2045.4,47.68,21.120,0.962,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,KLayout's antenna deck only (its main deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 7 rules that only Davinci's report holds are not compared,629,
+FMD_QNC_trident_esd_teststructures,IHP SG13G2,12,,,yes,6.4,0.72,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+IOPadAnalogGuardLayer,IHP SG13G2,12,16.7,3.47,yes,2.7,0.14,6.269,24.811,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+LDO,IHP SG13G2,12,21.1,3.46,yes,6.2,0.24,3.382,14.402,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+LDO_without_cc,IHP SG13G2,12,20.9,3.46,yes,6.3,0.25,3.301,13.853,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+MissMatch__FMD_QNC_final_layout,IHP SG13G2,12,,,yes,3.0,0.07,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+OPEN_TEST_nofill,IHP SG13G2,12,15.3,3.49,yes,3.6,0.07,4.236,49.790,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+OTA,IHP SG13G2,12,14.7,3.45,yes,2.9,0.06,5.033,57.508,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+SRAMBlocksTest_filled,IHP SG13G2,12,514.5,7.49,yes,124.0,5.36,4.148,1.398,measured,measured,yes,agree on all 637 rules compared,637,
+SRAMBlocksTest_filled_M2fix,IHP SG13G2,12,503.4,7.44,yes,121.7,5.50,4.137,1.353,measured,measured,yes,agree on all 637 rules compared,637,
+SRAMBlocksTest_filled_M2fix_nwelllabels,IHP SG13G2,12,504.9,7.66,yes,121.4,5.44,4.161,1.408,measured,measured,yes,agree on all 637 rules compared,637,
+SRAMBlocksTest_filled_xor,IHP SG13G2,12,13.8,3.47,yes,2.6,0.06,5.286,57.772,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+UHEE628_S2024,IHP SG13G2,12,89.6,4.30,yes,29.9,1.31,2.998,3.281,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+UHEE628_S2024_FILL,IHP SG13G2,12,30.9,4.10,yes,27.0,0.38,1.147,10.784,measured,measured,yes,agree on all 642 rules compared,642,
+asicone_202508,IHP SG13G2,12,,,yes,21.7,1.88,,,not compared (KLayout's main deck ran only in thread mode),,no,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+asicone_202508_notext,IHP SG13G2,12,200.8,5.70,yes,21.0,1.53,9.576,3.727,measured,measured,yes,agree on all 637 rules compared,637,
+basilisk,IHP SG13G2,12,43200.0,51.00,no,5033.1,32.78,8.583,1.555,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,not compared: no KLayout deck part finished,,
+basilisk,IHP SG13G2,48,43200.0,51.00,no,2738.2,49.15,15.776,1.037,at least: lower bound (KLayout did not finish),at least: lower bound (rounded down),no,not compared: no KLayout deck part finished,,
+biasgen,IHP SG13G2,12,13.8,3.43,yes,2.5,0.06,5.473,57.242,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+ccomp,IHP SG13G2,12,14.3,3.45,yes,2.6,0.06,5.438,57.511,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+fortalesa_chip_final,IHP SG13G2,12,5121.1,44.00,yes,979.2,22.26,5.230,1.977,measured,measured,no,agree on all 629 rules compared,629,
+fortalesa_chip_final,IHP SG13G2,48,5121.1,44.00,yes,479.5,38.84,10.681,1.133,measured,measured,no,agree on all 629 rules compared,629,
+ldo_1v2,IHP SG13G2,12,14.3,3.44,yes,2.7,0.06,5.345,57.349,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+ldo_binary,IHP SG13G2,12,14.2,3.44,yes,2.7,0.06,5.245,57.325,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+ldo_binary_top,IHP SG13G2,12,14.9,3.47,yes,2.9,0.06,5.093,57.861,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+ldo_control,IHP SG13G2,12,14.3,3.45,yes,2.7,0.06,5.358,57.469,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+nmos_current_mirror,IHP SG13G2,12,13.9,3.45,yes,2.4,0.06,5.725,57.472,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+nmos_diffpar,IHP SG13G2,12,14.0,3.45,yes,2.4,0.06,5.815,57.453,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+padframe,IHP SG13G2,12,72.6,4.36,yes,9.9,1.85,7.315,2.359,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+pass_transistor,IHP SG13G2,12,15.9,3.46,yes,2.7,0.13,5.853,26.621,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+picosoc_ac_controller__FMD_QNC_final_layout,IHP SG13G2,12,470.9,8.19,yes,49.0,2.13,9.607,3.847,measured,measured,yes,agree on all 629 rules compared,629,
+pmos_current_mirror,IHP SG13G2,12,14.2,3.46,yes,2.4,0.06,5.819,57.640,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+pmos_ss,IHP SG13G2,12,13.9,3.43,yes,2.4,0.06,5.879,57.207,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+psoc-soc__FMD_QNC_final_layout,IHP SG13G2,12,2050.7,15.66,yes,223.5,7.71,9.176,2.031,measured,measured,yes,agree on all 629 rules compared,629,
+rcomp,IHP SG13G2,12,13.9,3.45,yes,2.4,0.06,5.828,57.473,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+rdiv,IHP SG13G2,12,14.3,3.45,yes,2.4,0.06,6.000,57.435,measured,measured,yes,differ only on known items: GFil.g (of 637 rules compared),637,GFil.g
+shifter,IHP SG13G2,12,14.0,3.42,yes,2.4,0.06,5.953,56.941,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+shifter_down,IHP SG13G2,12,14.2,3.45,yes,2.4,0.06,5.955,57.559,measured,measured,yes,"PASS, carried over from a byte-identical report already gated (rule count not recorded)",,
+test_layout,IHP SG13G2,12,13.9,3.45,yes,3.0,0.07,4.642,49.303,measured,measured,yes,agree on all 638 rules compared,638,
+top,IHP SG13G2,12,134.1,3.92,yes,12.6,0.49,10.663,7.994,measured,measured,yes,agree on all 644 rules compared,644,

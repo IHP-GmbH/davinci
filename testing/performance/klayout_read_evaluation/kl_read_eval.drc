@@ -1,0 +1,64 @@
+# Davinci
+# Copyright (C) 2026  Mabrains LLC
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# kl_read_eval.drc -- KLayout DRC read evaluation of ONE flat layout.
+#
+# Deliberately a PLAIN DRC DECK, one loop over layers: per layer it is
+# input -> count -> edges.count -> forget, plus labels -> count ->
+# forget for the texts. Flat mode (the default), so on a single-cell
+# flat design the counts are exactly the stored content. `raw` pins raw
+# counting -- clean semantics would merge before counting edges.
+#
+#   klayout -b -r kl_read_eval.drc -rd src=<layout> -rd mode=load
+#   klayout -b -r kl_read_eval.drc -rd src=<layout> -rd mode=count
+#
+# `load` only reads (timed). `count` also walks every (layer, datatype)
+# with the read-and-forget lifecycle above. Results are PRINTED as
+# "KRE ..." log lines; the python driver loops the files, wraps each
+# run in /usr/bin/time -v for the peak RSS, parses these lines and
+# builds the CSVs. Looping over files is python's job; this deck only
+# ever loops over the layers of one.
+
+mode = $mode || "count"
+
+t0 = Time.now
+source($src)
+puts "KRE load_s=#{(Time.now - t0).round(4)}"
+
+ly = source.layout
+tops = ly.top_cells
+cells = 0
+insts = 0
+ly.each_cell { |c| cells += 1; insts += c.child_instances }
+puts "KRE dbu=#{ly.dbu} cells=#{cells} tops=#{tops.size} " \
+     "insts=#{insts} top_cell=#{tops[0, 3].map(&:name).join("+")}"
+
+if mode == "count"
+  t1 = Time.now
+  ly.layer_indexes.each do |li|
+    info = ly.get_info(li)
+    l = input(info.layer, info.datatype).raw
+    polys = l.count
+    edges = l.edges.count
+    l.forget
+    t = labels(info.layer, info.datatype)
+    texts = t.count
+    t.forget
+    puts "KRE layer=#{info.layer} datatype=#{info.datatype} " \
+         "polygons=#{polys} edges=#{edges} texts=#{texts}"
+  end
+  puts "KRE count_s=#{(Time.now - t1).round(4)}"
+end

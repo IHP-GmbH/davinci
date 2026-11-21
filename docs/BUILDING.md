@@ -1,0 +1,360 @@
+# Building Davinci from source
+
+Davinci is C++20 under two Cython extensions — `davinci._core`, the IO and hierarchy
+core (`src/core/`), and `davinci._kernel`, the C++ geometry: booleans, sizing,
+edges, distance checks, nets and the hierarchical drivers (`src/kernel/`, over a vendored
+Clipper2) — plus one program, `davinci-lyrdb2layout`. There is no
+pure-Python fallback — `import davinci` needs the compiled modules. To *use* Davinci,
+`install.sh` installs a prebuilt wheel from a release bundle, or builds it for you
+([INSTALLING.md](INSTALLING.md)); this page is for building it yourself, for
+development. It is the short form of the Sphinx page `docs/building.rst`, which is the
+fuller text.
+
+**[Back to the README](../README.md)** · **[Usage guide](USAGE.md)** · **[Contributing](../CONTRIBUTING.md)**
+
+---
+
+## 1. What you need
+
+| | Minimum | Notes |
+|---|---|---|
+| Python | 3.10 | Development happens on 3.14 |
+| C++ compiler | GCC 11+ / Clang 14+ | C++20 with OpenMP; `<concepts>`, `<span>`, designated initialisers |
+| zlib headers | any | Compressed layouts are read through zlib (Debian/Ubuntu: `zlib1g-dev`) |
+| `numpy` | 1.24 | **Required at runtime** — a layer's columns are handed out as NumPy arrays when you read them |
+| `Cython` | 3.0 | Build-time only |
+| `setuptools` | 77 | Build-time only (the SPDX `license` string in `pyproject.toml`) |
+| OpenCL loader | optional, at run time | Only for a GPU run: the C++ kernels reach the GPU through OpenCL (`libOpenCL.so.1`) |
+
+`python/pyproject.toml` declares `numpy` as the only runtime dependency. Between
+commands the C++ geometry stays in native handles; columns become NumPy arrays when
+something reads them, and commands return layer handles or documented scalar and result
+objects.
+
+Check your toolchain before you start:
+
+```bash
+c++ --version                     # must support -std=c++20
+python -c "import sys; print(sys.version)"
+```
+
+## 2. The build
+
+### One command
+
+```bash
+git clone https://github.com/mabrains/davinci.git
+cd davinci
+./build.sh
+```
+
+That is the whole build. `build.sh` works in six steps, stops at the first failure and
+names it, and echoes every command it runs:
+
+1. **toolchain** — a C++20 compiler with OpenMP, zlib headers, Python 3.10+;
+2. **venv** — `./.venv` is created if absent, reused if present, removed only by `--fresh`;
+3. **packages** — `requirements-test.txt`, then `pip check`. This is a development
+   environment; for the package alone see [below](#installing-the-package-alone);
+4. **clean** — `python/build`, `python/davinci/_core.cpp` and
+   `python/davinci/_kernel.cpp` go, always (§3);
+5. **build** — `pip install python/ --no-build-isolation` compiles both extensions and
+   `davinci-lyrdb2layout` — every translation unit, on all CPUs but one — and installs them;
+6. **verify** — from a neutral directory: `davinci` imports from the venv and the tool
+   is in its `bin/`.
+
+| option | effect |
+|---|---|
+| `--venv DIR` | build into `DIR` instead of `./.venv`; an existing venv is reused |
+| `--python EXE` | the interpreter the venv is made from (default `python3`; 3.10 or newer) |
+| `--coverage` | a local coverage build (not run in CI); it uses the same venv unless `--venv` is given — see §6 |
+| `--fresh` | delete the venv first; the only way the script ever removes one |
+| `--skip-deps` | leave the venv's packages alone; rebuild and reinstall davinci only |
+| `--test` | run the whole suite in parallel (`pytest testing -n auto`) at the end |
+| `-h`, `--help` | print the options and exit |
+
+Then activate the environment, or call its binaries by path:
+
+```bash
+source .venv/bin/activate
+python -c "import davinci; print(davinci.__version__)"
+davinci-lyrdb2layout --help
+```
+
+Rebuilding after a change is the same command again — `./build.sh --skip-deps` when only
+davinci changed.
+
+### By hand
+
+Everything the script does, as the commands it runs:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+
+# Runtime + build + test + lint, in one file. The build tools are in
+# here rather than left to pyproject because --no-build-isolation means
+# pip will NOT supply them; see below.
+pip install -r requirements-test.txt
+
+cd python
+rm -rf build davinci/_core.cpp davinci/_kernel.cpp    # ← ALWAYS. See §3.
+pip install . --no-build-isolation
+```
+
+That also compiles `davinci-lyrdb2layout` and puts it in the environment's `bin/`, so it
+is on `PATH` with the venv active. It is a separate compile, from its own source list in
+`python/_toolbuild.py`; see [Tools](TOOLS.md).
+
+### Installing the package alone
+
+To install the package alone, without the development tools, let pip supply the build
+tools itself (no `--no-build-isolation`). In a virtual environment (a system Python on
+Debian or Ubuntu refuses `pip install` outright), from `python/`:
+
+```bash
+python3 -m venv ~/davinci-venv && source ~/davinci-venv/bin/activate
+pip install .              # the engine, with numpy
+```
+
+### Every CPU but one
+
+Every compile — each extension's translation units and the tool's — runs in parallel on
+**all CPUs but one**. `default_jobs()` in `python/_toolbuild.py` is the one place the
+number is decided: the process's own CPU count minus one, never below 1, read from the
+process's affinity mask (`os.process_cpu_count` on Python 3.13+, `os.sched_getaffinity`
+on Linux before that) so a container or a `taskset` builds on the CPUs it was actually
+given.
+
+**Many CPUs and little memory:** per-compiler memory was not measured for
+1.3.1. If a compiler is killed for memory (`Killed signal terminated program
+cc1plus`, or a build stops without a compiler error), reduce concurrent
+compilation with `DAVINCI_BUILD_JOBS`:
+
+```bash
+DAVINCI_BUILD_JOBS=4 pip install .          # or: DAVINCI_BUILD_JOBS=4 ./build.sh
+```
+
+setuptools' own `--parallel` option could not do this: it fans out across *extensions*,
+one thread per `Extension`, so with two extensions it would compile at most two sources
+at once. `build_ext.build_extension` in `setup.py` instead replaces the compiler's
+per-object step with a thread pool for the duration of each extension's build.
+
+### The requirement files
+
+| file | holds |
+|---|---|
+| `python/pyproject.toml` | the package's authoritative metadata: name, version, `numpy` as the only runtime dependency, and the build-system table |
+| `requirements.txt` | what the development environment runs with, as lower bounds: numpy |
+| `requirements-test.txt` | the above, plus Cython/setuptools/wheel to build, pytest and its plugins, the `klayout` wheel (pinned), `gdstk`, flake8, coverage, and the documentation tools |
+
+`numpy` is the only Python runtime dependency. Hierarchy depth, the on-demand
+CSR cell graph and connected-component labelling are implemented in C++.
+
+`--no-build-isolation` means pip will **not** supply the build tools, so
+`requirements-test.txt` has to — that is why Cython, setuptools and wheel are listed
+there rather than left to `pyproject.toml`'s build-system table.
+
+> Neither extension compiles against the NumPy C API: `_core.pyx` and `_kernel.pyx`
+> only `import` numpy at the Python level, never `cimport` it, and `include_dirs` names
+> the engine's headers (and Clipper2's) alone. So the extensions have no direct NumPy
+> C-ABI version dependency; diagnose an import failure from its traceback and the
+> installed package versions.
+
+Verify:
+
+```bash
+cd ..                             # anywhere but python/
+python -c "import davinci; print(davinci.__version__)"
+```
+
+> Run that from **outside** `python/`. Importing from inside the source directory picks
+> up the source tree rather than the installed package, which hides a broken install
+> until much later — the symptom is `ModuleNotFoundError: davinci._core`.
+
+## 3. ⚠️ Always clean first
+
+**`rm -rf build davinci/_core.cpp davinci/_kernel.cpp` before every build.** This is
+not superstition:
+
+- **setuptools does not track headers.** Change a `.hpp` and it sees nothing to do, so
+  the old object files are reused and your fix appears to have no effect.
+- **Cython regenerates `_core.cpp` and `_kernel.cpp` on *timestamp*, not on content or
+  directives.** A `.pyx` edit that does not move the clock forward is silently ignored.
+- **Two environments can share `python/build/`.** A tree left by a different interpreter
+  or a different flag set is reused without complaint — a coverage build reusing an
+  `-O3` tree measures nothing.
+
+Each of those has cost real debugging time. The clean step costs a rebuild. `build.sh`
+does it for you, before and after every build, for both generated extension sources.
+
+## 4. Editable / development installs
+
+`./build.sh --skip-deps` skips the dependency installation but still cleans and rebuilds
+the extensions and the tool. A direct `pip install . --no-build-isolation` from `python/`
+may reuse current build artifacts, which is quicker for a pure `.py` edit; clean first
+after any C++ or Cython change:
+
+```bash
+./build.sh --skip-deps                       # clean rebuild, packages untouched
+cd python && pip install . --no-build-isolation   # by hand; may reuse build/
+```
+
+**Never copy files into `site-packages` by hand.** A manual `cp` can leave a mixed
+package — new Python beside a stale extension — and every test result after that is a
+lie. Reinstall instead; it is quick.
+
+A C++ or `.pyx` change requires the full clean ritual from §2.
+
+## 5. GPU support
+
+The GPU is optional, and nothing special is compiled for it: the device is a **runtime
+setting**. The C++ kernels use an OpenCL GPU through the system OpenCL loader and
+the vendor's driver — vendor-agnostic GPU support (OpenCL), verified on an NVIDIA card,
+other vendors to be verified. What it gains is
+measured in [the hardware page](guide/hardware.rst) and the README's
+"Hardware: CPU and GPU" section.
+
+```python
+import davinci
+davinci.settings.device = "gpu"        # "cpu" (the default), "gpu" or "auto"
+```
+
+A GPU run answers every command on the host, as a CPU run does, except that the
+one-layer distance checks (`space`, `isolated`) run on the C++ kernels' OpenCL device
+lane, and a net extraction joins its rings there, each only where the machine's cached
+measurements predict a saving (measure a machine once with
+`DAVINCI_OPENCL_RECALIBRATE=1`; `settings.gpu_distance_min_edges` is an optional restriction).
+Setting `device = "gpu"` checks only the word: where the OpenCL lane is unavailable the
+run computes on the CPU and says so once in the log — install or repair the OpenCL
+loader and the GPU driver.
+
+**The word is `"gpu"`, and `"cuda"` is refused** — that name belongs to one vendor's
+backend, and this is the API a deck writes against.
+
+### The GPU checks
+
+An answer must not depend on the device. Two checks show it on a machine with an OpenCL
+GPU. They are run by hand, from the repository root with the environment's interpreter —
+**CI does not run them** (its runners have no GPU):
+
+```bash
+python -m testing.gpu_checks                          # both: gpuprobe, then unitsgpu-full
+python -m testing.gpu_checks gpuprobe                 # or one of them
+python -m testing.gpu_checks --log-dir DIR --opencl-device 5070
+```
+
+| check | what it asserts |
+|---|---|
+| `gpuprobe` | One test (`testing/gpu/test_device_probe.py`), alone and first: the C++ route's OpenCL lane, set up on the GPU, takes one distance check end to end — the edges uploaded, the kernels run, the rows read back — and answers it itself (no check declined, no subject handed back to the CPU, no failed read-back, no rejected answer), with exactly the CPU kernels' rows. A failed probe means the GPU is not working, and no device test runs. |
+| `unitsgpu-full` | The whole suite on the GPU: `testing/unit`, `testing/tools` and `testing/gpu` with `--device=gpu -n auto`. A `--device=gpu` run sets the lane up on one GPU without the speed test a production run makes, so every distance check and net join the lane can take is answered by the GPU and held to the suite's stored answers. `testing/gpu/` adds what re-running cannot show: that the lane took the work it should and nothing else (its call counts) and that its answers equal the CPU's exactly. Every test is traced for the lane's work (`testing/_devicetrace.py`), and a device answer that fails the host's validation fails the test. |
+
+Each check runs in its own process group under a wall-clock and a memory cap
+(`--probe-cap-s`, `--probe-cap-gb`, `--suite-cap-s`, `--suite-cap-gb`; by default 180 s and
+4 GiB for the probe, 3600 s and 14 GiB for the suite; the memory is the group's
+proportional set size, a page the workers share counted once, or its RSS with
+`--mem-mode rss`), and writes its log to `--log-dir` (a
+new folder under the system temp otherwise). The summary gives `PASS`, `FAIL` or `SKIP`
+for each check, with the pytest counts and the lane's totals — calls answered, checks
+declined, rejected answers — and the exit status: 0 when every check passed, 1 when one
+failed, 3 when one was skipped. A machine with no OpenCL GPU gets `SKIP` with the reason,
+never a pass.
+
+The GPU is `--opencl-device` (or `DAVINCI_OPENCL_DEVICE`: a PCI address, OpenCL
+`platform:device` indices or part of the device's name), else the first GPU the machine
+probe lists, a discrete GPU before an integrated one; a selector that names no device
+fails `gpuprobe`. A GPU run starts at most four test workers, each with its own OpenCL
+context. `pytest testing --device=gpu` runs the same tests without the caps or the
+summary.
+
+## 6. A local coverage build
+
+A local coverage build (not run in CI). The native half needs instrumentation, which is
+a different set of compiler flags, so keep it apart from a normal build:
+`build.sh --coverage` uses the same venv unless `--venv` is given.
+
+```bash
+./build.sh --coverage --venv .venv-cov       # or, by hand, from python/:
+DAVINCI_COVERAGE=1 pip install . --no-build-isolation
+```
+
+This builds `-O0 -g --coverage` with Cython line tracing; `davinci._kernel` and the
+tool are built with the same flags. It is for coverage and debugging **only**: any timing
+taken from it measures the instrumentation, not the engine.
+
+## 7. Running the tests
+
+```bash
+pytest testing -n auto                             # the whole suite in parallel
+pytest testing/unit -q                             # correctness only, in one process
+pytest testing --device=gpu                        # optional: the same tests, on a GPU
+pytest testing --performance --perf-group=core     # the benchmark tree
+```
+
+CI runs the whole suite on its CPU runners, with zero skips and a floor on the test
+count.
+
+The suite writes its own GDS and OASIS fixtures into a temp directory, so it runs
+anywhere. Only the performance tree wants real layouts, and it *skips* — naming the path
+it looked in — rather than failing when they are absent. A correctness run reports zero
+skipped tests: the device-only tests are deselected rather than skipped when no device is
+asked for. Counts, budgets and what each directory is for:
+**[testing/README.md](../testing/README.md)**.
+
+## 8. The command-line tool
+
+`davinci-lyrdb2layout` turns a marker database back into a layout without holding either
+in memory at once:
+
+```
+davinci-lyrdb2layout --report <x.lyrdb> --layout <original> --out <res.gds|res.oas>
+                     [--format gds|oasis] [--layer-offset N] [--cell-prefix S]
+                     [--jobs N] [--quiet] [--allow-empty]
+```
+
+`--format` wins; without it the suffix decides, and GDS is the default for a name that
+says nothing. Every option is in [TOOLS.md](TOOLS.md).
+
+## 9. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| A compiler is killed (`Killed signal terminated program cc1plus`) or the build stops with no compiler error | Concurrent compiles can exceed available memory; per-compiler memory was not measured for 1.3.1 | `DAVINCI_BUILD_JOBS=4 pip install .` (any count that fits the memory) |
+| `error: externally-managed-environment` from `pip install .` | The system Python refuses installs (PEP 668: Debian, Ubuntu 23.04+) | Install into a virtual environment: `python3 -m venv .venv && source .venv/bin/activate` first |
+| Edits have no effect | Stale `build/`, `_core.cpp` or `_kernel.cpp` | `rm -rf build davinci/_core.cpp davinci/_kernel.cpp`, rebuild — `build.sh` does this every time for both generated sources |
+| `build.sh`: *the compiler cannot build a C++20 program with OpenMP and zlib* | Missing compiler, `libgomp` or zlib headers | Debian/Ubuntu: `apt install g++ zlib1g-dev` |
+| `ImportError` / segfault at import | A mixed package: Python from one build beside an extension from another | Clean rebuild and reinstall; never copy files into `site-packages` |
+| `ModuleNotFoundError: davinci._core` | Importing from inside `python/` | `cd` somewhere else first |
+| `error: ... requires C++20` | Compiler too old | GCC 11+ / Clang 14+ |
+| A `device = "gpu"` run warns *the OpenCL device lane is off (...): the C++ route computes on the host* | No OpenCL GPU, or no OpenCL loader or driver. Setting the device checks only the word | Install or repair the OpenCL loader and the GPU driver (`install.sh` offers the loader) |
+| `settings.device = "cuda"` raises `ValueError` | The API's word is `"gpu"` | Use `"gpu"` |
+| A command raises `NotImplementedError` on a hierarchical receiver | The native form does not support that receiver or placement | Read the named limitation; an explicit `flatten()` can help commands that support a flat receiver. Changing `flat_ratio_force_flattening` does not add a missing native form — see [SYNTAX.md](SYNTAX.md#geometry-placement-and-execution) |
+| Perf numbers moving run to run | Concurrent load, cache state and available memory affect a run | Measure on a quiet machine and repeat the run |
+
+Still stuck? Open an issue with your compiler version, `pip list`, and the full build log
+— the first failing compiler error is the one that matters, not the last.
+
+## 10. Building the documentation
+
+The full documentation is the Sphinx site under [`docs/`](index.rst), a Read the Docs
+project (`.readthedocs.yaml` at the root) that CI builds with warnings as errors whenever
+its sources change (the docstrings included; an unchanged site is not rebuilt). Until the
+site is hosted, build it locally:
+
+```bash
+pip install -r requirements-test.txt          # sphinx and the theme are in the docs section
+python -m sphinx -W -n -b html docs docs/_build/html
+xdg-open docs/_build/html/index.html
+```
+
+The site's examples are doctests, run with `sphinx-build -b doctest` from a directory
+holding the fixture layouts they open (`demo.gds`, `demo.oas`, `flat.gds`, `merge.gds`).
+`docs/fixtures/make_doc_fixtures.py` writes them (it needs the `klayout` wheel, which
+`requirements-test.txt` installs):
+
+```bash
+mkdir -p /tmp/dvdocs && python docs/fixtures/make_doc_fixtures.py /tmp/dvdocs
+cd /tmp/dvdocs && python -m sphinx -b doctest <davinci>/docs out
+```
+
+The Markdown guides beside the site (`SYNTAX.md`, `USAGE.md`, this page) are the short
+form of the same material; where the two differ in detail, the RST is the fuller and the
+authoritative text.

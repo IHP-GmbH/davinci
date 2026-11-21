@@ -1,0 +1,9 @@
+{
+  "_": "Seconds the interaction walk took per (subject, layer), measured on this machine. NOT a target and NOT a promise -- a tripwire. A cell may drift up to RATIO_CAP times this before the benchmark calls it a regression, and cells below RATIO_FLOOR_S are not compared at all. Refresh deliberately, with the run that justifies it, never to make a run pass.",
+  "_measured": "2026-08-23, 20 threads, cpu, quiet machine",
+  "caravel_1800105a": {},
+  "caravel_180056c6": {},
+  "caravel_180045d6": {},
+  "ebeam_2024_05": {},
+  "basilisk": {}
+}

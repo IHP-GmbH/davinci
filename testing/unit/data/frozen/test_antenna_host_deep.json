@@ -1,0 +1,13 @@
+{
+ "what": "expected answers of test_antenna_host_deep, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_host_answer_is_the_1_2_0_answer[h_d1bare]": {"sha256":"ed18019d39ae803daccee1287d8b0cf22d7b40d25de149553c6e6532404338e5","json_bytes":695},
+  "test_the_host_answer_is_the_1_2_0_answer[h_d1x2]": {"sha256":"4fd9b9fbbb2bcbed687cd46c2b54e7eb89127afb00b5998cfbfc01a810570843","json_bytes":695},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gm1_25]": {"sha256":"29d03440a208e64f29a550373ab3e7ada84dfab2d2ed92f51d2a8be082f1b6c8","json_bytes":700},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gm1_32]": {"sha256":"9f34ec65280ace3a753a5d8c6bdef37d13617103c4031aedb8bc52348b749e2b","json_bytes":321},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gm1_40]": {"merged":["(0,1000;0,51000;1000,51000;1000,1000) props={}"],"count":1,"values":[[["agate","1"],["ametal","50"],["max_ratio","40"],["ratio","50"]]]},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gm1_60]": {"merged":[],"count":0,"values":[]},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gm1p05_45]": {"merged":["(0,1000;0,51000;1000,51000;1000,1000) props={}"],"count":1,"values":[[["agate","1"],["ametal_eff","51"],["max_ratio","45"],["pmetal","102"],["pmetal_factor","0.5"],["ratio","51"]]]},
+  "test_the_host_answer_is_the_1_2_0_answer[h_gp_1]": {"sha256":"dbec0562f1cd54fc58c903484e300bbe5e24dd40c765afabd7a346a7d49a86a0","json_bytes":631}
+ }
+}

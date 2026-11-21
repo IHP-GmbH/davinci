@@ -1,0 +1,10 @@
+{
+ "what": "expected answers of test_texts_host, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_command_on_a_cpu_run_is_the_1_2_0_answer[bare]": ["npn13G2","npn13G2"],
+  "test_the_command_on_a_cpu_run_is_the_1_2_0_answer[boxes]": {"sha256":"fc65ed4065ebaeab4d25d8962a37a06597e85fd229d001c02200641f74a593dd","json_bytes":657},
+  "test_the_command_on_a_cpu_run_is_the_1_2_0_answer[not_boxes]": {"sha256":"ca4cd66fe0aca70732f677bd894409a92f2c92657e6aa64e0deb2516e9caa4e5","json_bytes":607},
+  "test_the_host_points_are_the_1_2_0_points[None]": {"sha256":"4730f8f17ee48f666c5f9f6e0a9eab9456c8892fa67fec749f8429e6382a4af1","json_bytes":363},
+  "test_the_host_points_are_the_1_2_0_points[rows1]": [[-5000,500,10500,19500,30500,500,3500,500,3500,500,3500,50500,60500,53500,60500],[-5000,500,500,500,4500,20500,20500,24500,24500,28500,28500,500,500,500,3500],[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0]]
+ }
+}

@@ -1,0 +1,1564 @@
+{
+ "what": "The KLayout DRC Layer command surface as the PDK rule decks spell it: command names and signature spellings in a placeholder alphabet (L a layer, N a number, S a string, N..N a range, option words verbatim), harvested from the KLayout rule decks the PDK decks were ported from. `groups` is the engine's command scope, numbered and marked sealed or pending; `variants` is the full harvest, including spellings that are not layer commands, which the test excludes by name.",
+ "groups": [
+  {
+   "n": 1,
+   "status": "sealed",
+   "pairs": [
+    {
+     "command": "with_area",
+     "signatures": [
+      "with_area(L, nil)",
+      "with_area(N)",
+      "with_area(N, N)",
+      "with_area(N, nil)",
+      "with_area(nil, N)"
+     ]
+    },
+    {
+     "command": "covering",
+     "signatures": [
+      "covering(L)",
+      "covering(L, N)"
+     ]
+    },
+    {
+     "command": "in",
+     "signatures": [
+      "in(L)"
+     ]
+    },
+    {
+     "command": "inside",
+     "signatures": [
+      "inside(L)"
+     ]
+    },
+    {
+     "command": "interacting",
+     "signatures": [
+      "interacting(L)",
+      "interacting(L, N)",
+      "interacting(L, N, N)",
+      "interacting(L, N..N)",
+      "interacting(L, N..nil)"
+     ]
+    },
+    {
+     "command": "non_rectangles",
+     "signatures": [
+      "non_rectangles"
+     ]
+    },
+    {
+     "command": "not_covering",
+     "signatures": [
+      "not_covering(L)",
+      "not_covering(L, N, N)"
+     ]
+    },
+    {
+     "command": "not_in",
+     "signatures": [
+      "not_in(L)"
+     ]
+    },
+    {
+     "command": "not_inside",
+     "signatures": [
+      "not_inside(L)"
+     ]
+    },
+    {
+     "command": "not_interacting",
+     "signatures": [
+      "not_interacting(L)",
+      "not_interacting(L, N)",
+      "not_interacting(L, N, N)"
+     ]
+    },
+    {
+     "command": "not_outside",
+     "signatures": [
+      "not_outside(L)"
+     ]
+    },
+    {
+     "command": "not_overlapping",
+     "signatures": [
+      "not_overlapping(L)"
+     ]
+    },
+    {
+     "command": "outside",
+     "signatures": [
+      "outside(L)"
+     ]
+    },
+    {
+     "command": "overlapping",
+     "signatures": [
+      "overlapping(L)"
+     ]
+    },
+    {
+     "command": "select_inside",
+     "signatures": [
+      "select_inside(L)"
+     ]
+    },
+    {
+     "command": "select_not_inside",
+     "signatures": [
+      "select_not_inside(L)"
+     ]
+    },
+    {
+     "command": "with_bbox_max",
+     "signatures": [
+      "with_bbox_max(N, nil)"
+     ]
+    },
+    {
+     "command": "with_bbox_min",
+     "signatures": [
+      "with_bbox_min(N)",
+      "with_bbox_min(N..nil)"
+     ]
+    },
+    {
+     "command": "with_bbox_width",
+     "signatures": [
+      "with_bbox_width(nil, N)"
+     ]
+    },
+    {
+     "command": "with_holes",
+     "signatures": [
+      "with_holes"
+     ]
+    },
+    {
+     "command": "with_perimeter",
+     "signatures": [
+      "with_perimeter(L, nil)",
+      "with_perimeter(N, nil)"
+     ]
+    },
+    {
+     "command": "without_area",
+     "signatures": [
+      "without_area(N)",
+      "without_area(N..L)"
+     ]
+    },
+    {
+     "command": "without_bbox_max",
+     "signatures": [
+      "without_bbox_max(N)"
+     ]
+    },
+    {
+     "command": "without_bbox_min",
+     "signatures": [
+      "without_bbox_min(N)"
+     ]
+    },
+    {
+     "command": "without_bbox_width",
+     "signatures": [
+      "without_bbox_width(N)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "status": "sealed",
+   "pairs": [
+    {
+     "command": "edges",
+     "signatures": [
+      "edges"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "status": "sealed",
+   "pairs": [
+    {
+     "command": "area",
+     "signatures": [
+      "area"
+     ]
+    },
+    {
+     "command": "bbox",
+     "signatures": [
+      "bbox"
+     ]
+    },
+    {
+     "command": "is_empty?",
+     "signatures": [
+      "is_empty?"
+     ]
+    },
+    {
+     "command": "bbox",
+     "signatures": [
+      "bbox"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 4,
+   "status": "sealed",
+   "pairs": [
+    {
+     "command": "join",
+     "signatures": [
+      "join",
+      "join",
+      "join(L)",
+      "join(L)",
+      "join(L, S)",
+      "join(L, S)",
+      "join(S)",
+      "join(S)"
+     ]
+    },
+    {
+     "command": "and",
+     "signatures": [
+      "and(L)"
+     ]
+    },
+    {
+     "command": "corners",
+     "signatures": [
+      "corners(N)"
+     ]
+    },
+    {
+     "command": "extended",
+     "signatures": [
+      "extended(N, N, N, N)",
+      "extended(in: ...)"
+     ]
+    },
+    {
+     "command": "extended_in",
+     "signatures": [
+      "extended_in(N)"
+     ]
+    },
+    {
+     "command": "extents",
+     "signatures": [
+      "extents",
+      "extents"
+     ]
+    },
+    {
+     "command": "holes",
+     "signatures": [
+      "holes"
+     ]
+    },
+    {
+     "command": "not",
+     "signatures": [
+      "not(L)"
+     ]
+    },
+    {
+     "command": "or",
+     "signatures": [
+      "or(L)",
+      "or(L)"
+     ]
+    },
+    {
+     "command": "sized",
+     "signatures": [
+      "sized(L)",
+      "sized(N)",
+      "sized(N, N)",
+      "sized(N, S)",
+      "sized(N, diamond_limit)",
+      "sized(N, octagon_limit)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 5,
+   "status": "sealed",
+   "pairs": [
+    {
+     "command": "covering",
+     "signatures": [
+      "covering(L)",
+      "covering(L, N)"
+     ]
+    },
+    {
+     "command": "in",
+     "signatures": [
+      "in(L)"
+     ]
+    },
+    {
+     "command": "inside",
+     "signatures": [
+      "inside(L)"
+     ]
+    },
+    {
+     "command": "interacting",
+     "signatures": [
+      "interacting(L)",
+      "interacting(L, N)",
+      "interacting(L, N, N)",
+      "interacting(L, N..N)",
+      "interacting(L, N..nil)"
+     ]
+    },
+    {
+     "command": "not_covering",
+     "signatures": [
+      "not_covering(L)",
+      "not_covering(L, N, N)"
+     ]
+    },
+    {
+     "command": "not_in",
+     "signatures": [
+      "not_in(L)"
+     ]
+    },
+    {
+     "command": "not_inside",
+     "signatures": [
+      "not_inside(L)"
+     ]
+    },
+    {
+     "command": "not_interacting",
+     "signatures": [
+      "not_interacting(L)",
+      "not_interacting(L, N)",
+      "not_interacting(L, N, N)"
+     ]
+    },
+    {
+     "command": "not_outside",
+     "signatures": [
+      "not_outside(L)"
+     ]
+    },
+    {
+     "command": "not_overlapping",
+     "signatures": [
+      "not_overlapping(L)"
+     ]
+    },
+    {
+     "command": "outside",
+     "signatures": [
+      "outside(L)"
+     ]
+    },
+    {
+     "command": "overlapping",
+     "signatures": [
+      "overlapping(L)"
+     ]
+    },
+    {
+     "command": "select_inside",
+     "signatures": [
+      "select_inside(L)"
+     ]
+    },
+    {
+     "command": "select_not_inside",
+     "signatures": [
+      "select_not_inside(L)"
+     ]
+    },
+    {
+     "command": "with_angle",
+     "signatures": [
+      "with_angle(N, L)",
+      "with_angle(N, N)",
+      "with_angle(N, absolute)"
+     ]
+    },
+    {
+     "command": "with_length",
+     "signatures": [
+      "with_length(N, nil)",
+      "with_length(N, nil, both)",
+      "with_length(nil, N)"
+     ]
+    },
+    {
+     "command": "without_angle",
+     "signatures": [
+      "without_angle(N)",
+      "without_angle(N, absolute)"
+     ]
+    },
+    {
+     "command": "without_length",
+     "signatures": [
+      "without_length(N)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 6,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "and",
+     "signatures": [
+      "and(L)"
+     ]
+    },
+    {
+     "command": "centers",
+     "signatures": [
+      "centers(N, N)"
+     ]
+    },
+    {
+     "command": "inside_part",
+     "signatures": [
+      "inside_part(L)"
+     ]
+    },
+    {
+     "command": "not",
+     "signatures": [
+      "not(L)"
+     ]
+    },
+    {
+     "command": "outside_part",
+     "signatures": [
+      "outside_part(L)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 7,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "width",
+     "signatures": [
+      "width",
+      "width",
+      "width(L)",
+      "width(L)",
+      "width(L, angle_limit(N))",
+      "width(L, angle_limit(N))",
+      "width(L, euclidian)",
+      "width(L, euclidian)",
+      "width(L, projection, projection_limits(nil, L))",
+      "width(L, projection, projection_limits(nil, L))",
+      "width(N)",
+      "width(N)",
+      "width(N, angle_limit(N))",
+      "width(N, angle_limit(N))",
+      "width(N, euclidian)",
+      "width(N, euclidian)",
+      "width(N, projection)",
+      "width(N, projection)",
+      "width(N, projection_limits(N..N))",
+      "width(N, projection_limits(N..N))"
+     ]
+    },
+    {
+     "command": "enclosed",
+     "signatures": [
+      "enclosed(L, L, projection)",
+      "enclosed(L, L, projection)",
+      "enclosed(L, N)",
+      "enclosed(L, N)",
+      "enclosed(L, N, euclidian)",
+      "enclosed(L, N, euclidian)",
+      "enclosed(L, N, projection)",
+      "enclosed(L, N, projection)",
+      "enclosed(L, N, transparent)",
+      "enclosed(L, N, transparent)"
+     ]
+    },
+    {
+     "command": "enclosing",
+     "signatures": [
+      "enclosing(L, L)",
+      "enclosing(L, L)",
+      "enclosing(L, N)",
+      "enclosing(L, N)",
+      "enclosing(L, N, euclidian)",
+      "enclosing(L, N, euclidian)",
+      "enclosing(L, N, projection)",
+      "enclosing(L, N, projection)"
+     ]
+    },
+    {
+     "command": "isolated",
+     "signatures": [
+      "isolated(N, euclidian)"
+     ]
+    },
+    {
+     "command": "ongrid",
+     "signatures": [
+      "ongrid(L)",
+      "ongrid(N)"
+     ]
+    },
+    {
+     "command": "overlap",
+     "signatures": [
+      "overlap(L, L)",
+      "overlap(L, L)",
+      "overlap(L, N)",
+      "overlap(L, N)",
+      "overlap(L, N, euclidian)",
+      "overlap(L, N, euclidian)"
+     ]
+    },
+    {
+     "command": "sep",
+     "signatures": [
+      "sep(L, N)",
+      "sep(L, N)",
+      "sep(L, N, L)",
+      "sep(L, N, L)",
+      "sep(L, N, euclidian)",
+      "sep(L, N, euclidian)",
+      "sep(L, N, euclidian, without_touching_edges)",
+      "sep(L, N, euclidian, without_touching_edges)",
+      "sep(L, N, projection_limits(N, nil))",
+      "sep(L, N, projection_limits(N, nil))",
+      "sep(L, N, without_touching_edges)",
+      "sep(L, N, without_touching_edges)"
+     ]
+    },
+    {
+     "command": "separation",
+     "signatures": [
+      "separation(L, L)",
+      "separation(L, L)",
+      "separation(L, N)",
+      "separation(L, N)",
+      "separation(L, N, euclidian)",
+      "separation(L, N, euclidian)",
+      "separation(L, N, projection)",
+      "separation(L, N, projection)",
+      "separation(L, N, square)",
+      "separation(L, N, square)",
+      "separation(L, transparent, N)",
+      "separation(L, transparent, N)"
+     ]
+    },
+    {
+     "command": "space",
+     "signatures": [
+      "space(L)",
+      "space(L)",
+      "space(L, angle_limit(N))",
+      "space(L, angle_limit(N))",
+      "space(L, euclidian)",
+      "space(L, euclidian)",
+      "space(N)",
+      "space(N)",
+      "space(N, L)",
+      "space(N, L)",
+      "space(N, angle_limit(N))",
+      "space(N, angle_limit(N))",
+      "space(N, euclidian)",
+      "space(N, euclidian)",
+      "space(N, projecting >= N)",
+      "space(N, projecting >= N)",
+      "space(N, projection_limits(N, nil))",
+      "space(N, projection_limits(N, nil))"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 8,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "connect",
+     "signatures": [
+      "connect(L, L)"
+     ]
+    },
+    {
+     "command": "nets",
+     "signatures": [
+      "nets"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 9,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "conn_separation",
+     "signatures": [
+      "conn_separation(L, L, N, N, euclidian)"
+     ]
+    },
+    {
+     "command": "conn_space",
+     "signatures": [
+      "conn_space(L, N, N, euclidian)",
+      "conn_space(L, N, N, transparent)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 10,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "perimeter_only",
+     "signatures": [
+      "perimeter_only(L, N)"
+     ]
+    },
+    {
+     "command": "antenna_check",
+     "signatures": [
+      "antenna_check(L, L, N)",
+      "antenna_check(L, L, N, L)",
+      "antenna_check(L, perimeter_only(L, N), N)",
+      "antenna_check(L, perimeter_only(L, N), N, L)"
+     ]
+    },
+    {
+     "command": "evaluate_nets",
+     "signatures": [
+      "evaluate_nets(L, {...}, S)"
+     ]
+    },
+    {
+     "command": "evaluate",
+     "signatures": [
+      "evaluate(S, {...}, true)"
+     ]
+    },
+    {
+     "command": "selected_if",
+     "signatures": [
+      "selected_if(S)"
+     ]
+    }
+   ]
+  },
+  {
+   "n": 11,
+   "status": "pending",
+   "pairs": [
+    {
+     "command": "with_density",
+     "signatures": [
+      "with_density(L, L, L, L, L, L)"
+     ]
+    }
+   ]
+  }
+ ],
+ "variants": [
+  [
+   "and",
+   "and(L)"
+  ],
+  [
+   "and",
+   "and(L)"
+  ],
+  [
+   "antenna_check",
+   "antenna_check(L, L, N)"
+  ],
+  [
+   "antenna_check",
+   "antenna_check(L, L, N, L)"
+  ],
+  [
+   "antenna_check",
+   "antenna_check(L, perimeter_only(L, N), N)"
+  ],
+  [
+   "antenna_check",
+   "antenna_check(L, perimeter_only(L, N), N, L)"
+  ],
+  [
+   "area",
+   "area"
+  ],
+  [
+   "bbox",
+   "bbox"
+  ],
+  [
+   "bbox",
+   "bbox"
+  ],
+  [
+   "centers",
+   "centers(N, N)"
+  ],
+  [
+   "conn_separation",
+   "conn_separation(L, L, N, N, euclidian)"
+  ],
+  [
+   "conn_space",
+   "conn_space(L, N, N, euclidian)"
+  ],
+  [
+   "conn_space",
+   "conn_space(L, N, N, transparent)"
+  ],
+  [
+   "connect",
+   "connect(L, L)"
+  ],
+  [
+   "corners",
+   "corners(N)"
+  ],
+  [
+   "covering",
+   "covering(L)"
+  ],
+  [
+   "covering",
+   "covering(L)"
+  ],
+  [
+   "covering",
+   "covering(L, N)"
+  ],
+  [
+   "covering",
+   "covering(L, N)"
+  ],
+  [
+   "edges",
+   "edges"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, L, projection)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, L, projection)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, euclidian)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, euclidian)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, projection)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, projection)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, transparent)"
+  ],
+  [
+   "enclosed",
+   "enclosed(L, N, transparent)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, L)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, L)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N, euclidian)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N, euclidian)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N, projection)"
+  ],
+  [
+   "enclosing",
+   "enclosing(L, N, projection)"
+  ],
+  [
+   "evaluate",
+   "evaluate(S, {...}, true)"
+  ],
+  [
+   "evaluate_nets",
+   "evaluate_nets(L, {...}, S)"
+  ],
+  [
+   "extended",
+   "extended(N, N, N, N)"
+  ],
+  [
+   "extended",
+   "extended(in: ...)"
+  ],
+  [
+   "extended_in",
+   "extended_in(N)"
+  ],
+  [
+   "extents",
+   "extents"
+  ],
+  [
+   "extents",
+   "extents"
+  ],
+  [
+   "holes",
+   "holes"
+  ],
+  [
+   "in",
+   "in(L)"
+  ],
+  [
+   "in",
+   "in(L)"
+  ],
+  [
+   "inside",
+   "inside(L)"
+  ],
+  [
+   "inside",
+   "inside(L)"
+  ],
+  [
+   "inside_part",
+   "inside_part(L)"
+  ],
+  [
+   "interacting",
+   "interacting(L)"
+  ],
+  [
+   "interacting",
+   "interacting(L)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N, N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N, N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N..N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N..N)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N..nil)"
+  ],
+  [
+   "interacting",
+   "interacting(L, N..nil)"
+  ],
+  [
+   "is_empty?",
+   "is_empty?"
+  ],
+  [
+   "isolated",
+   "isolated(N, euclidian)"
+  ],
+  [
+   "join",
+   "join"
+  ],
+  [
+   "join",
+   "join"
+  ],
+  [
+   "join",
+   "join(L)"
+  ],
+  [
+   "join",
+   "join(L)"
+  ],
+  [
+   "join",
+   "join(L, S)"
+  ],
+  [
+   "join",
+   "join(L, S)"
+  ],
+  [
+   "join",
+   "join(S)"
+  ],
+  [
+   "join",
+   "join(S)"
+  ],
+  [
+   "merged",
+   "merged"
+  ],
+  [
+   "merged",
+   "merged(N)"
+  ],
+  [
+   "merged_props",
+   "merged_props"
+  ],
+  [
+   "nets",
+   "nets"
+  ],
+  [
+   "non_rectangles",
+   "non_rectangles"
+  ],
+  [
+   "not",
+   "not(L)"
+  ],
+  [
+   "not",
+   "not(L)"
+  ],
+  [
+   "not_covering",
+   "not_covering(L)"
+  ],
+  [
+   "not_covering",
+   "not_covering(L)"
+  ],
+  [
+   "not_covering",
+   "not_covering(L, N, N)"
+  ],
+  [
+   "not_covering",
+   "not_covering(L, N, N)"
+  ],
+  [
+   "not_in",
+   "not_in(L)"
+  ],
+  [
+   "not_in",
+   "not_in(L)"
+  ],
+  [
+   "not_inside",
+   "not_inside(L)"
+  ],
+  [
+   "not_inside",
+   "not_inside(L)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L, N)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L, N)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L, N, N)"
+  ],
+  [
+   "not_interacting",
+   "not_interacting(L, N, N)"
+  ],
+  [
+   "not_outside",
+   "not_outside(L)"
+  ],
+  [
+   "not_outside",
+   "not_outside(L)"
+  ],
+  [
+   "not_overlapping",
+   "not_overlapping(L)"
+  ],
+  [
+   "not_overlapping",
+   "not_overlapping(L)"
+  ],
+  [
+   "ongrid",
+   "ongrid(L)"
+  ],
+  [
+   "ongrid",
+   "ongrid(N)"
+  ],
+  [
+   "or",
+   "or(L)"
+  ],
+  [
+   "or",
+   "or(L)"
+  ],
+  [
+   "outside",
+   "outside(L)"
+  ],
+  [
+   "outside",
+   "outside(L)"
+  ],
+  [
+   "outside_part",
+   "outside_part(L)"
+  ],
+  [
+   "overlap",
+   "overlap(L, L)"
+  ],
+  [
+   "overlap",
+   "overlap(L, L)"
+  ],
+  [
+   "overlap",
+   "overlap(L, N)"
+  ],
+  [
+   "overlap",
+   "overlap(L, N)"
+  ],
+  [
+   "overlap",
+   "overlap(L, N, euclidian)"
+  ],
+  [
+   "overlap",
+   "overlap(L, N, euclidian)"
+  ],
+  [
+   "overlapping",
+   "overlapping(L)"
+  ],
+  [
+   "overlapping",
+   "overlapping(L)"
+  ],
+  [
+   "perimeter_only",
+   "perimeter_only(L, N)"
+  ],
+  [
+   "select_inside",
+   "select_inside(L)"
+  ],
+  [
+   "select_inside",
+   "select_inside(L)"
+  ],
+  [
+   "select_not_inside",
+   "select_not_inside(L)"
+  ],
+  [
+   "select_not_inside",
+   "select_not_inside(L)"
+  ],
+  [
+   "selected_if",
+   "selected_if(S)"
+  ],
+  [
+   "sep",
+   "sep(L, N)"
+  ],
+  [
+   "sep",
+   "sep(L, N)"
+  ],
+  [
+   "sep",
+   "sep(L, N, L)"
+  ],
+  [
+   "sep",
+   "sep(L, N, L)"
+  ],
+  [
+   "sep",
+   "sep(L, N, euclidian)"
+  ],
+  [
+   "sep",
+   "sep(L, N, euclidian)"
+  ],
+  [
+   "sep",
+   "sep(L, N, euclidian, without_touching_edges)"
+  ],
+  [
+   "sep",
+   "sep(L, N, euclidian, without_touching_edges)"
+  ],
+  [
+   "sep",
+   "sep(L, N, projection_limits(N, nil))"
+  ],
+  [
+   "sep",
+   "sep(L, N, projection_limits(N, nil))"
+  ],
+  [
+   "sep",
+   "sep(L, N, without_touching_edges)"
+  ],
+  [
+   "sep",
+   "sep(L, N, without_touching_edges)"
+  ],
+  [
+   "separation",
+   "separation(L, L)"
+  ],
+  [
+   "separation",
+   "separation(L, L)"
+  ],
+  [
+   "separation",
+   "separation(L, N)"
+  ],
+  [
+   "separation",
+   "separation(L, N)"
+  ],
+  [
+   "separation",
+   "separation(L, N, euclidian)"
+  ],
+  [
+   "separation",
+   "separation(L, N, euclidian)"
+  ],
+  [
+   "separation",
+   "separation(L, N, projection)"
+  ],
+  [
+   "separation",
+   "separation(L, N, projection)"
+  ],
+  [
+   "separation",
+   "separation(L, N, square)"
+  ],
+  [
+   "separation",
+   "separation(L, N, square)"
+  ],
+  [
+   "separation",
+   "separation(L, transparent, N)"
+  ],
+  [
+   "separation",
+   "separation(L, transparent, N)"
+  ],
+  [
+   "sized",
+   "sized(L)"
+  ],
+  [
+   "sized",
+   "sized(N)"
+  ],
+  [
+   "sized",
+   "sized(N, N)"
+  ],
+  [
+   "sized",
+   "sized(N, S)"
+  ],
+  [
+   "sized",
+   "sized(N, diamond_limit)"
+  ],
+  [
+   "sized",
+   "sized(N, octagon_limit)"
+  ],
+  [
+   "space",
+   "space(L)"
+  ],
+  [
+   "space",
+   "space(L)"
+  ],
+  [
+   "space",
+   "space(L, angle_limit(N))"
+  ],
+  [
+   "space",
+   "space(L, angle_limit(N))"
+  ],
+  [
+   "space",
+   "space(L, euclidian)"
+  ],
+  [
+   "space",
+   "space(L, euclidian)"
+  ],
+  [
+   "space",
+   "space(N)"
+  ],
+  [
+   "space",
+   "space(N)"
+  ],
+  [
+   "space",
+   "space(N, L)"
+  ],
+  [
+   "space",
+   "space(N, L)"
+  ],
+  [
+   "space",
+   "space(N, angle_limit(N))"
+  ],
+  [
+   "space",
+   "space(N, angle_limit(N))"
+  ],
+  [
+   "space",
+   "space(N, euclidian)"
+  ],
+  [
+   "space",
+   "space(N, euclidian)"
+  ],
+  [
+   "space",
+   "space(N, projecting >= N)"
+  ],
+  [
+   "space",
+   "space(N, projecting >= N)"
+  ],
+  [
+   "space",
+   "space(N, projection_limits(N, nil))"
+  ],
+  [
+   "space",
+   "space(N, projection_limits(N, nil))"
+  ],
+  [
+   "width",
+   "width"
+  ],
+  [
+   "width",
+   "width"
+  ],
+  [
+   "width",
+   "width(L)"
+  ],
+  [
+   "width",
+   "width(L)"
+  ],
+  [
+   "width",
+   "width(L, angle_limit(N))"
+  ],
+  [
+   "width",
+   "width(L, angle_limit(N))"
+  ],
+  [
+   "width",
+   "width(L, euclidian)"
+  ],
+  [
+   "width",
+   "width(L, euclidian)"
+  ],
+  [
+   "width",
+   "width(L, projection, projection_limits(nil, L))"
+  ],
+  [
+   "width",
+   "width(L, projection, projection_limits(nil, L))"
+  ],
+  [
+   "width",
+   "width(N)"
+  ],
+  [
+   "width",
+   "width(N)"
+  ],
+  [
+   "width",
+   "width(N, angle_limit(N))"
+  ],
+  [
+   "width",
+   "width(N, angle_limit(N))"
+  ],
+  [
+   "width",
+   "width(N, euclidian)"
+  ],
+  [
+   "width",
+   "width(N, euclidian)"
+  ],
+  [
+   "width",
+   "width(N, projection)"
+  ],
+  [
+   "width",
+   "width(N, projection)"
+  ],
+  [
+   "width",
+   "width(N, projection_limits(N..N))"
+  ],
+  [
+   "width",
+   "width(N, projection_limits(N..N))"
+  ],
+  [
+   "with_angle",
+   "with_angle(N, L)"
+  ],
+  [
+   "with_angle",
+   "with_angle(N, N)"
+  ],
+  [
+   "with_angle",
+   "with_angle(N, absolute)"
+  ],
+  [
+   "with_area",
+   "with_area(L, nil)"
+  ],
+  [
+   "with_area",
+   "with_area(N)"
+  ],
+  [
+   "with_area",
+   "with_area(N, N)"
+  ],
+  [
+   "with_area",
+   "with_area(N, nil)"
+  ],
+  [
+   "with_area",
+   "with_area(nil, N)"
+  ],
+  [
+   "with_bbox_max",
+   "with_bbox_max(N, nil)"
+  ],
+  [
+   "with_bbox_min",
+   "with_bbox_min(N)"
+  ],
+  [
+   "with_bbox_min",
+   "with_bbox_min(N..nil)"
+  ],
+  [
+   "with_bbox_width",
+   "with_bbox_width(nil, N)"
+  ],
+  [
+   "with_density",
+   "with_density(L, L, L, L, L, L)"
+  ],
+  [
+   "with_holes",
+   "with_holes"
+  ],
+  [
+   "with_length",
+   "with_length(N, nil)"
+  ],
+  [
+   "with_length",
+   "with_length(N, nil, both)"
+  ],
+  [
+   "with_length",
+   "with_length(nil, N)"
+  ],
+  [
+   "with_perimeter",
+   "with_perimeter(L, nil)"
+  ],
+  [
+   "with_perimeter",
+   "with_perimeter(N, nil)"
+  ],
+  [
+   "without_angle",
+   "without_angle(N)"
+  ],
+  [
+   "without_angle",
+   "without_angle(N, absolute)"
+  ],
+  [
+   "without_area",
+   "without_area(N)"
+  ],
+  [
+   "without_area",
+   "without_area(N..L)"
+  ],
+  [
+   "without_bbox_max",
+   "without_bbox_max(N)"
+  ],
+  [
+   "without_bbox_min",
+   "without_bbox_min(N)"
+  ],
+  [
+   "without_bbox_width",
+   "without_bbox_width(N)"
+  ],
+  [
+   "without_length",
+   "without_length(N)"
+  ],
+  [
+   "polygons",
+   "polygons"
+  ],
+  [
+   "polygons",
+   "polygons(N)"
+  ],
+  [
+   "first_edges",
+   "first_edges"
+  ],
+  [
+   "second_edges",
+   "second_edges"
+  ],
+  [
+   "raw",
+   "raw"
+  ],
+  [
+   "is_raw",
+   "is_raw"
+  ]
+ ]
+}

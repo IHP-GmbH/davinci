@@ -1,0 +1,22 @@
+# Davinci -- what the engine needs to RUN.
+#
+# Lower bounds, not pins. This is a library: pinning exact versions here
+# would decide the dependency graph for whatever installs it, and none
+# of these has broken us on a newer release.
+#
+# The authoritative declaration for the PACKAGE is python/pyproject.toml,
+# and it declares numpy alone: the engine imports nothing else at run
+# time. Every command runs on the C++ route in the compiled extensions;
+# a GPU run is that same route plus an optional OpenCL distance lane,
+# loaded at run time through the system's OpenCL ICD loader (a system
+# library, not a pip package, so it is not listed here).
+#
+# Build-time requirements are NOT here; they are in pyproject.toml's
+# build-system table. Install them explicitly only when you are building
+# with --no-build-isolation, which requirements-test.txt does.
+#
+#     pip install -r requirements.txt
+
+# A layer IS its arrays, and they are handed out as numpy views of the
+# engine's own buffers. Nothing about that is optional.
+numpy>=1.24

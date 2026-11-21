@@ -1,0 +1,6 @@
+{
+ "what": "expected answers of test_deep_union_host, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_the_host_deep_union_is_the_1_2_0_answer": [[-50,-50,8050,2550,21406000],[-50,17450,4050,20050,10720000],[50,1450,950,1950,900000],[50,18050,950,18550,900000],[4050,1450,4950,1950,900000],[17450,-50,20050,4050,10720000],[18050,50,18550,950,900000]]
+ }
+}

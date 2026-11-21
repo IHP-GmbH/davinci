@@ -1,0 +1,210 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index aec200bb..5c8b4f78 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -50,6 +50,9 @@ namespace Clipper2Lib {
+ 		Vertex* next = nullptr;
+ 		Vertex* prev = nullptr;
+ 		VertexFlags flags = VertexFlags::Empty;
++		// DAVINCI PATCH 0012: how many active edges have this vertex as their
++		// vertex_top (kept on every path that sets or clears one)
++		int32_t active_tops = 0;
+ 	};
+ 
+ 	struct OutPt {
+@@ -216,6 +219,7 @@ namespace Clipper2Lib {
+ 	struct DavinciSweepCounts {
+ 		uint64_t insert_steps = 0;
+ 		uint64_t check_violations = 0;
++		uint64_t maxima_pair_steps = 0;  // DAVINCI PATCH 0012: active edges GetMaximaPair stepped over
+ 	};
+ 	DavinciSweepCounts GetDavinciSweepCounts();
+ 	bool SetDavinciSweepChecks(bool enabled);
+@@ -228,6 +232,8 @@ namespace Clipper2Lib {
+ 		bool sweep_checks_ = false;  // DAVINCI PATCH 0011: the test-only checks, as this Execute read them
+ 		Active* insert_hint_ = nullptr;  // DAVINCI PATCH 0011: the left bound inserted last on this scanline
+ 		uint64_t insert_steps_ = 0, check_violations_ = 0;  // DAVINCI PATCH 0011: this Execute's counts
++		uint64_t maxima_pair_steps_ = 0;  // DAVINCI PATCH 0012: this Execute's count
++		Active* GetMaximaPair(const Active& e);  // DAVINCI PATCH 0012: a member, to read the switch
+ 		bool AelInXOrder() const;  // DAVINCI PATCH 0011: the hint's precondition (checks only)
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index b7fcde7d..3a31c909 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -35,6 +35,7 @@ namespace Clipper2Lib {
+   static std::atomic<bool> davinci_sweep_checks{false};
+   static std::atomic<uint64_t> davinci_insert_steps{0};
+   static std::atomic<uint64_t> davinci_check_violations{0};
++  static std::atomic<uint64_t> davinci_maxima_pair_steps{0};  // DAVINCI PATCH 0012
+ 
+   bool SetDavinciSweepChecks(bool enabled)
+   {
+@@ -46,6 +47,7 @@ namespace Clipper2Lib {
+     DavinciSweepCounts counts;
+     counts.insert_steps = davinci_insert_steps.load(std::memory_order_relaxed);
+     counts.check_violations = davinci_check_violations.load(std::memory_order_relaxed);
++    counts.maxima_pair_steps = davinci_maxima_pair_steps.load(std::memory_order_relaxed);
+     return counts;
+   }
+ 
+@@ -295,17 +297,8 @@ namespace Clipper2Lib {
+     return result;
+   }
+ 
+-  Active* GetMaximaPair(const Active& e)
+-  {
+-    Active* e2;
+-    e2 = e.next_in_ael;
+-    while (e2)
+-    {
+-      if (e2->vertex_top == e.vertex_top) return e2;  // Found!
+-      e2 = e2->next_in_ael;
+-    }
+-    return nullptr;
+-  }
++  // DAVINCI PATCH 0012: a member (ClipperBase::GetMaximaPair), defined with
++  // the other members below.
+ 
+   inline int PointCount(OutPt* op)
+   {
+@@ -878,6 +871,7 @@ namespace Clipper2Lib {
+     {
+       Active* e2 = e;
+       e = e->next_in_ael;
++      if (e2->vertex_top) --e2->vertex_top->active_tops;  // DAVINCI PATCH 0012: counted
+       delete e2;
+     }
+   }
+@@ -1276,6 +1270,70 @@ namespace Clipper2Lib {
+   }
+ 
+ 
++  // DAVINCI PATCH 0012: upstream's GetMaximaPair walks right from `e` to the
++  // end of the active edge list for an edge with the same vertex_top, and
++  // returns nullptr when it reaches the end. At a box's top the pair is the
++  // box's top horizontal, which sits LEFT of e, so the walk ran to the end of
++  // the list for nothing at every box of a scanline (CHAIN: n^2). Every edge
++  // with e's vertex_top is active, and Vertex::active_tops counts them (e
++  // included). With fewer than two there is no pair: nullptr, as upstream's
++  // walk would find. With exactly two there is exactly one other edge: walk
++  // left and right of e in step until it is met; met on the right it is what
++  // upstream's walk returns (the only match there), met on the left there is
++  // no match on the right and upstream returns nullptr. Either way the cost is
++  // twice the distance to the pair. With more than two, upstream's walk,
++  // unchanged. The test-only checks compare the count with a full scan of the
++  // list at every call.
++  Active* ClipperBase::GetMaximaPair(const Active& e)
++  {
++    if (sweep_checks_)
++    {
++      int32_t found = 0;
++      for (const Active* a = actives_; a; a = a->next_in_ael)
++        if (a->vertex_top == e.vertex_top) ++found;
++      if (found != e.vertex_top->active_tops) ++check_violations_;
++    }
++    if (fast_sweep_ && e.vertex_top->active_tops < 2) return nullptr;
++    if (fast_sweep_ && e.vertex_top->active_tops == 2)
++    {
++      Active* right = e.next_in_ael;
++      Active* left = e.prev_in_ael;
++      while (right || left)
++      {
++        if (right)
++        {
++          if (right->vertex_top == e.vertex_top) return right;
++          right = right->next_in_ael;
++          ++maxima_pair_steps_;
++        }
++        if (left)
++        {
++          if (left->vertex_top == e.vertex_top) return nullptr;
++          left = left->prev_in_ael;
++          ++maxima_pair_steps_;
++        }
++      }
++      return nullptr;  // unreachable while the count is right
++    }
++    Active* e2;
++    e2 = e.next_in_ael;
++    while (e2)
++    {
++      if (e2->vertex_top == e.vertex_top) return e2;  // Found!
++      e2 = e2->next_in_ael;
++      ++maxima_pair_steps_;
++    }
++    return nullptr;
++  }
++
++  // DAVINCI PATCH 0012: an edge's vertex_top changes: the counts follow.
++  inline void MoveActiveTop(Active& e, Vertex* top)
++  {
++    if (e.vertex_top) --e.vertex_top->active_tops;
++    e.vertex_top = top;
++    if (top) ++top->active_tops;
++  }
++
+   // DAVINCI PATCH 0011: whether the active edge list is in non-decreasing
+   // curr_x order, the precondition of the insertion hint. O(active edges);
+   // only the test-only checks call it.
+@@ -1372,7 +1430,7 @@ namespace Clipper2Lib {
+         left_bound->bot = local_minima->vertex->pt;
+         left_bound->curr_x = left_bound->bot.x;
+         left_bound->wind_dx = -1;
+-        left_bound->vertex_top = local_minima->vertex->prev;  // ie descending
++        MoveActiveTop(*left_bound, local_minima->vertex->prev);  // ie descending (DAVINCI PATCH 0012: counted)
+         left_bound->top = left_bound->vertex_top->pt;
+         left_bound->local_min = local_minima;
+         SetDx(*left_bound);
+@@ -1388,7 +1446,7 @@ namespace Clipper2Lib {
+         right_bound->bot = local_minima->vertex->pt;
+         right_bound->curr_x = right_bound->bot.x;
+         right_bound->wind_dx = 1;
+-        right_bound->vertex_top = local_minima->vertex->next;  // ie ascending
++        MoveActiveTop(*right_bound, local_minima->vertex->next);  // ie ascending (DAVINCI PATCH 0012: counted)
+         right_bound->top = right_bound->vertex_top->pt;
+         right_bound->local_min = local_minima;
+         SetDx(*right_bound);
+@@ -1992,7 +2050,7 @@ namespace Clipper2Lib {
+         ((pt.x < horzEdge.top.x) != (horzEdge.bot.x < horzEdge.top.x)))
+         break;
+ 
+-      horzEdge.vertex_top = NextVertex(horzEdge);
++      MoveActiveTop(horzEdge, NextVertex(horzEdge));  // DAVINCI PATCH 0012: counted
+       horzEdge.top = pt;
+       wasTrimmed = true;
+       if (IsMaxima(horzEdge)) break;
+@@ -2006,7 +2064,7 @@ namespace Clipper2Lib {
+   inline void ClipperBase::UpdateEdgeIntoAEL(Active* e)
+   {
+     e->bot = e->top;
+-    e->vertex_top = NextVertex(*e);
++    MoveActiveTop(*e, NextVertex(*e));  // DAVINCI PATCH 0012: counted
+     e->top = e->vertex_top->pt;
+     e->curr_x = e->bot.x;
+     SetDx(*e);
+@@ -2370,6 +2428,7 @@ namespace Clipper2Lib {
+     else
+       actives_ = next;
+     if (next) next->prev_in_ael = prev;
++    if (e.vertex_top) --e.vertex_top->active_tops;  // DAVINCI PATCH 0012: counted
+     delete& e;
+   }
+ 
+@@ -2397,13 +2456,14 @@ namespace Clipper2Lib {
+     using_polytree_ = use_polytrees;
+     fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
+     sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
+-    insert_steps_ = check_violations_ = 0;
++    insert_steps_ = check_violations_ = maxima_pair_steps_ = 0;
+     struct FlushCounts {  // the counts reach the totals on every way out
+       ClipperBase& c;
+       ~FlushCounts()
+       {
+         davinci_insert_steps.fetch_add(c.insert_steps_, std::memory_order_relaxed);
+         davinci_check_violations.fetch_add(c.check_violations_, std::memory_order_relaxed);
++        davinci_maxima_pair_steps.fetch_add(c.maxima_pair_steps_, std::memory_order_relaxed);
+       }
+     } flush{*this};
+     Reset();

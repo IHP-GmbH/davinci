@@ -1,0 +1,332 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.core.h b/src/third_party/clipper2/include/clipper2/clipper.core.h
+index f1c5cc79..a24654cc 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.core.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.core.h
+@@ -943,6 +943,39 @@ namespace Clipper2Lib
+     return Area<T>(poly) >= 0;
+   }
+
++#ifdef CLIPPER2_DAVINCI_EXACT_ROUNDING
++  // DAVINCI PATCH 0005 (patches/README.md): SegmentPassesThroughPixel -
++  // whether the segment a-b passes through the pixel of grid point x: the
++  // half-open unit square (x - 1/2, x + 1/2] in both axes, i.e. the points a
++  // crossing rounds to x from (nearest, a tie going down -- patch 0003). x
++  // must lie in the segment's closed bounding box and must not be one of its
++  // ends. The test compares twice the line's offset from x (a cross product)
++  // with the pixel's reach across the line, |dx| + |dy|; a line exactly
++  // through a corner of the square belongs to the pixel only through the
++  // corner (+1/2, +1/2), the one the half-open square contains. An
++  // axis-parallel segment holding x in its box runs through x. Exact for
++  // coordinates within +-2^60 (differences under 2^61, products under
++  // 2^122). O(1).
++  inline bool SegmentPassesThroughPixel(const Point<int64_t>& a,
++    const Point<int64_t>& b, const Point<int64_t>& x)
++  {
++    if (x == a || x == b) return false;
++    if (x.x < (std::min)(a.x, b.x) || x.x > (std::max)(a.x, b.x) ||
++      x.y < (std::min)(a.y, b.y) || x.y > (std::max)(a.y, b.y)) return false;
++    const __int128_t dx = static_cast<__int128_t>(b.x) - a.x;
++    const __int128_t dy = static_cast<__int128_t>(b.y) - a.y;
++    if (dx == 0 || dy == 0) return true;
++    const __int128_t offset2 = 2 * ((static_cast<__int128_t>(x.x) - a.x) * dy -
++      (static_cast<__int128_t>(x.y) - a.y) * dx);
++    const __int128_t reach = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
++    const __int128_t distance2 = offset2 < 0 ? -offset2 : offset2;
++    if (distance2 != reach) return distance2 < reach;
++    // through a corner: the line meets x + (1/2, 1/2) exactly when
++    // 2 * cross(x - a, d) + cross((1, 1), d) == 0
++    return offset2 + dy - dx == 0;
++  }
++#endif
++
+   // GetLineIntersectPt - a 'true' result is non-parallel. The 'ip' will also
+   // be constrained to seg1. However, it's possible that 'ip' won't be inside
+   // seg2, even when 'ip' hasn't been constrained (ie 'ip' is inside seg1).
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index f4e1e183..d00acc1e 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -168,6 +168,19 @@ namespace Clipper2Lib {
+ 		const PointD& e2bot, const PointD& e2top, PointD& pt)> ZCallbackD;
+ #endif
+
++	// DAVINCI PATCH 0005 (patches/README.md): one crossing the sweep met that
++	// involves a sloped edge -- the rounded point and the two input edges that
++	// cross there, each by its two input vertices. The input vertices outlive
++	// the sweep, so the edges can be read when the output paths are cleaned.
++	// 48 bytes (56 with USINGZ) per such crossing, for one Execute.
++	struct SlopedCrossing {
++		Point64 pt;
++		const Vertex* edge1_bot;
++		const Vertex* edge1_top;
++		const Vertex* edge2_bot;
++		const Vertex* edge2_top;
++	};
++
+ 	typedef std::vector<HorzSegment> HorzSegmentList;
+ 	typedef std::unique_ptr<LocalMinima> LocalMinima_ptr;
+ 	typedef std::vector<LocalMinima_ptr> LocalMinimaList;
+@@ -206,6 +219,11 @@ namespace Clipper2Lib {
+ 		IntersectNodeList intersect_nodes_;
+         HorzSegmentList horz_seg_list_;
+ 		std::vector<HorzJoin> horz_join_list_;
++		// DAVINCI PATCH 0005: the sloped crossings of one Execute, sorted by
++		// point once the sweep ends; empty for axis-parallel input.
++		std::vector<SlopedCrossing> sloped_crossings_;
++		inline void RecordSlopedCrossing(const Active& e1, const Active& e2, const Point64& pt);
++		bool SnappingCollapsesTriangle(const OutPt& op) const;
+ 		void Reset();
+ 		inline void InsertScanline(int64_t y);
+ 		inline bool PopScanline(int64_t &y);
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 60201488..361f2dd6 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -460,9 +460,11 @@ namespace Clipper2Lib {
+   // when it encloses NO area -- its three points on one line. Upstream also
+   // dropped every triangle with two points within one unit of each other,
+   // which discards real material: the half-unit lobe a self-crossing ring
+-  // leaves once its crossing is rounded to the grid, a polygon the
+-  // reference DRC tool's booleans keep. The test is exact (three 64-bit
+-  // coordinate differences, products in 128 bits).
++  // leaves once its crossing is rounded to the grid, which the reference
++  // DRC tool's booleans keep WHERE ITS SNAPPING DOES NOT CANCEL IT. Which
++  // lobes those are is patch 0005's (ClipperBase::SnappingCollapsesTriangle,
++  // in CleanCollinear); this test only drops the flat ones. Exact (three
++  // 64-bit coordinate differences, products in 128 bits).
+   inline bool IsVerySmallTriangle(const OutPt& op)
+   {
+     if (op.next->next != op.prev) return false;
+@@ -479,6 +481,71 @@ namespace Clipper2Lib {
+       !IsVerySmallTriangle(*op);
+   }
+
++  // DAVINCI PATCH 0005 (patches/README.md) -- helpers of
++  // ClipperBase::SnappingCollapsesTriangle (with SegmentPassesThroughPixel,
++  // clipper.core.h). All exact: coordinates are int64 within +-2^60 (the
++  // engine's bound), so differences stay under 2^61, products under 2^122
++  // and the sums below under 2^125.
++
++  // ProjectsStrictlyBetween - whether x, projected on the line a->b, falls
++  // strictly between a and b. O(1).
++  inline bool ProjectsStrictlyBetween(const Point64& a, const Point64& b,
++    const Point64& x)
++  {
++    const __int128_t dx = static_cast<__int128_t>(b.x) - a.x;
++    const __int128_t dy = static_cast<__int128_t>(b.y) - a.y;
++    const __int128_t along = (static_cast<__int128_t>(x.x) - a.x) * dx +
++      (static_cast<__int128_t>(x.y) - a.y) * dy;
++    return along > 0 && along < dx * dx + dy * dy;
++  }
++
++  // LiesOnLineOf - whether x lies exactly on the line through a and b. O(1).
++  inline bool LiesOnLineOf(const Point64& a, const Point64& b, const Point64& x)
++  {
++    return (static_cast<__int128_t>(x.x) - a.x) * (static_cast<__int128_t>(b.y) - a.y) ==
++      (static_cast<__int128_t>(x.y) - a.y) * (static_cast<__int128_t>(b.x) - a.x);
++  }
++
++  // IsSloped - whether an active edge is neither horizontal nor vertical.
++  inline bool IsSloped(const Active& e)
++  {
++    return e.bot.x != e.top.x && e.bot.y != e.top.y;
++  }
++
++  // LowerVertexOf - the input vertex an active edge starts from: the
++  // neighbour of its upper vertex that the edge's bottom point is, else the
++  // one behind the upper vertex in the direction its bound walks the ring.
++  inline const Vertex* LowerVertexOf(const Active& e)
++  {
++    const Vertex* behind = e.wind_dx > 0 ? e.vertex_top->prev : e.vertex_top->next;
++    const Vertex* ahead = e.wind_dx > 0 ? e.vertex_top->next : e.vertex_top->prev;
++    if (behind->pt != e.bot && ahead->pt == e.bot) return ahead;
++    return behind;
++  }
++
++  // CrossingOrder - SlopedCrossing records ordered by point, y then x, and
++  // looked up by a bare point.
++  struct CrossingOrder {
++    static bool Before(const Point64& a, const Point64& b)
++    {
++      return a.y < b.y || (a.y == b.y && a.x < b.x);
++    }
++    bool operator()(const SlopedCrossing& a, const SlopedCrossing& b) const { return Before(a.pt, b.pt); }
++    bool operator()(const SlopedCrossing& a, const Point64& b) const { return Before(a.pt, b); }
++    bool operator()(const Point64& a, const SlopedCrossing& b) const { return Before(a, b.pt); }
++  };
++
++  // InputSegment - an input edge by its two end points, either order.
++  struct InputSegment {
++    Point64 a;
++    Point64 b;
++    bool Has(const Point64& p) const { return p == a || p == b; }
++    bool SameAs(const InputSegment& o) const
++    {
++      return (a == o.a && b == o.b) || (a == o.b && b == o.a);
++    }
++  };
++
+   inline bool OutrecIsAscending(const Active* hotEdge)
+   {
+     return (hotEdge == hotEdge->outrec->front_edge);
+@@ -797,6 +864,7 @@ namespace Clipper2Lib {
+     DisposeAllOutRecs();
+     horz_seg_list_.clear();
+     horz_join_list_.clear();
++    std::vector<SlopedCrossing>().swap(sloped_crossings_);  // DAVINCI PATCH 0005: release
+   }
+
+
+@@ -825,6 +893,7 @@ namespace Clipper2Lib {
+     actives_ = nullptr;
+     sel_ = nullptr;
+     succeeded_ = true;
++    sloped_crossings_.clear();  // DAVINCI PATCH 0005
+   }
+
+
+@@ -1549,6 +1618,104 @@ namespace Clipper2Lib {
+     return new_op;
+   }
+
++  // DAVINCI PATCH 0005: RecordSlopedCrossing - keeps the crossing of e1 and
++  // e2 at the (rounded) point pt for SnappingCollapsesTriangle, when one of
++  // the two is sloped; a crossing of axis-parallel edges is never recorded,
++  // so Manhattan input records nothing. Amortised O(1); 48 bytes per record.
++  inline void ClipperBase::RecordSlopedCrossing(const Active& e1, const Active& e2,
++    const Point64& pt)
++  {
++    if (!IsSloped(e1) && !IsSloped(e2)) return;
++    if (!e1.vertex_top || !e2.vertex_top) return;
++    sloped_crossings_.push_back(SlopedCrossing{ pt, LowerVertexOf(e1), e1.vertex_top,
++      LowerVertexOf(e2), e2.vertex_top });
++  }
++
++  // DAVINCI PATCH 0005: SnappingCollapsesTriangle - whether the three-point
++  // output path at `op` vanishes once every crossing is snapped the way the
++  // reference DRC tool snaps it (KLayout 0.30.9, measured on twin cases):
++  //
++  //   a crossing is rounded to a grid point V (patch 0003), and every input
++  //   edge passing through V's pixel (SegmentPassesThroughPixel) is routed
++  //   through V -- not only the two that cross; an input VERTEX inside an
++  //   edge's pixel is routed into that edge only if the edge already bends
++  //   at such a V off its own line. Routed edges that run back and forth
++  //   cancel.
++  //
++  // For a triangle that means: it vanishes when one corner is routed onto
++  // the side opposite it. The side lies along an input edge (found from the
++  // crossings recorded at its ends, or the side itself when neither end is a
++  // crossing); the corner is routed onto it when that edge passes through the
++  // corner's pixel, the corner projects inside the side, and either the
++  // corner is a crossing itself or the edge bends off its line at one of the
++  // side's ends (an input vertex). A triangle with no crossing corner is
++  // kept (a lone input triangle stays). Precondition: `sloped_crossings_`
++  // sorted (CrossingOrder), op's ring has exactly three points. O(log n) to
++  // find the records at the corners plus O(k^2) over the k records found
++  // there (k is a handful).
++  bool ClipperBase::SnappingCollapsesTriangle(const OutPt& op) const
++  {
++    if (sloped_crossings_.empty()) return false;
++    const Point64 corner[3] = { op.pt, op.next->pt, op.prev->pt };
++    typedef std::vector<SlopedCrossing>::const_iterator RecordIt;
++    std::pair<RecordIt, RecordIt> records[3];
++    bool crossing[3];
++    for (int i = 0; i < 3; ++i)
++    {
++      records[i] = std::equal_range(sloped_crossings_.cbegin(), sloped_crossings_.cend(),
++        corner[i], CrossingOrder());
++      crossing[i] = records[i].first != records[i].second;
++    }
++    if (!crossing[0] && !crossing[1] && !crossing[2]) return false;
++
++    // whether input edge `edge` runs through corner c: an end of it, or one
++    // of the two edges of a crossing recorded at c
++    auto runs_through = [&](const InputSegment& edge, int c) {
++      if (edge.Has(corner[c])) return true;
++      for (RecordIt r = records[c].first; r != records[c].second; ++r)
++      {
++        if (edge.SameAs(InputSegment{ r->edge1_bot->pt, r->edge1_top->pt }) ||
++          edge.SameAs(InputSegment{ r->edge2_bot->pt, r->edge2_top->pt })) return true;
++      }
++      return false;
++    };
++    // whether corner x is routed onto `edge`, which carries the side y-z:
++    // the edge passes through x's pixel and x lands on the side's own piece
++    // of it (routed onto the edge beyond y or z, x leaves the side whole).
++    // An edge that runs through x itself is not that side's: its path is
++    // y -> x -> z, two sides of the triangle, and the side y-z lies along
++    // another edge.
++    auto routed_onto = [&](const InputSegment& edge, int x, int y, int z) {
++      if (runs_through(edge, x)) return false;
++      if (!runs_through(edge, y) || !runs_through(edge, z)) return false;
++      if (!SegmentPassesThroughPixel(edge.a, edge.b, corner[x])) return false;
++      if (!ProjectsStrictlyBetween(corner[y], corner[z], corner[x])) return false;
++      if (crossing[x]) return true;
++      return (crossing[y] && !LiesOnLineOf(edge.a, edge.b, corner[y])) ||
++        (crossing[z] && !LiesOnLineOf(edge.a, edge.b, corner[z]));
++    };
++
++    for (int x = 0; x < 3; ++x)
++    {
++      const int y = (x + 1) % 3, z = (x + 2) % 3;
++      if (!crossing[y] && !crossing[z])
++      {
++        // both ends are input vertices: the side is an input edge itself
++        if (routed_onto(InputSegment{ corner[y], corner[z] }, x, y, z)) return true;
++        continue;
++      }
++      for (int end : { y, z })
++      {
++        for (RecordIt r = records[end].first; r != records[end].second; ++r)
++        {
++          if (routed_onto(InputSegment{ r->edge1_bot->pt, r->edge1_top->pt }, x, y, z) ||
++            routed_onto(InputSegment{ r->edge2_bot->pt, r->edge2_top->pt }, x, y, z)) return true;
++        }
++      }
++    }
++    return false;
++  }
++
+   void ClipperBase::CleanCollinear(OutRec* outrec)
+   {
+     outrec = GetRealOutRec(outrec);
+@@ -1583,6 +1750,13 @@ namespace Clipper2Lib {
+       op2 = op2->next;
+       if (op2 == startOp) break;
+     }
++    // DAVINCI PATCH 0005: a triangle the reference's snapping collapses
++    if (outrec->pts->next->next == outrec->pts->prev &&
++      SnappingCollapsesTriangle(*outrec->pts))
++    {
++      DisposeOutPts(outrec);
++      return;
++    }
+     FixSelfIntersects(outrec);
+   }
+
+@@ -2179,6 +2353,9 @@ namespace Clipper2Lib {
+       while (PopHorz(e)) DoHorizontal(*e);
+     }
+     if (succeeded_) ProcessHorzJoins();
++    // DAVINCI PATCH 0005: SnappingCollapsesTriangle looks crossings up by point
++    if (!sloped_crossings_.empty())
++      std::sort(sloped_crossings_.begin(), sloped_crossings_.end(), CrossingOrder());
+     return succeeded_;
+   }
+
+@@ -2496,6 +2673,7 @@ namespace Clipper2Lib {
+       }
+
+       IntersectNode& node = *node_iter;
++      RecordSlopedCrossing(*node.edge1, *node.edge2, node.pt);  // DAVINCI PATCH 0005
+       IntersectEdges(*node.edge1, *node.edge2, node.pt);
+       SwapPositionsInAEL(*node.edge1, *node.edge2);
+
+@@ -2671,6 +2849,7 @@ namespace Clipper2Lib {
+         }
+
+         pt = Point64(e->curr_x, horz.bot.y);
++        RecordSlopedCrossing(horz, *e, pt);  // DAVINCI PATCH 0005
+         if (is_left_to_right)
+         {
+           IntersectEdges(horz, *e, pt);

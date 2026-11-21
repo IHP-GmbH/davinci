@@ -1,0 +1,11 @@
+{
+ "what": "expected answers of test_wave_1_3_coord_width, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_extreme_nested_images_match_flat_and_integer_oracles[False--2147475000]": {"sha256":"f81150bf316bc5259a9afe95404ee5225105b2616fa47b0ee67c202199ffffcb","json_bytes":3459},
+  "test_extreme_nested_images_match_flat_and_integer_oracles[False-0]": {"sha256":"e9046150a3775a2f744de3a3414d142cb59f243368dcf7ab5bf2b4d795bf34dd","json_bytes":1667},
+  "test_extreme_nested_images_match_flat_and_integer_oracles[False-2147475000]": {"sha256":"4853be3b9523a836d5461b0e98d2774363a453899f83d68f222bebf360f3b6e8","json_bytes":3203},
+  "test_extreme_nested_images_match_flat_and_integer_oracles[True--2147475000]": {"sha256":"f81150bf316bc5259a9afe95404ee5225105b2616fa47b0ee67c202199ffffcb","json_bytes":3459},
+  "test_extreme_nested_images_match_flat_and_integer_oracles[True-0]": {"sha256":"e9046150a3775a2f744de3a3414d142cb59f243368dcf7ab5bf2b4d795bf34dd","json_bytes":1667},
+  "test_extreme_nested_images_match_flat_and_integer_oracles[True-2147475000]": {"sha256":"4853be3b9523a836d5461b0e98d2774363a453899f83d68f222bebf360f3b6e8","json_bytes":3203}
+ }
+}

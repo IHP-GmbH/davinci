@@ -1,0 +1,97 @@
+# Davinci
+# Copyright (C) 2026  Mabrains LLC
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# Exact module names only. A package never exempts its children.
+# Pure facade, settings, report and routing interfaces come first.
+# Native facade and bridge modules marshal handles, settings and column views.
+# Legacy implementation families are always forbidden, even if listed here.
+# flatplan/flatweight are not interface modules.
+davinci # Package exports and import-time route registration.
+davinci.settings # Parameter validation and native settings propagation.
+davinci.report # Report declaration and native report lifecycle facade.
+davinci._port_routes # Discover and register command names and mixin classes.
+davinci.builders # Forward public shape commands to their implementation.
+davinci.checks # Forward checks and export option objects.
+davinci.connectivity # Forward connectivity declarations and commands.
+davinci.density # Forward density commands and export option constructors.
+davinci.drcexpr # Forward expression construction and evaluation commands.
+davinci.measure # Forward scalar measurement commands.
+davinci.selects # Forward selection commands and option constructors.
+davinci.splitsel # Forward split and condition commands.
+davinci.cells # Scalar native cell-table access.
+davinci.cmdscope # Thread-local command metadata and resource readings.
+davinci.heap # Process memory diagnostics and native allocator calls.
+davinci.machine # Process resource discovery, with no engine data.
+davinci._version # Package version constant.
+davinci._native_guard # Diagnostic guard and function-call counters.
+davinci._cppbent # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppboxes # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppchecks # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppcmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppfilters # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppgpu # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppheld # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_cover # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_join # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_parts # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_polygons # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_route # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpphier_tables # Read the layout hierarchy tables into native columns.
+davinci._cpphmerge # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppmeets # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppops # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppparted # Native dispatch, handles, metadata or facade wrapping.
+davinci._cpppayload # Native dispatch, handles, metadata or facade wrapping.
+davinci._cppresolve # Native dispatch, handles, metadata or facade wrapping.
+davinci._flatlog # Native dispatch, handles, metadata or facade wrapping.
+davinci._hostforms # Argument parsing and thresholds read before any geometry.
+davinci._port_p1_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p2_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p3_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p4_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p5_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p6_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p7_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._port_p8_cmds # Native dispatch, handles, metadata or facade wrapping.
+davinci._runcontext # Native dispatch, handles, metadata or facade wrapping.
+davinci._strange # Native dispatch, handles, metadata or facade wrapping.
+davinci.arrays # Native dispatch, handles, metadata or facade wrapping.
+davinci.arrays.edge # Native dispatch, handles, metadata or facade wrapping.
+davinci.arrays.edge_pair # Native dispatch, handles, metadata or facade wrapping.
+davinci.arrays.polygon # Native dispatch, handles, metadata or facade wrapping.
+davinci.arrays.text # Native dispatch, handles, metadata or facade wrapping.
+davinci.conversions # Native dispatch, handles, metadata or facade wrapping.
+davinci.cpproute # Native dispatch, handles, metadata or facade wrapping.
+davinci.expressions # Parse expression syntax and bind native columns.
+davinci._native_builders # Bind native row and distance builders.
+davinci.evaluate # Native dispatch, handles, metadata or facade wrapping.
+davinci.flatness # Native dispatch, handles, metadata or facade wrapping.
+davinci.host # The thread pool and free-memory readings of the run.
+davinci.interactions # Native dispatch, handles, metadata or facade wrapping.
+davinci.layer # Native dispatch, handles, metadata or facade wrapping.
+davinci.layout # Native dispatch, handles, metadata or facade wrapping.
+davinci.placement # Native dispatch, handles, metadata or facade wrapping.
+davinci.props # Native dispatch, handles, metadata or facade wrapping.
+davinci.rawreport # Native dispatch, handles, metadata or facade wrapping.
+davinci.results # Native dispatch, handles, metadata or facade wrapping.
+davinci.store # Native dispatch, handles, metadata or facade wrapping.
+davinci.strange # Native dispatch, handles, metadata or facade wrapping.
+davinci.cppnets # Native net-handle registry and result column wrapping.
+davinci.writer # Native output facade package.
+davinci.writer.notes # Native note packing and report argument marshalling.
+davinci.writer.density_notes # Validate density note scalars and call the native formatter.
+davinci.writer.lyrdb_calibration # Native formatter and destination resource policy.

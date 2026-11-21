@@ -1,0 +1,563 @@
+{
+"answers": [
+{
+"category": "sloped_perimeter",
+"count": 2,
+"diodes": [],
+"gate": "g",
+"metal": [
+"perimeter_only",
+"m1",
+0.5
+],
+"polygons": [
+[
+[
+[
+3000,
+2000
+],
+[
+1000,
+4000
+],
+[
+3000,
+6000
+],
+[
+5000,
+4000
+]
+]
+],
+[
+[
+[
+8000,
+2000
+],
+[
+6000,
+4000
+],
+[
+8000,
+6000
+],
+[
+10000,
+4000
+]
+]
+]
+],
+"ratio": 1,
+"stage": 1,
+"values": [
+{
+"agate": 1.0,
+"ametal_eff": 11.314,
+"max_ratio": 1.0,
+"pmetal": 22.628,
+"pmetal_factor": 0.5,
+"ratio": 11.314
+},
+{
+"agate": 1.0,
+"ametal_eff": 11.314,
+"max_ratio": 1.0,
+"pmetal": 22.628,
+"pmetal_factor": 0.5,
+"ratio": 11.314
+}
+]
+},
+{
+"category": "zero_limit_diode",
+"count": 2,
+"diodes": [
+[
+"d1",
+1
+]
+],
+"gate": "g",
+"metal": "m1",
+"polygons": [
+[
+[
+[
+3000,
+2000
+],
+[
+1000,
+4000
+],
+[
+3000,
+6000
+],
+[
+5000,
+4000
+]
+]
+],
+[
+[
+[
+8000,
+2000
+],
+[
+6000,
+4000
+],
+[
+8000,
+6000
+],
+[
+10000,
+4000
+]
+]
+]
+],
+"ratio": 0,
+"stage": 1,
+"values": [
+{
+"adiodes": "(1)",
+"agate": 1.0,
+"ametal": 16.0,
+"diode_factors": "(1)",
+"ratio": 16.0
+},
+{
+"adiodes": "(1)",
+"agate": 1.0,
+"ametal": 16.0,
+"diode_factors": "(1)",
+"ratio": 16.0
+}
+]
+},
+{
+"category": "near_zero_diode",
+"count": 0,
+"diodes": [
+[
+"d1",
+1e-12
+]
+],
+"gate": "g",
+"metal": "m1",
+"polygons": [],
+"ratio": 1,
+"stage": 1,
+"values": []
+},
+{
+"category": "area_factor_gate",
+"count": 2,
+"diodes": [],
+"gate": [
+"factors",
+"g",
+2,
+0
+],
+"metal": "m1",
+"polygons": [
+[
+[
+[
+3000,
+2000
+],
+[
+1000,
+4000
+],
+[
+3000,
+6000
+],
+[
+5000,
+4000
+]
+]
+],
+[
+[
+[
+8000,
+2000
+],
+[
+6000,
+4000
+],
+[
+8000,
+6000
+],
+[
+10000,
+4000
+]
+]
+]
+],
+"ratio": 1,
+"stage": 1,
+"values": [
+{
+"agate": 1.0,
+"agate_eff": 2.0,
+"agate_factor": 2.0,
+"ametal": 16.0,
+"max_ratio": 1.0,
+"ratio": 8.0
+},
+{
+"agate": 1.0,
+"agate_eff": 2.0,
+"agate_factor": 2.0,
+"ametal": 16.0,
+"max_ratio": 1.0,
+"ratio": 8.0
+}
+]
+},
+{
+"category": "area_factor_metal",
+"count": 2,
+"diodes": [],
+"gate": "g",
+"metal": [
+"factors",
+"m1",
+2,
+0
+],
+"polygons": [
+[
+[
+[
+3000,
+2000
+],
+[
+1000,
+4000
+],
+[
+3000,
+6000
+],
+[
+5000,
+4000
+]
+]
+],
+[
+[
+[
+8000,
+2000
+],
+[
+6000,
+4000
+],
+[
+8000,
+6000
+],
+[
+10000,
+4000
+]
+]
+]
+],
+"ratio": 1,
+"stage": 1,
+"values": [
+{
+"agate": 1.0,
+"ametal": 16.0,
+"ametal_eff": 32.0,
+"ametal_factor": 2.0,
+"max_ratio": 1.0,
+"ratio": 32.0
+},
+{
+"agate": 1.0,
+"ametal": 16.0,
+"ametal_eff": 32.0,
+"ametal_factor": 2.0,
+"max_ratio": 1.0,
+"ratio": 32.0
+}
+]
+}
+],
+"command": "antenna_check",
+"connects": [
+[
+"p",
+"g"
+],
+[
+"p",
+"c"
+],
+[
+"c",
+"m1"
+],
+[
+"d1",
+"c"
+]
+],
+"dbu_per_um": 1000,
+"klayout": "0.30.9",
+"layers": {
+"C": [
+6,
+0
+],
+"D1": [
+11,
+0
+],
+"G": [
+4,
+0
+],
+"M1": [
+7,
+0
+],
+"P": [
+5,
+0
+]
+},
+"rings": [
+{
+"block": "exact",
+"datatype": 0,
+"layer": 4,
+"name": "G",
+"points": [
+[
+0,
+0
+],
+[
+1000,
+0
+],
+[
+1000,
+1000
+],
+[
+0,
+1000
+]
+],
+"purpose": "one square micron gate"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 5,
+"name": "P",
+"points": [
+[
+0,
+1000
+],
+[
+10000,
+1000
+],
+[
+10000,
+2000
+],
+[
+0,
+2000
+]
+],
+"purpose": "shared conductor"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 6,
+"name": "C",
+"points": [
+[
+2800,
+1800
+],
+[
+3200,
+1800
+],
+[
+3200,
+2200
+],
+[
+2800,
+2200
+]
+],
+"purpose": "first metal contact"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 6,
+"name": "C",
+"points": [
+[
+7800,
+1800
+],
+[
+8200,
+1800
+],
+[
+8200,
+2200
+],
+[
+7800,
+2200
+]
+],
+"purpose": "second metal contact"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 7,
+"name": "M1",
+"points": [
+[
+3000,
+2000
+],
+[
+5000,
+4000
+],
+[
+3000,
+6000
+],
+[
+1000,
+4000
+]
+],
+"purpose": "first sloped contour"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 7,
+"name": "M1",
+"points": [
+[
+8000,
+2000
+],
+[
+10000,
+4000
+],
+[
+8000,
+6000
+],
+[
+6000,
+4000
+]
+],
+"purpose": "second sloped contour"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 6,
+"name": "C",
+"points": [
+[
+4400,
+1400
+],
+[
+4600,
+1400
+],
+[
+4600,
+1800
+],
+[
+4400,
+1800
+]
+],
+"purpose": "diode contact"
+},
+{
+"block": "exact",
+"datatype": 0,
+"layer": 11,
+"name": "D1",
+"points": [
+[
+4000,
+1000
+],
+[
+5000,
+1000
+],
+[
+5000,
+2000
+],
+[
+4000,
+2000
+]
+],
+"purpose": "one square micron diode"
+}
+],
+"source": "side_projects/gf180_fixes_2026_09_16/antenna_cases/case_antenna_exact.drc",
+"stages": [
+4
+],
+"top": "TOP"
+}

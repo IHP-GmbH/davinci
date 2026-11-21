@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77", "wheel", "Cython>=3.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "davinci"
+# The version is written once, in davinci/_version.py (see its docstring).
+dynamic = ["version"]
+description = "Hierarchical DRC engine for large IC layouts"
+requires-python = ">=3.10"
+# An SPDX expression (setuptools 77+): the table form is deprecated and warns
+# on every build.
+license = "GPL-3.0-or-later"
+# numpy is the ONLY run-time dependency, and it is not optional: a layer IS
+# its arrays, and they are handed out as numpy views of the engine's own
+# buffers. The engine imports nothing else at run time -- every command runs
+# on the C++ route in the two compiled extensions, and the hierarchy is
+# levelized there too. A GPU run is the same C++ route on the host plus an
+# optional OpenCL distance lane, loaded at run time through the system's
+# OpenCL ICD loader; that is a system library, not a Python package, so it is
+# not declared here, and a run without it stays on the host.
+dependencies = ["numpy>=1.24"]
+
+[tool.setuptools]
+packages = ["davinci", "davinci._command_bodies", "davinci.arrays",
+            "davinci.writer"]
+
+[tool.setuptools.dynamic]
+# Read statically (a literal assignment), so the build never imports the
+# package or needs its compiled extensions to learn the version.
+version = { attr = "davinci._version.__version__" }

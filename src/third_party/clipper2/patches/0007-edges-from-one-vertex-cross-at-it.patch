@@ -1,0 +1,18 @@
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -2560,6 +2560,14 @@ namespace Clipper2Lib {
+   void ClipperBase::AddNewIntersectNode(Active& e1, Active& e2, int64_t top_y)
+   {
+     Point64 ip;
++    // DAVINCI PATCH 0007 (patches/README.md): two edges leaving the SAME
++    // vertex meet nowhere else, so found out of order they cross there --
++    // at that vertex, exactly, never moved into the current scanbeam.
++    if (e1.bot == e2.bot)
++    {
++      intersect_nodes_.emplace_back(&e1, &e2, e1.bot);
++      return;
++    }
+     if (!GetLineIntersectPt(e1.bot, e1.top, e2.bot, e2.top, ip))
+       ip = Point64(e1.curr_x, top_y); //parallel edges
+

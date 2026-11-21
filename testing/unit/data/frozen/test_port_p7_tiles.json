@@ -1,0 +1,9 @@
+{
+ "what": "expected answers of test_port_p7_tiles, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_routed_tiles_match_old_body_and_geometry_oracle[enclosed-False]": {"sha256":"bb91d99856c050aad60fc248bd48ff6b4e0bf6f13971a4b1116e474e284f6748","json_bytes":3900},
+  "test_routed_tiles_match_old_body_and_geometry_oracle[enclosed-True]": {"sha256":"bb91d99856c050aad60fc248bd48ff6b4e0bf6f13971a4b1116e474e284f6748","json_bytes":3900},
+  "test_routed_tiles_match_old_body_and_geometry_oracle[separation-False]": [[[85000,0,85000,12],[84865,-65,84935,-135]],[[85012,0,85000,0],[84865,-65,84935,-135]],[[90190,190,90190,0],[90190,0,90190,190]]],
+  "test_routed_tiles_match_old_body_and_geometry_oracle[separation-True]": [[[85000,0,85000,12],[84865,-65,84935,-135]],[[85012,0,85000,0],[84865,-65,84935,-135]],[[90190,190,90190,0],[90190,0,90190,190]]]
+ }
+}

@@ -1,0 +1,26 @@
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -3042,7 +3042,10 @@ namespace Clipper2Lib {
+       !IsHotEdge(e) || !IsHotEdge(*prev) ||
+       IsHorizontal(e) || IsHorizontal(*prev) ||
+       IsOpen(e) || IsOpen(*prev) ) return;
+-    if ((pt.y < e.top.y + 2 || pt.y < prev->top.y + 2) &&
++    // DAVINCI PATCH 0008: at an input vertex the join below is exact, so a
++    // contact of one unit is joined like a longer one
++    if (!at_input_vertex &&
++      (pt.y < e.top.y + 2 || pt.y < prev->top.y + 2) &&
+       ((e.bot.y > pt.y) || (prev->bot.y > pt.y))) return; // avoid trivial joins
+
+     // DAVINCI PATCH 0006: an input vertex joins only an edge running through it
+@@ -3072,7 +3075,9 @@ namespace Clipper2Lib {
+       !IsHotEdge(e) || !IsHotEdge(*next) ||
+       IsHorizontal(e) || IsHorizontal(*next) ||
+       IsOpen(e) || IsOpen(*next)) return;
+-    if ((pt.y < e.top.y +2 || pt.y < next->top.y +2) &&
++    // DAVINCI PATCH 0008: as in CheckJoinLeft
++    if (!at_input_vertex &&
++      (pt.y < e.top.y +2 || pt.y < next->top.y +2) &&
+       ((e.bot.y > pt.y) || (next->bot.y > pt.y))) return; // avoid trivial joins
+
+     // DAVINCI PATCH 0006: an input vertex joins only an edge running through it

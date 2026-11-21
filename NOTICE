@@ -1,0 +1,31 @@
+Davinci
+Copyright (C) 2026  Mabrains LLC
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+Third-party code
+----------------
+
+This repository vendors the following third-party code under
+src/third_party/. Each keeps its own licence; the full licence text is in
+the file named below.
+
+Clipper2
+  Version:  2.0.1 (src/third_party/clipper2/include/clipper2/clipper.version.h)
+  Author:   Angus Johnson (Copyright 2010-2025)
+  Licence:  Boost Software License 1.0
+  Text:     src/third_party/clipper2/LICENSE
+  Changes:  Davinci applies local patches 0001-0016 to the vendored sources;
+            each patch, and what it changes, is in
+            src/third_party/clipper2/patches/ (see patches/README.md there).

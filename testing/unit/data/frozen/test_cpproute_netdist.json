@@ -1,0 +1,7 @@
+{
+ "what": "expected answers of test_cpproute_netdist, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_native_and_refused_forms_have_the_bodys_answer[flat]": {"sha256":"ce5bad7e7165a98b4413913fc5b174b7be2dbe85fce71fdcb9e4263be95ecc8f","json_bytes":3106},
+  "test_native_and_refused_forms_have_the_bodys_answer[hier]": {"sha256":"ce5bad7e7165a98b4413913fc5b174b7be2dbe85fce71fdcb9e4263be95ecc8f","json_bytes":3106}
+ }
+}

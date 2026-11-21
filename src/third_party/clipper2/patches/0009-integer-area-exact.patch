@@ -1,0 +1,66 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.core.h b/src/third_party/clipper2/include/clipper2/clipper.core.h
+--- a/src/third_party/clipper2/include/clipper2/clipper.core.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.core.h
+@@ -18,6 +18,7 @@
+ #include <algorithm>
+ #include <numeric>
+ #include <cmath>
++#include <type_traits>
+
+ namespace Clipper2Lib
+ {
+@@ -906,6 +907,54 @@ namespace Clipper2Lib
+   {
+     size_t cnt = path.size();
+     if (cnt < 3) return 0.0;
++#ifdef CLIPPER2_DAVINCI_EXACT_ROUNDING
++    // DAVINCI PATCH 0009 (patches/README.md): an integer path's area is
++    // EXACT. The double sum below adds (y1 + y2) * (x2 - x1); once |y|
++    // passes about 2^51 a y sum loses its low bits, and the sign of a small
++    // path's area -- every orientation test -- becomes noise. Here twice the
++    // area is the shoelace fanned from the first vertex: with every vertex
++    // within 2^29 of it, each product fits 58 bits and the 64-bit sum,
++    // wrapped modulo 2^64, is exact because twice the area itself is far
++    // below 2^63; farther out, in 128 bits (differences within 2^62, products
++    // within 2^124). The double returned is that exact value rounded once,
++    // so its sign and its zero are exact.
++    if constexpr (std::is_integral_v<T>)
++    {
++      const int64_t x0 = path[0].x, y0 = path[0].y;
++      constexpr int64_t near_reach = int64_t(1) << 29;
++      bool near = true;
++      // every difference widened before it is taken, so none can overflow
++      for (const Point<T>& pt : path)
++      {
++        const __int128 dx = static_cast<__int128>(pt.x) - x0, dy = static_cast<__int128>(pt.y) - y0;
++        if (dx >= near_reach || -dx >= near_reach || dy >= near_reach || -dy >= near_reach)
++        {
++          near = false;
++          break;
++        }
++      }
++      if (near)
++      {
++        uint64_t twice = 0;
++        for (size_t k = 1; k + 1 < cnt; ++k)
++        {
++          const int64_t ax = path[k].x - x0, ay = path[k].y - y0;
++          const int64_t bx = path[k + 1].x - x0, by = path[k + 1].y - y0;
++          twice += static_cast<uint64_t>(ax * by) - static_cast<uint64_t>(bx * ay);
++        }
++        return static_cast<double>(static_cast<int64_t>(twice)) * 0.5;
++      }
++      unsigned __int128 twice = 0;
++      for (size_t k = 1; k + 1 < cnt; ++k)
++      {
++        const __int128 ax = static_cast<__int128>(path[k].x) - x0, ay = static_cast<__int128>(path[k].y) - y0;
++        const __int128 bx = static_cast<__int128>(path[k + 1].x) - x0;
++        const __int128 by = static_cast<__int128>(path[k + 1].y) - y0;
++        twice += static_cast<unsigned __int128>(ax * by) - static_cast<unsigned __int128>(bx * ay);
++      }
++      return static_cast<double>(static_cast<__int128>(twice)) * 0.5;
++    }
++#endif
+     double a = 0.0;
+     typename Path<T>::const_iterator it1, it2 = path.cend() - 1, stop = it2;
+     if (!(cnt & 1)) ++stop;

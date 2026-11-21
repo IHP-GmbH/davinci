@@ -1,0 +1,292 @@
+# Davinci 1.3.1 against KLayout: the results
+
+The numbers behind the [README](../README.md#results): the whole rule deck on public designs, deep (hierarchical) mode,
+against KLayout 0.30.9. The CSV at the end holds the whole-deck comparison; the photonics and GPU tables are not in
+it and carry their own source and method.
+
+<!-- BEGIN generated:speedpic -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/speed-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="images/speed-light.svg">
+  <img alt="Davinci 1.3.1 speed versus KLayout 0.30.9 per design, ranked, 12 cores each: IHP SG13G2 5.82 times faster as a geometric mean over 102 designs, range 1.15 to 18.31; GF180MCU 1.95 times faster as a geometric mean over 44 designs, range 0.85 to 2.28." src="images/speed-light.svg" width="100%">
+</picture>
+<!-- END generated:speedpic -->
+
+<!-- BEGIN generated:memorypic -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/memory-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="images/memory-light.svg">
+  <img alt="Davinci 1.3.1 peak memory versus KLayout 0.30.9 per design, ranked: IHP SG13G2 9.12 times less as a geometric mean over 102 designs, range 1.03 to 57.86; GF180MCU 1.43 times less as a geometric mean over 44 designs, range 1.24 to 2.21." src="images/memory-light.svg" width="100%">
+</picture>
+<!-- END generated:memorypic -->
+
+<!-- BEGIN generated:method -->
+<sub>**Method.** Davinci 1.3.1, measured on the engine commit `b9e163bc` (the release's later engine commits change docs, tests, the version and text only, plus a fix: a property-constrained check against the nets of a layer the design does not draw answers instead of stopping the run; no run measured here stopped there), the IHP SG13G2 deck at `835c7f2`, the GF180MCU deck at `89e97ce`; deep (hierarchical) mode, the whole rule deck with the antenna deck (IHP SG13G2: `--table_jobs=12 --max_memory_gb=30 --antenna`; GF180MCU: `--variant=C --offgrid --density --mp=12 --max_memory_gb=10 --antenna`), one run per design. **KLayout 0.30.9**, deep mode, one tool at a time on 12 physical cores, from earlier runs: its time is its **longest deck part** (it runs its main, antenna and, for GF180MCU, density decks as separate parts), its peak memory its largest part's. **Machine:** an x86-64 virtual machine with 24 cores / 48 threads (3 × 8-core Intel Xeon, Skylake class) and 62 GiB of RAM. Davinci ran pinned to **12 physical cores**; 158 of the 159 designs on 12 cores ran in the packed setup: two lanes at the same time on the machine's two 12-core halves (each with its own cores, sharing the memory and the disk), each lane running its designs one after another; the other one alone (`FMD_QNC_merged_aes`). The four largest IHP SG13G2 designs also ran alone on all 48 CPUs (`--thr=48 --table_jobs=24 --max_memory_gb=50`). Peak memory: the whole process tree.</sub>
+<!-- END generated:method -->
+
+## Per PDK
+
+Davinci 1.3.1 against KLayout 0.30.9, 12 physical cores each. A ratio above 1× means Davinci was faster or used less
+memory; "summed" adds the times of the designs in the row.
+
+<!-- BEGIN generated:summary -->
+| PDK | designs | faster on | speed-up min · median · **geo. mean** · max | less memory min · median · **geo. mean** · max | KLayout 0.30.9, summed | Davinci 1.3.1, summed |
+|---|---:|---:|---|---|---:|---:|
+| IHP SG13G2 | 102 | 102 of 102 | 1.15× · 5.88× · **5.82×** · 18.3× | 1.03× · 9.95× · **9.12×** · 57.9× | **10.7 h** | 102.0 min |
+| GF180MCU | 44 | 43 of 44 | 0.85× · 2.04× · **1.95×** · 2.28× | 1.24× · 1.38× · **1.43×** · 2.21× | **9.7 h** | 5.2 h |
+<!-- END generated:summary -->
+
+<!-- BEGIN generated:exclusions -->
+The averages hold the 146 designs run on 12 cores whose KLayout run finished. Kept out: the four largest IHP SG13G2 designs (`FMD_QNC_06_tt_ihp25a_ae4d2f9e`, `FMD_QNC_tetrisc_top`, `basilisk`, `fortalesa_chip_final`; in their own table); 1 design KLayout did not finish (`FMD_QNC_OpenTestChip_R1`; in an "at least" table); and 8 designs whose KLayout main deck was run only in KLayout's thread mode, another setup than the other designs' (`FMD_QNC_04_160GHz_LNA`, `FMD_QNC_Arlet6502`, `FMD_QNC_Cascode_160GHz_LNA`, `FMD_QNC_Lumos`, `FMD_QNC_merged_aes`, `FMD_QNC_trident_esd_teststructures`, `MissMatch__FMD_QNC_final_layout`, `asicone_202508`; in the CSV without ratios).
+<!-- END generated:exclusions -->
+
+**Where Davinci is slower or uses more memory:**
+
+<!-- BEGIN generated:losses -->
+| design | PDK | KLayout 0.30.9 | Davinci 1.3.1 | faster | less memory | reports vs KLayout |
+|---|---|---:|---:|---:|---:|---|
+| `caravel_180056c6` | GF180MCU | **16.6 min** · 17.7 GiB | 19.5 min · 9.6 GiB | 0.85× | 1.86× | differ only on known items: `MIM.3` (of 721 rules compared) |
+<!-- END generated:losses -->
+
+**The largest gains** (designs on which KLayout runs at least 5 minutes):
+
+<!-- BEGIN generated:gains -->
+| design | PDK | KLayout 0.30.9 | Davinci 1.3.1 | faster | less memory | reports vs KLayout |
+|---|---|---:|---:|---:|---:|---|
+| `FMD_QNC_TTIHP25b` | IHP SG13G2 | **115.3 min** · 20.7 GiB | 6.8 min · 13.8 GiB | 16.9× | 1.50× | agree on all 629 rules compared |
+| `FMD_QNC_OpenTestChip_R123` | IHP SG13G2 | **45.6 min** · 14.7 GiB | 2.9 min · 8.2 GiB | 15.9× | 1.79× | agree on all 645 rules compared |
+| `FMD_QNC_TTIHP0p3` | IHP SG13G2 | **14.2 min** · 8.6 GiB | 69 s · 3.3 GiB | 12.3× | 2.65× | agree on all 629 rules compared |
+| `FMD_QNC_ocdcpro_poc` | IHP SG13G2 | **35.7 min** · 18.0 GiB | 3.0 min · 7.1 GiB | 11.7× | 2.55× | agree on all 629 rules compared |
+| `FMD_QNC_Cavaboris` | IHP SG13G2 | **21.2 min** · 11.5 GiB | 109 s · 4.1 GiB | 11.7× | 2.83× | agree on all 629 rules compared |
+| `FMD_QNC_GbcUsb` | IHP SG13G2 | **7.1 min** · 7.5 GiB | 42 s · 1.8 GiB | 10.2× | 4.16× | agree on all 629 rules compared |
+<!-- END generated:gains -->
+
+**The weakest cases** (the smallest speed-ups):
+
+<!-- BEGIN generated:weakest -->
+| design | PDK | KLayout 0.30.9 | Davinci 1.3.1 | faster | less memory | reports vs KLayout |
+|---|---|---:|---:|---:|---:|---|
+| `caravel_180056c6` | GF180MCU | **16.6 min** · 17.7 GiB | 19.5 min · 9.6 GiB | 0.85× | 1.86× | differ only on known items: `MIM.3` (of 721 rules compared) |
+| `UHEE628_S2024_FILL` | IHP SG13G2 | **31 s** · 4.1 GiB | 27 s · 0.4 GiB | 1.15× | 10.8× | agree on all 642 rules compared |
+| `caravel_18100004` | GF180MCU | **15.7 min** · 12.2 GiB | 11.9 min · 9.7 GiB | 1.31× | 1.26× | differ only on known items: `MIM.10`, `MIM.2`, `MIM.3`, `MIM.9` (of 718 rules compared) |
+| `caravel_1800ff8e` | GF180MCU | **35.6 min** · 28.7 GiB | 26.4 min · 13.0 GiB | 1.35× | 2.21× | differ only on known items: `MIM.3` (of 723 rules compared) |
+| `caravel_180045d6` | GF180MCU | **26.7 min** · 21.2 GiB | 18.7 min · 9.8 GiB | 1.43× | 2.16× | differ only on known items: `MIM.3` (of 719 rules compared) |
+| `caravel_18006106` | GF180MCU | **14.0 min** · 13.4 GiB | 8.4 min · 8.5 GiB | 1.66× | 1.57× | differ only on known items: `MIM.3` (of 724 rules compared) |
+<!-- END generated:weakest -->
+
+**Small designs** (KLayout under 120 s; included in the averages above):
+
+<!-- BEGIN generated:small -->
+<details>
+<summary>75 designs (IHP SG13G2 75, GF180MCU 0)</summary>
+
+| design | PDK | KLayout 0.30.9 | Davinci 1.3.1 | faster | less memory | reports vs KLayout |
+|---|---|---:|---:|---:|---:|---|
+| `biasgen` | IHP SG13G2 | **14 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.47× | 57.2× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `SRAMBlocksTest_filled_xor` | IHP SG13G2 | **14 s** · 3.5 GiB | 3 s · 0.1 GiB | 5.29× | 57.8× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `nmos_current_mirror` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 5.72× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `pmos_ss` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 5.88× | 57.2× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `rcomp` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 5.83× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `test_layout` | IHP SG13G2 | **14 s** · 3.5 GiB | 3 s · 0.1 GiB | 4.64× | 49.3× | agree on all 638 rules compared |
+| `nmos_diffpar` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 5.81× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `shifter` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 5.95× | 56.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `pmos_current_mirror` | IHP SG13G2 | **14 s** · 3.5 GiB | 2 s · 0.1 GiB | 5.82× | 57.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `shifter_down` | IHP SG13G2 | **14 s** · 3.5 GiB | 2 s · 0.1 GiB | 5.95× | 57.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `ldo_binary` | IHP SG13G2 | **14 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.24× | 57.3× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `ldo_control` | IHP SG13G2 | **14 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.36× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `rdiv` | IHP SG13G2 | **14 s** · 3.4 GiB | 2 s · 0.1 GiB | 6.00× | 57.4× | differ only on known items: `GFil.g` (of 637 rules compared) |
+| `ldo_1v2` | IHP SG13G2 | **14 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.34× | 57.3× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `ccomp` | IHP SG13G2 | **14 s** · 3.5 GiB | 3 s · 0.1 GiB | 5.44× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `OTA` | IHP SG13G2 | **15 s** · 3.5 GiB | 3 s · 0.1 GiB | 5.03× | 57.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `ldo_binary_top` | IHP SG13G2 | **15 s** · 3.5 GiB | 3 s · 0.1 GiB | 5.09× | 57.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `OPEN_TEST_nofill` | IHP SG13G2 | **15 s** · 3.5 GiB | 4 s · 0.1 GiB | 4.24× | 49.8× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `pass_transistor` | IHP SG13G2 | **16 s** · 3.5 GiB | 3 s · 0.1 GiB | 5.85× | 26.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `IOPadAnalogGuardLayer` | IHP SG13G2 | **17 s** · 3.5 GiB | 3 s · 0.1 GiB | 6.27× | 24.8× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_ACT_L_DUAL` | IHP SG13G2 | **18 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.54× | 22.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_RO90` | IHP SG13G2 | **19 s** · 3.4 GiB | 3 s · 0.1 GiB | 5.94× | 22.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_ACT_L` | IHP SG13G2 | **20 s** · 3.4 GiB | 3 s · 0.1 GiB | 6.17× | 24.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_OTA_TIA` | IHP SG13G2 | **20 s** · 3.4 GiB | 3 s · 0.2 GiB | 5.75× | 16.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_03a_DC_to_130_GHz_TIA_Design` | IHP SG13G2 | **20 s** · 3.5 GiB | 4 s · 0.3 GiB | 4.71× | 12.8× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_15_WeakInvBGR` | IHP SG13G2 | **21 s** · 3.4 GiB | 5 s · 0.2 GiB | 4.41× | 16.1× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `LDO_without_cc` | IHP SG13G2 | **21 s** · 3.5 GiB | 6 s · 0.2 GiB | 3.30× | 13.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `LDO` | IHP SG13G2 | **21 s** · 3.5 GiB | 6 s · 0.2 GiB | 3.38× | 14.4× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_PLL_3BIT_DIV` | IHP SG13G2 | **21 s** · 3.4 GiB | 3 s · 0.1 GiB | 6.49× | 22.7× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_03b_2nd_Design_3_Stage` | IHP SG13G2 | **22 s** · 3.4 GiB | 5 s · 0.3 GiB | 4.77× | 10.7× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_AMP2_v3_filled` | IHP SG13G2 | **22 s** · 3.4 GiB | 3 s · 0.1 GiB | 6.71× | 22.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_DiV_mmW` | IHP SG13G2 | **22 s** · 3.4 GiB | 4 s · 0.2 GiB | 5.62× | 15.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_MOS_VCO_LC_141_filled` | IHP SG13G2 | **22 s** · 3.4 GiB | 4 s · 0.2 GiB | 5.88× | 18.0× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_207GHz_LNA` | IHP SG13G2 | **22 s** · 3.5 GiB | 4 s · 0.2 GiB | 6.21× | 17.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_TIA_CASCODE` | IHP SG13G2 | **23 s** · 3.4 GiB | 4 s · 0.2 GiB | 6.26× | 15.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_07b_23dBm_Psat_four_way_power_amp_180GHz` | IHP SG13G2 | **24 s** · 3.5 GiB | 4 s · 0.3 GiB | 5.47× | 11.0× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_OPEN_TEST` | IHP SG13G2 | **24 s** · 3.5 GiB | 4 s · 0.2 GiB | 5.57× | 14.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_7_D_BAND_PD` | IHP SG13G2 | **24 s** · 3.5 GiB | 6 s · 0.3 GiB | 4.18× | 9.87× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HBT_AMP_EH_v1_filled` | IHP SG13G2 | **25 s** · 3.4 GiB | 3 s · 0.2 GiB | 7.12× | 21.2× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_07a_20dBm_Psat_two_way_power_amp_180GHz` | IHP SG13G2 | **25 s** · 3.4 GiB | 5 s · 0.3 GiB | 5.05× | 11.5× | differ only on known items: `M1.e` (of 629 rules compared) |
+| `FMD_QNC_60_GHZ_LA` | IHP SG13G2 | **26 s** · 3.4 GiB | 4 s · 0.3 GiB | 6.36× | 11.9× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_00_40_GHz_Low_Noise_TIA` | IHP SG13G2 | **26 s** · 3.4 GiB | 4 s · 0.2 GiB | 7.00× | 16.4× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_UWB_Pulse_Generator` | IHP SG13G2 | **27 s** · 3.4 GiB | 3 s · 0.2 GiB | 8.21× | 17.7× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_ota_decoup` | IHP SG13G2 | **28 s** · 3.5 GiB | 4 s · 0.3 GiB | 6.17× | 10.0× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_2a_Tricode_DA` | IHP SG13G2 | **28 s** · 3.6 GiB | 5 s · 0.4 GiB | 5.18× | 9.60× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_foldedcascode` | IHP SG13G2 | **29 s** · 3.5 GiB | 4 s · 0.3 GiB | 6.41× | 10.1× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_140GHz_Oscillator` | IHP SG13G2 | **29 s** · 3.5 GiB | 4 s · 0.2 GiB | 7.70× | 16.4× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_01_97_GHZ_LINEAR_TIA` | IHP SG13G2 | **29 s** · 3.4 GiB | 4 s · 0.2 GiB | 7.72× | 15.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_2b_Quadcode_DA` | IHP SG13G2 | **30 s** · 3.6 GiB | 7 s · 0.5 GiB | 4.66× | 7.48× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_W_Band_BM_IC` | IHP SG13G2 | **30 s** · 3.6 GiB | 4 s · 0.3 GiB | 7.00× | 11.5× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_Quadcode_Doubler` | IHP SG13G2 | **31 s** · 3.4 GiB | 5 s · 0.4 GiB | 5.65× | 9.58× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `UHEE628_S2024_FILL` | IHP SG13G2 | **31 s** · 4.1 GiB | 27 s · 0.4 GiB | 1.15× | 10.8× | agree on all 642 rules compared |
+| `FMD_QNC_D_Band_PA` | IHP SG13G2 | **34 s** · 3.4 GiB | 6 s · 0.4 GiB | 5.47× | 7.80× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_Cascode_Doubler` | IHP SG13G2 | **35 s** · 3.5 GiB | 5 s · 0.3 GiB | 6.89× | 10.7× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_amps_filled` | IHP SG13G2 | **40 s** · 3.6 GiB | 6 s · 0.3 GiB | 6.92× | 11.6× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_Stacked_180GHz_PA` | IHP SG13G2 | **40 s** · 3.5 GiB | 9 s · 0.5 GiB | 4.58× | 7.07× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_60_ghz_mpa_filled` | IHP SG13G2 | **43 s** · 3.7 GiB | 5 s · 0.4 GiB | 8.44× | 10.3× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_10_8way_PA_180G` | IHP SG13G2 | **45 s** · 3.5 GiB | 16 s · 0.8 GiB | 2.91× | 4.63× | differ only on known items: `topmetal2_drw_Angle45` (of 629 rules compared) |
+| `FMD_QNC_16_Mixer5GHz` | IHP SG13G2 | **53 s** · 3.7 GiB | 10 s · 0.6 GiB | 5.12× | 5.94× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_CryoChip` | IHP SG13G2 | **54 s** · 3.5 GiB | 25 s · 0.6 GiB | 2.15× | 5.90× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_19_VCO` | IHP SG13G2 | **60 s** · 3.7 GiB | 11 s · 0.5 GiB | 5.31× | 7.51× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_UpConverter_5GHz` | IHP SG13G2 | **60 s** · 3.5 GiB | 8 s · 0.5 GiB | 7.52× | 7.50× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_mmW_detector` | IHP SG13G2 | **60 s** · 4.0 GiB | 36 s · 1.0 GiB | 1.66× | 4.12× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_10_gps_lns_fill` | IHP SG13G2 | **65 s** · 3.6 GiB | 13 s · 0.7 GiB | 5.20× | 5.54× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_FLDO-integration` | IHP SG13G2 | **70 s** · 4.3 GiB | 10 s · 2.2 GiB | 7.15× | 1.92× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_HIGH_SPEED_TIA` | IHP SG13G2 | **72 s** · 3.6 GiB | 8 s · 0.4 GiB | 9.59× | 8.09× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `padframe` | IHP SG13G2 | **73 s** · 4.4 GiB | 10 s · 1.9 GiB | 7.32× | 2.36× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_FLDO` | IHP SG13G2 | **73 s** · 4.4 GiB | 11 s · 1.9 GiB | 6.75× | 2.23× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_D_Band_Phase_Shifter` | IHP SG13G2 | **76 s** · 3.7 GiB | 14 s · 0.5 GiB | 5.49× | 6.84× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_14__active_inductor_VCOs_MOS__3` | IHP SG13G2 | **76 s** · 4.5 GiB | 11 s · 1.7 GiB | 6.98× | 2.65× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_mWATTBAT` | IHP SG13G2 | **79 s** · 3.7 GiB | 27 s · 1.4 GiB | 2.91× | 2.65× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_ROTest24_1` | IHP SG13G2 | **85 s** · 5.2 GiB | 13 s · 1.1 GiB | 6.59× | 4.55× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `UHEE628_S2024` | IHP SG13G2 | **90 s** · 4.3 GiB | 30 s · 1.3 GiB | 3.00× | 3.28× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_SG13G2Top` | IHP SG13G2 | **90 s** · 4.2 GiB | 12 s · 1.0 GiB | 7.37× | 4.34× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+| `FMD_QNC_05_SG13G2Top` | IHP SG13G2 | **109 s** · 4.8 GiB | 14 s · 1.8 GiB | 7.83× | 2.59× | PASS, carried over from a byte-identical report already gated (rule count not recorded) |
+
+</details>
+<!-- END generated:small -->
+
+<sub>Time · peak memory per tool.</sub>
+
+## Where KLayout did not finish
+
+KLayout 0.30.9 stopped at the limits its runs were given (a time limit, or the memory it was given), so its time and memory
+here are what it had used when it stopped: **lower bounds**, and the ratios are "at least".
+
+<!-- BEGIN generated:unfinished -->
+| design | PDK | Davinci CPUs | KLayout 0.30.9 (12 physical cores): what stopped it | KLayout, at least | Davinci 1.3.1 | faster, at least | less memory, at least |
+|---|---|---:|---|---:|---:|---:|---:|
+| `FMD_QNC_06_tt_ihp25a_ae4d2f9e` | IHP SG13G2 | 12 | antenna hit the 12-h limit at 12.0 h | **12.0 h** · 43.1 GiB | 29.8 min · 30.4 GiB | 24.1× | 1.41× |
+| `FMD_QNC_tetrisc_top` | IHP SG13G2 | 12 | main deck hit the 12-h limit at 12.0 h | **12.0 h** · 45.8 GiB | 67.7 min · 30.6 GiB | 10.6× | 1.49× |
+| `basilisk` | IHP SG13G2 | 12 | main deck hit the 12-h limit at 12.0 h, antenna out of memory at 4.7 h | **12.0 h** · 51.0 GiB | 83.9 min · 32.8 GiB | 8.58× | 1.55× |
+| `FMD_QNC_OpenTestChip_R1` | IHP SG13G2 | 12 | antenna hit its time limit (2,498 s) | **41.6 min** · 13.7 GiB | 3.0 min · 8.2 GiB | 14.0× | 1.67× |
+
+<sub>KLayout: 12 physical cores, one tool at a time. Davinci: the CPU count in the table; the four largest designs' 48-CPU runs are in their own table.</sub>
+<!-- END generated:unfinished -->
+
+## The four largest IHP SG13G2 designs: 12 cores and 48 CPUs
+
+<!-- BEGIN generated:big4_def -->
+The four IHP SG13G2 designs of this run with the largest KLayout 0.30.9 peak memory: 43.1–51.0 GiB, at least that much where KLayout did not finish; the next largest is `FMD_QNC_02_tt_ihp0p2_d6e9a179` at 31.5 GiB. Where KLayout ran a deck part more than once without finishing, its time and peak here are the longest time and the largest peak recorded over those attempts (or the time limit the run hit): lower bounds.
+<!-- END generated:big4_def -->
+
+Run on 12 physical cores in the packed setup like the other designs, and again alone on all 48 CPUs of the machine.
+KLayout's runs used 12 physical cores. These designs are kept out of the averages above.
+
+<!-- BEGIN generated:big4 -->
+| design | KLayout 0.30.9 (12 cores) | Davinci 1.3.1, 12 cores | faster · less memory | Davinci 1.3.1, 48 CPUs | faster · less memory | reports vs KLayout |
+|---|---:|---:|---:|---:|---:|---|
+| `FMD_QNC_06_tt_ihp25a_ae4d2f9e` | **at least 12.0 h** · at least 43.1 GiB | 29.8 min · 30.4 GiB | at least 24.1× · at least 1.41× | 15.3 min · 47.5 GiB | at least 46.9× · at least 0.90× | KLayout's main deck only (its antenna deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared) |
+| `FMD_QNC_tetrisc_top` | **at least 12.0 h** · at least 45.8 GiB | 67.7 min · 30.6 GiB | at least 10.6× · at least 1.49× | 34.1 min · 47.7 GiB | at least 21.1× · at least 0.96× | KLayout's antenna deck only (its main deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 7 rules that only Davinci's report holds are not compared |
+| `basilisk` | **at least 12.0 h** · at least 51.0 GiB | 83.9 min · 32.8 GiB | at least 8.58× · at least 1.55× | 45.6 min · 49.1 GiB | at least 15.7× · at least 1.03× | not compared: no KLayout deck part finished |
+| `fortalesa_chip_final` | **85.4 min** · 44.0 GiB | 16.3 min · 22.3 GiB | 5.23× · 1.98× | 8.0 min · 38.8 GiB | 10.7× · 1.13× | agree on all 629 rules compared |
+<!-- END generated:big4 -->
+
+## Correctness: the reports compared with KLayout
+
+Davinci's reports are compared rule by rule with KLayout 0.30.9's report on the same design, where KLayout finished
+(KLayout 0.30.10 to 0.30.12 report a false `separation` marker on an unmerged input, so 0.30.9 is the reference).
+
+<!-- BEGIN generated:gates -->
+| PDK | designs | agree with KLayout 0.30.9 on every rule compared | differ only on known items | no complete KLayout report (below) | differ on other rules | rules compared per design, where recorded |
+|---|---:|---:|---:|---:|---:|---|
+| IHP SG13G2 | 115 | 108 | 3 | 4 | 0 | 629–645 (33 of 111 designs) |
+| GF180MCU | 44 | 0 | 44 | 0 | 0 | 718–724 (44 of 44 designs) |
+
+The reports of the 111 IHP SG13G2 and 44 GF180MCU designs that have a complete KLayout 0.30.9 report are compared with it rule by rule. Where a verdict was carried over from an earlier byte-identical report of the same design, that comparison's rule count is used; for some such designs it was not recorded.
+
+The designs without a complete KLayout report, compared on the deck parts KLayout finished (each 1.3.1 report of these designs is byte-identical at 12 cores and on 48 CPUs where both ran): `FMD_QNC_06_tt_ihp25a_ae4d2f9e`: KLayout's main deck only (its antenna deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); `FMD_QNC_OpenTestChip_R1`: KLayout's main deck only (its antenna deck did not finish): agree on all 644 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 15 rules that only Davinci's report holds are not compared; `FMD_QNC_tetrisc_top`: KLayout's antenna deck only (its main deck did not finish): agree on all 629 rules compared (the 1.3.1 report is byte-identical to the report its partial gate compared); 7 rules that only Davinci's report holds are not compared; `basilisk`: not compared: no KLayout deck part finished.
+<!-- END generated:gates -->
+
+The known differences:
+
+<!-- BEGIN generated:known -->
+| PDK | rule | designs in this run | what differs, and why |
+|---|---|---:|---|
+| GF180MCU | `MIM.3` | 44 | KLayout's parallel mode (`--mp`) runs the option-A MIM table on a variant-C chip; KLayout's thread mode reports what Davinci reports |
+| IHP SG13G2 | `M1.e` | 1 | KLayout's deep mode reports one marker more than its flat mode; Davinci reports what KLayout's flat mode reports |
+| IHP SG13G2 | `GFil.g` | 1 | three coincident placements of one array: KLayout's deep mode counts the area three times, its flat mode and Davinci once |
+| IHP SG13G2 | `topmetal2_drw_Angle45` | 1 | KLayout snap-rounds a sloped edge through a vertex of another shape lying within 1 dbu; Davinci keeps the vertex |
+| GF180MCU | `MIM.2` | 1 | the same cause as `MIM.3` |
+| GF180MCU | `MIM.9` | 1 | the same cause as `MIM.3` |
+| GF180MCU | `MIM.10` | 1 | the same cause as `MIM.3` |
+
+Known items that no design of this run shows: `CntB.a` (IHP SG13G2: checked by Davinci's deck; KLayout's standard IHP SG13G2 run does not check it, so these markers have no KLayout counterpart).
+<!-- END generated:known -->
+
+## Photonics: the merged layers compared with KLayout
+
+108 photonics designs (curved and all-angle shapes): each design's layers merged by Davinci 1.3.1 and by KLayout 0.30.9 in deep
+mode (`merged()`), and the two compared, in one process per design under a 12 GiB memory and a 1-hour time limit.
+"Within 1 dbu" means the two results differ only by slivers at most 1 database unit wide.
+
+<!-- BEGIN generated:photonics -->
+| designs | identical (exact) | within 1 dbu | differ by more | not checked inside the limits |
+|---:|---:|---:|---:|---|
+| 108 | 60 | 44 | 0 | 4: design 57 (the 1 h limit); design 73 (the 12 GiB limit); design 95 (the 12 GiB limit); design 108 (the 12 GiB limit) |
+
+<sub>**Source and method.** One check per design on the release's product code (`b9e163bc`) on the machine above: each layer of the design read in deep mode and merged by Davinci 1.3.1 and by KLayout 0.30.9 (`merged()`), both flattened and compared, in one process per design under a 12 GiB memory and a 1-hour limit; 104 designs compared, 1–17 layers each, 855 layers in all. A comparison of the merged layers, not a deck run; not in the CSV.</sub>
+<!-- END generated:photonics -->
+
+The speed of whole photonics deck runs against KLayout is not measured for 1.3.1.
+
+## The GPU
+
+The tables above use no GPU: the server has none. On one laptop, the whole IHP SG13G2 deck on two designs, CPU only
+against CPU + GPU (with `DAVINCI_DEVICE=gpu` the C++ engine sends the work its calibration measured faster on
+the GPU to its OpenCL lane; the rest stays on the CPU):
+
+| design (IHP SG13G2, whole deck) | CPU only | CPU + RTX 5070 | CPU only, control | speed-up vs CPU | control vs CPU | peak memory, CPU / CPU + GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| `psoc-soc__FMD_QNC_final_layout` | 123.9 s (122.3–128.4) | 104.1 s (100.4–105.1) | 121.6 s (120.1–121.6) | **1.19×** | 1.02× | 7.66 / 8.02 GiB |
+| `FMD_QNC_ocdcpro_poc` | 93.4 s (92.6–94.8) | 82.0 s (80.9–86.1) | 93.7 s (92.5–94.0) | **1.14×** | 1.00× | 6.04 / 6.11 GiB |
+
+<sub>**Laptop B:** Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce RTX 5070 Laptop GPU (8 GB),
+used through OpenCL; each of the 9 runs per design pinned to 12 of its efficiency cores, with other work running on the laptop; 12 GiB
+memory cap per run. Davinci 1.3.1's product code (`b9e163bc`; the release's later commits add the version, the docs
+and a fix for a check that stopped on development builds, which neither design reaches), IHP SG13G2 deck `835c7f2`, deep mode,
+the whole deck with antenna (`--run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna`). CPU only:
+`DAVINCI_DEVICE=cpu`; CPU + GPU: `DAVINCI_DEVICE=gpu`, after one untimed calibration run
+(`DAVINCI_OPENCL_RECALIBRATE=1`); a second CPU-only leg as a control. Three rounds in rotated order: medians of 3,
+the range beside them; peak memory is the whole process tree's, the largest of the 3 runs. The reports are
+byte-identical across the 9 runs of each design.</sub>
+
+Not measured: other designs, GF180MCU, photonics, and other GPUs (AMD and ARM GPUs are not verified; the Intel
+integrated GPU of this laptop was not measured as the chosen device). The method and the limits:
+[guide/hardware.rst](guide/hardware.rst).
+
+On one more GPU run of each design, the engine's own counters (`davinci._kernel.lane_counters()`,
+`davinci._cppgpu.device_counts()`, read in every process of the run) show what the GPU answered: 4 one-layer
+`space` checks and 52 net joins on `psoc-soc__FMD_QNC_final_layout`, 4 `space` checks and 76 net joins on
+`FMD_QNC_ocdcpro_poc`; what the GPU could not decide exactly went back to the CPU in the same call, no GPU answer
+was rejected and no read-back failed.
+
+## Not measured for 1.3.1
+
+- How the run time scales with the number of cores.
+- The speed of whole photonics deck runs against KLayout.
+- The GPU on other designs than the two above, on GF180MCU and photonics, and on AMD and ARM GPUs (not verified).
+
+## The designs, as CSV
+
+**[results/davinci-1.3.1-vs-klayout-0.30.9.csv](results/davinci-1.3.1-vs-klayout-0.30.9.csv)**: per design and CPU
+count (12 cores; the four largest IHP SG13G2 designs also 48 CPUs), KLayout 0.30.9's longest part and largest part's peak, Davinci 1.3.1's wall time and peak, the two ratios and
+whether they are measured or lower bounds, whether the design is in the averages, and the report comparison.
+
+The 1.3.0 release's comparison stays beside it:
+[results/davinci-1.3.0-vs-klayout-0.30.9.csv](results/davinci-1.3.0-vs-klayout-0.30.9.csv).

@@ -1,0 +1,13 @@
+{
+ "what": "expected answers of test_cpproute, frozen from the 1.2.0 bodies (see testing/unit/_frozen.py)",
+ "answers": {
+  "test_a_complemented_exact_ratio_is_native": [9,2185000000],
+  "test_a_cpp_answer_materialises_to_the_1_2_0_rows": [10,1984500000],
+  "test_a_filter_of_a_routed_answer_is_the_1_2_0_answer": [3,200500000],
+  "test_edges_and_their_angles": 1,
+  "test_sizing_routes_and_equals_the_1_2_0_answer[anisotropic]": [5,509600000],
+  "test_sizing_routes_and_equals_the_1_2_0_answer[rectilinear]": [5,499800000],
+  "test_sizing_routes_and_equals_the_1_2_0_answer[rectilinear_mode]": [5,460600000],
+  "test_sizing_routes_and_equals_the_1_2_0_answer[zero]": [9,2185000000]
+ }
+}

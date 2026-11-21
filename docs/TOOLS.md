@@ -1,0 +1,274 @@
+# Tools
+
+The installed report-conversion utility and the corpus scripts — what
+this repository ships to run from a shell rather than import. (`install.sh`
+installs Davinci only, and `install_pdk.sh <deck checkout>` adds one deck:
+see [INSTALLING.md](INSTALLING.md).) This is the
+short form of the Sphinx page `docs/tools.rst`, which also carries a
+runnable round trip.
+
+**[Back to the README](../README.md)** · **[Usage](USAGE.md)** · **[Building](BUILDING.md)**
+
+---
+
+## `davinci-lyrdb2layout`
+
+**Turns a marker database back into a layout, without holding either
+whole.**
+
+```
+usage: davinci-lyrdb2layout --report <x.lyrdb> --layout <original> --out <res.gds|res.oas>
+            [--format gds|oasis] [--layer-offset N] [--cell-prefix S]
+            [--jobs N] [--quiet] [--allow-empty]
+
+SOURCE_DATE_EPOCH=<seconds since the epoch> in the environment pins the GDS
+library timestamp, for byte-reproducible output; OASIS carries none.
+```
+
+| flag | |
+|---|---|
+| `--report` | the `.lyrdb` to read (required) |
+| `--layout` | the design it was produced from — supplies the cell tree the report's items are attributed to (required) |
+| `--out` | destination (required); `--format` wins, otherwise the suffix decides (`.oas` / `.oasis` is OASIS), and GDS is the default for a name that says nothing |
+| `--format gds\|oasis` | the output format, overriding the suffix (`gdsii` and `oas` are accepted too) |
+| `--layer-offset N` | added to every output layer number, so markers can be overlaid on the original without colliding; **default 10000**, so category `layer_8_1` lands on layer `10008/1`; `0` writes the original numbers |
+| `--cell-prefix S` | prefixed to every cell name, for the same reason; **default `DVRES_`** |
+| `--jobs N` | conversion threads; `0` (the default) uses the hardware concurrency |
+| `--quiet` | print nothing on success (the `IN`/`OUT` summary lines are omitted) |
+| `--allow-empty` | a report with no items is a success, not an error |
+| `-h`, `--help` | print the usage to stderr and exit with status 2 — the usage path, not a success |
+
+The program exits `0` on success, `2` on a usage error (`--help`
+included), and `1` on a conversion error, with one `ERROR` line on stderr
+saying what went wrong; a malformed numeric option value is parsed before
+that handler and can end differently. A report that names a cell the
+original layout does not have, or a category that names no layer, fails
+before any output is written. A marker value that cannot be read as a
+polygon is reported after the output is closed, so the partial file is
+there to debug.
+
+- **A category must be named `layer_<layer>_<datatype>`.** The program maps
+  each report category to an output layer by parsing its name; a category
+  named any other way — a deck's `M1.1` — is refused with `report category
+  does not name a layer`. `Report.add_output` names categories that way by
+  default when no category is given.
+- **The converter accepts polygon geometry only.** Edge, edge-pair, box and
+  path values are kept by the probe but fail polygon conversion: the run
+  writes the file and then fails, naming how many values could not be read
+  as a polygon. `--allow-empty` does not bypass that; it only permits a
+  report with no geometry at all, and the category and cell checks still
+  apply. Convert a check's pairs to polygons before writing the report —
+  `polygons()` with a small enlargement.
+
+**Reproducible output.** The bytes do not depend on `--jobs`. They do,
+by default, depend on the clock: a GDS library header (`BGNLIB`) carries
+a modification and an access time to the second — two six-field stamps,
+24 payload bytes — so two conversions of the same report a second apart
+differ in those stamps and nowhere else (the per-cell `BGNSTR` stamps are
+zero). Set `SOURCE_DATE_EPOCH` — the reproducible-builds convention, a
+decimal count of seconds since the Unix epoch, taken as UTC — and both
+stamps are cut from that instant instead, which makes the file
+byte-reproducible. A value that is not a plain non-negative integer is
+ignored and the clock is used; the writer never refuses a layout over
+metadata. OASIS output carries no timestamp and is reproducible as it
+is.
+
+**Text and float values are skipped, and counted.** A marker may carry
+values beside its geometry -- the measurements a density window writes,
+an antenna ratio -- as `text: '...'` or `float: v`. They are not shapes:
+the probe passes over them, the geometry converts as it would without
+them, and the `IN` line says how many were skipped (`skipped=N`).
+
+**The format matters.** GDS caps a boundary at 8,190 points, so a marker
+past that is fractured into pieces that tile it — the area survives, the
+polygon count does not (the `OUT` line reports `fractured=N`). OASIS has
+no such cap and writes every ring whole, which is what a comparison
+against the original wants.
+
+**Why it matters more than a converter usually would.** A `.lyrdb` is
+the engine's output, and one way to check that output *geometrically* —
+against KLayout, or against the design it came from — is to turn it back
+into a layout and difference the two (other tests compare geometry, result
+arrays or report items directly). Where this program is used, a fault in
+it reads as a fault in the engine. That is also why it has its
+own test group.
+
+### Getting it
+
+**Installing the package installs the tool.** `pip install .` from
+`python/` compiles it and puts it in the environment's `bin/`, so it is on
+`PATH` with the venv active — nothing else to run:
+
+```bash
+davinci-lyrdb2layout --help
+```
+
+It is a separate compile, not part of either extension: `src/tools/` is not
+in an extension's source list and no extension links it. `setup.py` hooks
+`build_ext` to compile it, and ships it as a `data_files` entry destined for
+`bin/`. It is **not** declared as a `script`: distutils' `build_scripts`
+calls `tokenize.open()` on every entry to look for a shebang, which reads
+the file as text and raises on an ELF header.
+
+`DAVINCI_COVERAGE=1` — the local coverage build, not run in CI — instruments
+the tool too, so a coverage build gets a gcov build of it rather than an
+`-O2` one.
+
+### Testing it
+
+The tests in `testing/tools/` run the binary the install put in the
+environment's `bin/` and **build nothing**: the program under test is the
+program a user has, from the same `pip install .` as the extensions beside
+it. A missing binary fails the fixture with a message, never a skip.
+
+```bash
+pytest testing/tools          # against the installed binary
+```
+
+Point the tests at a specific binary with `DAVINCI_LYRDB2LAYOUT`.
+
+### Building it without installing
+
+`python/_toolbuild.py` holds the source list — the tool's `main` in
+`src/tools/` and the readers and writers it needs from `src/` — and compiles
+it with whichever C++ compiler it finds (`$CXX`, then `g++`, then `c++`),
+`-std=c++20 -fopenmp -O2`, one translation unit per job on every CPU but one
+(`default_jobs()`, the same number the extensions build with). It is the one
+list and every install executes it, so a recipe that rots fails the install.
+By hand, from the repository root, into any directory:
+
+```python
+import sys; sys.path.insert(0, "python")
+import _toolbuild
+_toolbuild.build("build-tools")
+```
+
+The binary is rebuilt only when a source or header is newer than it.
+`pip install` puts its own copy under `python/build/tools/`, which the
+standing `rm -rf build davinci/_core.cpp davinci/_kernel.cpp` clears along
+with everything else. A root-level `build-tools/` is a hand-built artifact,
+gitignored, and nothing reads it.
+
+---
+
+## Corpus tools
+
+These live in `testing/performance/` because that is what they feed. The
+benchmark corpus stays outside the repository. The small committed example
+layout (`examples/example.gds`) and the compressed regression fixtures under
+`testing/` are intentional exceptions. Nothing here runs as part of the
+tests or the build; generated test outputs go to the test temporary
+directory.
+
+### `download_dataset.py` — start here
+
+One entry point for every corpus. Resumable; each corpus is a stage.
+
+```bash
+python3 testing/performance/download_dataset.py <root> --dry-run   # look first
+python3 testing/performance/download_dataset.py <root>             # then fetch
+python3 testing/performance/download_dataset.py <root> --corpus gf180mcu
+```
+
+| flag | |
+|---|---|
+| `<root>` | the dataset root to create and populate (required) |
+| `--corpus` | comma-separated: `gf180mcu`, `ihp130`, `photonics`, `arrays`, or `all` (the default) |
+| `--jobs N` | concurrent derivation workers for `gf180mcu` (default 2); each holds a whole design in memory |
+| `--drops` | which IHP tapeout drops to fetch; default all seven, `TO_May2024` through `TO_Sep2025` |
+| `--array SPEC` | `name=<layout>:<layer>/<datatype>`, repeatable — the array-reference derivations |
+| `--dry-run` | print every source and its licence, fetch nothing |
+
+**Run `--dry-run` first.** Several photonics sources carry no licence
+file — all rights reserved by their authors — and it prints the licence
+beside each one so that is your decision, taken with the facts, rather
+than one the script makes for you.
+
+It delegates the two corpora that already had working fetchers rather
+than reimplementing them: they were written against the real services
+and know their quirks — the mpw-18h1 manifest's uniform slot-001 bug,
+the several places a tapeout drop may keep its final GDS.
+
+### `build_dataset.py` — the GF180MCU corpus
+
+```bash
+python3 testing/performance/build_dataset.py <root> [--jobs N] [--stages LIST]
+```
+
+Downloads the 40 MPW-0 and 4 MPW-18H1 caravel designs and derives three
+more flavours from them: `mpw0_flat` (flattened), `mpw0_fill` (DRC-legal
+dummy fill on all five metals) and `mpw0_flat_fill` (both).
+
+| flag | |
+|---|---|
+| `<root>` | the dataset root to create and populate |
+| `--jobs N` | concurrent flatten/fill workers (default 2); each holds one design in memory |
+| `--stages LIST` | comma list from `download`, `flat`, `fill`, `flat_fill` (the default set) plus `ihp_flat` and `photonics_flat`, which flatten provided trees and are not run by default |
+| `--flatten-mem-gb G` | address-space cap per flatten worker, in GiB (default 20) |
+| `--flatten-timeout S` | seconds per flatten worker before it is killed (default 3600) |
+
+The download stage checks the manifest SHA-1 only for each shuttle's
+designated format (`sha_ext` in `testing/performance/build_dataset.py`):
+MPW-0 OASIS and MPW-18H1 compressed GDS. That script's `KNOWN_SHA1_MISMATCH`
+set lists six MPW-0 designs whose mismatches are recorded but accepted;
+other mismatches fail integrity checking. `.gz` files are also integrity-checked.
+The derived stages need the `klayout` pip module; the download stage does not.
+
+### `download_ihp_layouts.py` — the IHP tapeout drops
+
+```bash
+python3 testing/performance/download_ihp_layouts.py \
+    --output-dir <dir> --repo TO_May2024        # one drop
+python3 testing/performance/download_ihp_layouts.py \
+    --output-dir <dir> --all                    # all seven
+```
+
+Queries the tree API instead of cloning whole repositories, prefers a
+design's `design_data/gds/` then `gds/` then the files directly in
+`design_data/`, expands compressed layouts, and writes one `TO_<date>_gds`
+directory per drop with a CSV recording the source of every file. `--repo`
+is repeatable and defaults to `TO_Sep2025`; `--dry-run` lists what would be
+fetched. `basilisk`, the largest bench subject, is in `TO_May2024`. Full
+detail: **[DOWNLOAD_IHP.md](../testing/performance/DOWNLOAD_IHP.md)**.
+
+### `gen_mixed_fill.py` — the dummy-fill derivation
+
+Called by `build_dataset.py`'s `fill` stage; runnable on its own. Takes a
+hierarchical layout and adds *legal* fill: per fill spec a dedicated
+`FILL_L<layer>D<dt>` cell holding one fill box is created and placed
+directly under the top cell at every legal grid site. The `fill` stage uses
+it to place 1 µm boxes at 2 µm pitch on metal1..5, honouring the GF180 DM
+rules — 2 µm keep-out to circuit metal, 6 µm to fuse and marker layers,
+nothing inside `ndmy`.
+
+| flag | |
+|---|---|
+| `--in FILE` | the hierarchical OASIS or GDS input (required) |
+| `--out FILE` | the output layout (required) |
+| `--fill LAYER SRC_DT OUT_DT SPACE_UM` | a fill spec, repeatable: keep `SPACE_UM` clear of `LAYER/SRC_DT` and write the boxes to `LAYER/OUT_DT` |
+| `--avoid LAYER DT DIST_UM` | a global keep-out, repeatable: no fill within `DIST_UM` of `LAYER/DT` |
+| `--gap-um G` | minimum fill-to-fill gap; default twice each spec's `SPACE_UM` |
+| `--size-um S` | the fill box edge (default 1.0) |
+| `--pitch-um P` | the fill grid pitch; default size plus gap |
+| `--fill-layer`, `--fill-datatype`, `--min-space-um` | the single-layer legacy spelling of one `--fill` spec (defaults 34, 0, 0.23) |
+
+### `manifests/`
+
+Committed, and deliberately: they are the **definition** of the corpus,
+a few hundred kilobytes for the many gigabytes of layouts they name.
+
+| file | |
+|---|---|
+| `manifest-gfmpw-0.csv` | MPW-0 slot, project, ID and SHA-1 |
+| `manifest-gfmpw-18h1.csv` | the same for MPW-18H1 |
+| `photonics.csv` | 4,290 files across 53 sources, each with its source URL and licence |
+
+---
+
+## What is *not* here
+
+The tree contains benchmark subjects and test harnesses (for example
+`examples/photonics/` and `testing/performance/`), but the batch
+orchestration used for the published measurements is not shipped here. It
+is not needed to build, test or use the engine, and nothing in the
+repository depends on it.

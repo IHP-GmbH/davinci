@@ -1,0 +1,405 @@
+diff --git a/src/third_party/clipper2/include/clipper2/clipper.engine.h b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+index f299fc8f..3d985682 100644
+--- a/src/third_party/clipper2/include/clipper2/clipper.engine.h
++++ b/src/third_party/clipper2/include/clipper2/clipper.engine.h
+@@ -12,6 +12,7 @@
+ 
+ #include "clipper2/clipper.core.h"
+ #include <queue>
++#include <map>  // DAVINCI PATCH 0014
+ #include <functional>
+ #include <memory>
+ 
+@@ -133,6 +134,10 @@ namespace Clipper2Lib {
+ 		LocalMinima* local_min = nullptr;  // the bottom of an edge 'bound' (also Vatti)
+ 		bool is_left_bound = false;
+ 		JoinWith join_with = JoinWith::NoJoin;
++		// DAVINCI PATCH 0014: the edge's place in the active edge list, as a
++		// number increasing left to right; meaningful only while
++		// ClipperBase::hot_labels_valid_
++		uint64_t ael_label = 0;
+ 	};
+ 
+ 	struct LocalMinima {
+@@ -225,6 +230,7 @@ namespace Clipper2Lib {
+ 		uint64_t check_violations = 0;
+ 		uint64_t maxima_pair_steps = 0;  // DAVINCI PATCH 0012: active edges GetMaximaPair stepped over
+ 		uint64_t owner_steps = 0;  // DAVINCI PATCH 0013: owner links SetOwner's cycle check and the horizontal-join pass stepped over
++		uint64_t prev_hot_steps = 0;  // DAVINCI PATCH 0014: active edges GetPrevHotEdge stepped over, and edges relabelled
+ 	};
+ 	DavinciSweepCounts GetDavinciSweepCounts();
+ 	bool SetDavinciSweepChecks(bool enabled);
+@@ -251,6 +257,24 @@ namespace Clipper2Lib {
+ 		inline void LinkOwner(OutRec* outrec, OutRec* owner);
+ 		void SetOwner(OutRec* outrec, OutRec* new_owner);
+ 		OutRec* RealOutRecInPass(OutRec* outrec);
++		// DAVINCI PATCH 0014: the hot closed edges by their place in the active
++		// edge list. Every write of Active::outrec goes through SetEdgeOutRec;
++		// labels stay valid from a relabelling to the next insertion into the
++		// list (a swap exchanges two labels, a deletion leaves a gap), and
++		// while they are valid hot_by_label_ holds exactly the active edges
++		// with an outrec that are not open, keyed by label.
++		std::map<uint64_t, Active*> hot_by_label_;
++		bool hot_labels_valid_ = false;
++		size_t ael_count_ = 0;
++		uint64_t walked_since_labels_ = 0;
++		uint64_t prev_hot_steps_ = 0;
++		inline void SetEdgeOutRec(Active& e, OutRec* outrec);
++		inline void InvalidateHotLabels();
++		void RelabelHotEdges();
++		bool HotLabelsAreRight() const;  // the test-only checks
++		Active* GetPrevHotEdge(const Active& e);
++		void SwapOutrecs(Active& e1, Active& e2);
++		void UncoupleOutRec(Active ae);
+ 		bool AelInXOrder() const;  // DAVINCI PATCH 0011: the hint's precondition (checks only)
+ 		ClipType cliptype_ = ClipType::NoClip;
+ 		FillRule fillrule_ = FillRule::EvenOdd;
+diff --git a/src/third_party/clipper2/src/clipper.engine.cpp b/src/third_party/clipper2/src/clipper.engine.cpp
+index 89b6c563..03a438f1 100644
+--- a/src/third_party/clipper2/src/clipper.engine.cpp
++++ b/src/third_party/clipper2/src/clipper.engine.cpp
+@@ -37,6 +37,7 @@ namespace Clipper2Lib {
+   static std::atomic<uint64_t> davinci_check_violations{0};
+   static std::atomic<uint64_t> davinci_maxima_pair_steps{0};  // DAVINCI PATCH 0012
+   static std::atomic<uint64_t> davinci_owner_steps{0};  // DAVINCI PATCH 0013
++  static std::atomic<uint64_t> davinci_prev_hot_steps{0};  // DAVINCI PATCH 0014
+ 
+   bool SetDavinciSweepChecks(bool enabled)
+   {
+@@ -50,6 +51,7 @@ namespace Clipper2Lib {
+     counts.check_violations = davinci_check_violations.load(std::memory_order_relaxed);
+     counts.maxima_pair_steps = davinci_maxima_pair_steps.load(std::memory_order_relaxed);
+     counts.owner_steps = davinci_owner_steps.load(std::memory_order_relaxed);
++    counts.prev_hot_steps = davinci_prev_hot_steps.load(std::memory_order_relaxed);
+     return counts;
+   }
+ 
+@@ -119,13 +121,8 @@ namespace Clipper2Lib {
+   }
+ 
+ 
+-  inline Active* GetPrevHotEdge(const Active& e)
+-  {
+-    Active* prev = e.prev_in_ael;
+-    while (prev && (IsOpen(*prev) || !IsHotEdge(*prev)))
+-      prev = prev->prev_in_ael;
+-    return prev;
+-  }
++  // DAVINCI PATCH 0014: GetPrevHotEdge is a member (ClipperBase), defined
++  // with the other members below.
+ 
+   inline bool IsFront(const Active& e)
+   {
+@@ -372,7 +369,7 @@ namespace Clipper2Lib {
+   }
+ 
+ 
+-  void SwapOutrecs(Active& e1, Active& e2)
++  void ClipperBase::SwapOutrecs(Active& e1, Active& e2)  // DAVINCI PATCH 0014: a member
+   {
+     OutRec* or1 = e1.outrec;
+     OutRec* or2 = e2.outrec;
+@@ -397,8 +394,8 @@ namespace Clipper2Lib {
+       else
+         or2->back_edge = &e1;
+     }
+-    e1.outrec = or2;
+-    e2.outrec = or1;
++    SetEdgeOutRec(e1, or2);  // DAVINCI PATCH 0014: counted
++    SetEdgeOutRec(e2, or1);  // DAVINCI PATCH 0014: counted
+   }
+ 
+ 
+@@ -461,12 +458,12 @@ namespace Clipper2Lib {
+     return !testOwner;
+   }
+ 
+-  inline void UncoupleOutRec(Active ae)
++  void ClipperBase::UncoupleOutRec(Active ae)  // DAVINCI PATCH 0014: a member
+   {
+     OutRec* outrec = ae.outrec;
+     if (!outrec) return;
+-    outrec->front_edge->outrec = nullptr;
+-    outrec->back_edge->outrec = nullptr;
++    SetEdgeOutRec(*outrec->front_edge, nullptr);  // DAVINCI PATCH 0014: counted
++    SetEdgeOutRec(*outrec->back_edge, nullptr);  // DAVINCI PATCH 0014: counted
+     outrec->front_edge = nullptr;
+     outrec->back_edge = nullptr;
+   }
+@@ -916,6 +913,8 @@ namespace Clipper2Lib {
+       if (e2->vertex_top) --e2->vertex_top->active_tops;  // DAVINCI PATCH 0012: counted
+       delete e2;
+     }
++    InvalidateHotLabels();  // DAVINCI PATCH 0014: no edges, no labels
++    ael_count_ = 0;
+   }
+ 
+   void ClipperBase::CleanUp()
+@@ -953,6 +952,9 @@ namespace Clipper2Lib {
+ 
+     current_locmin_iter_ = minima_list_.begin();
+     actives_ = nullptr;
++    InvalidateHotLabels();  // DAVINCI PATCH 0014: an empty list
++    ael_count_ = 0;
++    walked_since_labels_ = 0;
+     sel_ = nullptr;
+     succeeded_ = true;
+     sloped_crossings_.clear();  // DAVINCI PATCH 0005
+@@ -1377,6 +1379,110 @@ namespace Clipper2Lib {
+     if (top) ++top->active_tops;
+   }
+ 
++  // DAVINCI PATCH 0014: every write of Active::outrec. While the labels are
++  // valid, an edge that becomes hot (an outrec, not open) enters the map at
++  // its label and one that stops being hot leaves it.
++  inline void ClipperBase::SetEdgeOutRec(Active& e, OutRec* outrec)
++  {
++    const bool was_hot = e.outrec && !IsOpen(e);
++    e.outrec = outrec;
++    const bool is_hot = outrec && !IsOpen(e);
++    if (hot_labels_valid_ && was_hot != is_hot)
++    {
++      if (is_hot) hot_by_label_[e.ael_label] = &e;
++      else hot_by_label_.erase(e.ael_label);
++    }
++  }
++
++  inline void ClipperBase::InvalidateHotLabels()
++  {
++    if (!hot_labels_valid_) return;
++    hot_labels_valid_ = false;
++    hot_by_label_.clear();
++  }
++
++  // DAVINCI PATCH 0014: number the active edges left to right and put the
++  // hot closed ones in the map. O(active edges), and run only once the walks
++  // since the last numbering have stepped over as many edges as the list
++  // holds, so it at most doubles the walking it replaces.
++  void ClipperBase::RelabelHotEdges()
++  {
++    hot_by_label_.clear();
++    uint64_t label = 0;
++    for (Active* a = actives_; a; a = a->next_in_ael)
++    {
++      a->ael_label = label++;
++      if (a->outrec && !IsOpen(*a))
++        hot_by_label_.emplace_hint(hot_by_label_.end(), a->ael_label, a);
++    }
++    prev_hot_steps_ += label;
++    hot_labels_valid_ = true;
++    walked_since_labels_ = 0;
++  }
++
++  // DAVINCI PATCH 0014: the test-only check of the labels' invariant: they
++  // increase along the list, and the map holds exactly the hot closed edges.
++  bool ClipperBase::HotLabelsAreRight() const
++  {
++    size_t hot = 0;
++    const Active* last = nullptr;
++    for (const Active* a = actives_; a; a = a->next_in_ael)
++    {
++      if (last && a->ael_label <= last->ael_label) return false;
++      last = a;
++      if (a->outrec && !IsOpen(*a))
++      {
++        ++hot;
++        auto it = hot_by_label_.find(a->ael_label);
++        if (it == hot_by_label_.end() || it->second != a) return false;
++      }
++    }
++    return hot == hot_by_label_.size();
++  }
++
++  // DAVINCI PATCH 0014: upstream walks left from `e` to the first hot closed
++  // edge. On a row of overlapping boxes every new record's walk crossed the
++  // row's cold interior edges to the outline's far end (CHAIN: n^2). The
++  // walk now runs as upstream for a few steps; then, while the labels are
++  // valid, the answer is the map's entry with the largest label below e's:
++  // the labels order the list, and the map holds exactly the hot closed
++  // edges, so that entry is the nearest one left of e -- what the walk would
++  // reach. Labels that are stale are renewed only once the walks since the
++  // last numbering have stepped over as many edges as the list holds;
++  // until then the walk goes on as upstream.
++  Active* ClipperBase::GetPrevHotEdge(const Active& e)
++  {
++    constexpr size_t kWalkFirst = 16;
++    Active* prev = e.prev_in_ael;
++    size_t walked = 0;
++    while (prev && (IsOpen(*prev) || !IsHotEdge(*prev)))
++    {
++      if (fast_sweep_ && walked >= kWalkFirst)
++      {
++        if (!hot_labels_valid_ && walked_since_labels_ >= ael_count_)
++          RelabelHotEdges();
++        if (hot_labels_valid_)
++        {
++          auto it = hot_by_label_.lower_bound(e.ael_label);
++          Active* result = (it == hot_by_label_.begin()) ? nullptr : (--it)->second;
++          if (sweep_checks_)
++          {
++            Active* walk = prev;
++            while (walk && (IsOpen(*walk) || !IsHotEdge(*walk)))
++              walk = walk->prev_in_ael;
++            if (walk != result || !HotLabelsAreRight()) ++check_violations_;
++          }
++          return result;
++        }
++      }
++      prev = prev->prev_in_ael;
++      ++walked;
++      ++walked_since_labels_;
++      ++prev_hot_steps_;
++    }
++    return prev;
++  }
++
+   // DAVINCI PATCH 0011: whether the active edge list is in non-decreasing
+   // curr_x order, the precondition of the insertion hint. O(active edges);
+   // only the test-only checks call it.
+@@ -1389,6 +1495,8 @@ namespace Clipper2Lib {
+ 
+   void ClipperBase::InsertLeftEdge(Active& e)
+   {
++    InvalidateHotLabels();  // DAVINCI PATCH 0014: an insertion
++    ++ael_count_;
+     Active* e2;
+     if (!actives_)
+     {
+@@ -1538,6 +1646,8 @@ namespace Clipper2Lib {
+         right_bound->wind_cnt = left_bound->wind_cnt;
+         right_bound->wind_cnt2 = left_bound->wind_cnt2;
+         InsertRightEdge(*left_bound, *right_bound);  ///////
++        InvalidateHotLabels();  // DAVINCI PATCH 0014: an insertion
++        ++ael_count_;
+         if (contributing)
+         {
+           AddLocalMinPoly(*left_bound, *right_bound, left_bound->bot, true);
+@@ -1593,8 +1703,8 @@ namespace Clipper2Lib {
+     const Point64& pt, bool is_new)
+   {
+     OutRec* outrec = NewOutRec();
+-    e1.outrec = outrec;
+-    e2.outrec = outrec;
++    SetEdgeOutRec(e1, outrec);  // DAVINCI PATCH 0014: counted
++    SetEdgeOutRec(e2, outrec);  // DAVINCI PATCH 0014: counted
+ 
+     if (IsOpen(e1))
+     {
+@@ -1709,7 +1819,7 @@ namespace Clipper2Lib {
+       e1.outrec->pts = p2_st;
+       e1.outrec->front_edge = e2.outrec->front_edge;
+       if (e1.outrec->front_edge)
+-        e1.outrec->front_edge->outrec = e1.outrec;
++        SetEdgeOutRec(*e1.outrec->front_edge, e1.outrec);  // DAVINCI PATCH 0014: counted
+     }
+     else
+     {
+@@ -1719,7 +1829,7 @@ namespace Clipper2Lib {
+       p2_end->prev = p1_st;
+       e1.outrec->back_edge = e2.outrec->back_edge;
+       if (e1.outrec->back_edge)
+-        e1.outrec->back_edge->outrec = e1.outrec;
++        SetEdgeOutRec(*e1.outrec->back_edge, e1.outrec);  // DAVINCI PATCH 0014: counted
+     }
+ 
+     //after joining, the e2.OutRec must contains no vertices ...
+@@ -1736,8 +1846,8 @@ namespace Clipper2Lib {
+       SetOwner(e2.outrec, e1.outrec);
+ 
+     //and e1 and e2 are maxima and are about to be dropped from the Actives list.
+-    e1.outrec = nullptr;
+-    e2.outrec = nullptr;
++    SetEdgeOutRec(e1, nullptr);  // DAVINCI PATCH 0014: counted
++    SetEdgeOutRec(e2, nullptr);  // DAVINCI PATCH 0014: counted
+   }
+ 
+   OutRec* ClipperBase::NewOutRec()
+@@ -2074,7 +2184,7 @@ namespace Clipper2Lib {
+       outrec->back_edge = &e;
+     }
+ 
+-    e.outrec = outrec;
++    SetEdgeOutRec(e, outrec);  // DAVINCI PATCH 0014: counted
+ 
+     OutPt* op = new OutPt(pt, outrec);
+     outrec->pts = op;
+@@ -2200,7 +2310,7 @@ namespace Clipper2Lib {
+ #endif
+         if (IsFront(*edge_o)) edge_o->outrec->front_edge = nullptr;
+         else edge_o->outrec->back_edge = nullptr;
+-        edge_o->outrec = nullptr;
++        SetEdgeOutRec(*edge_o, nullptr);  // DAVINCI PATCH 0014: counted
+       }
+ 
+       //horizontal edges can pass under open paths at a LocMins
+@@ -2212,7 +2322,7 @@ namespace Clipper2Lib {
+         Active* e3 = FindEdgeWithMatchingLocMin(edge_o);
+         if (e3 && IsHotEdge(*e3))
+         {
+-          edge_o->outrec = e3->outrec;
++          SetEdgeOutRec(*edge_o, e3->outrec);  // DAVINCI PATCH 0014: counted
+           if (edge_o->wind_dx > 0)
+             SetSides(*e3->outrec, *edge_o, *e3);
+           else
+@@ -2472,6 +2582,8 @@ namespace Clipper2Lib {
+       actives_ = next;
+     if (next) next->prev_in_ael = prev;
+     if (e.vertex_top) --e.vertex_top->active_tops;  // DAVINCI PATCH 0012: counted
++    --ael_count_;  // DAVINCI PATCH 0014: a deletion leaves the labels in order
++    if (hot_labels_valid_ && e.outrec && !IsOpen(e)) hot_by_label_.erase(e.ael_label);
+     delete& e;
+   }
+ 
+@@ -2499,7 +2611,7 @@ namespace Clipper2Lib {
+     using_polytree_ = use_polytrees;
+     fast_sweep_ = davinci_fast_sweep.load(std::memory_order_relaxed);  // DAVINCI PATCH 0011
+     sweep_checks_ = davinci_sweep_checks.load(std::memory_order_relaxed);
+-    insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = 0;
++    insert_steps_ = check_violations_ = maxima_pair_steps_ = owner_steps_ = prev_hot_steps_ = 0;
+     struct FlushCounts {  // the counts reach the totals on every way out
+       ClipperBase& c;
+       ~FlushCounts()
+@@ -2508,6 +2620,7 @@ namespace Clipper2Lib {
+         davinci_check_violations.fetch_add(c.check_violations_, std::memory_order_relaxed);
+         davinci_maxima_pair_steps.fetch_add(c.maxima_pair_steps_, std::memory_order_relaxed);
+         davinci_owner_steps.fetch_add(c.owner_steps_, std::memory_order_relaxed);
++        davinci_prev_hot_steps.fetch_add(c.prev_hot_steps_, std::memory_order_relaxed);
+       }
+     } flush{*this};
+     Reset();
+@@ -2959,6 +3072,17 @@ namespace Clipper2Lib {
+     e1.prev_in_ael = &e2;
+     e1.next_in_ael = next;
+     if (!e2.prev_in_ael) actives_ = &e2;
++    // DAVINCI PATCH 0014: the two neighbours exchange places, so they
++    // exchange labels, and the map follows the hot ones.
++    if (hot_labels_valid_)
++    {
++      std::swap(e1.ael_label, e2.ael_label);
++      const bool hot1 = e1.outrec && !IsOpen(e1), hot2 = e2.outrec && !IsOpen(e2);
++      if (hot1 != hot2)
++        hot_by_label_.erase(hot1 ? e2.ael_label : e1.ael_label);  // the hot one's old label
++      if (hot1) hot_by_label_[e1.ael_label] = &e1;
++      if (hot2) hot_by_label_[e2.ael_label] = &e2;
++    }
+   }
+ 
+   inline OutPt* GetLastOp(const Active& hot_edge)
+@@ -3148,7 +3272,7 @@ namespace Clipper2Lib {
+             horz.outrec->front_edge = nullptr;
+           else
+             horz.outrec->back_edge = nullptr;
+-          horz.outrec = nullptr;
++          SetEdgeOutRec(horz, nullptr);  // DAVINCI PATCH 0014: counted
+         }
+         DeleteFromAEL(horz);
+         return;
+@@ -3222,7 +3346,7 @@ namespace Clipper2Lib {
+             e.outrec->front_edge = nullptr;
+           else
+             e.outrec->back_edge = nullptr;
+-          e.outrec = nullptr;
++          SetEdgeOutRec(e, nullptr);  // DAVINCI PATCH 0014: counted
+         }
+         DeleteFromAEL(e);
+       }
