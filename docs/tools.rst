@@ -410,8 +410,7 @@ expands compressed layouts, and writes one ``TO_<date>_gds`` directory per
 drop with a CSV recording the source of every file. ``--repo`` is repeatable
 and defaults to ``TO_Sep2025``; ``--dry-run`` lists what would be fetched.
 ``basilisk``, the largest bench subject, is in ``TO_May2024``. Full detail:
-`DOWNLOAD_IHP.md
-<https://github.com/mabrains/davinci/blob/main/testing/performance/DOWNLOAD_IHP.md>`_.
+:repo:`testing/performance/DOWNLOAD_IHP.md`.
 
 .. _tools-gen-mixed-fill-py-the-dummy-fill-derivation:
 

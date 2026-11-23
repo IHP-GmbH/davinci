@@ -89,7 +89,7 @@ One command
 
 .. code-block:: bash
 
-   git clone https://github.com/mabrains/davinci.git
+   git clone https://github.com/IHP-GmbH/davinci.git
    cd davinci
    ./build.sh
 
@@ -484,8 +484,7 @@ runs anywhere. Only the performance tree wants real layouts, and it *skips* --
 naming the path it looked in -- rather than failing when they are absent. A
 correctness run reports zero skipped tests: the device-only tests are
 deselected rather than skipped when no device is asked for. Counts, budgets and
-what each directory is for are in the `testing README
-<https://github.com/mabrains/davinci/blob/main/testing/README.md>`_.
+what each directory is for are in :repo:`testing/README.md`.
 
 .. _building-8-the-command-line-tool:
 
@@ -577,5 +576,5 @@ not the last.
    :doc:`internals/index` and :doc:`internals/cpp_route`
       What the two C++ trees and the Python packages hold, and how a command
       reaches the C++ kernels, for contributors.
-   `testing/README.md <https://github.com/mabrains/davinci/blob/main/testing/README.md>`_ and `CONTRIBUTING.md <https://github.com/mabrains/davinci/blob/main/CONTRIBUTING.md>`_
+   :repo:`testing/README.md` and :repo:`CONTRIBUTING.md`
       The suite's shape and the rules a change must keep.

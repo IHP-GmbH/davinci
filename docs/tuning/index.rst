@@ -75,7 +75,7 @@ On 8 measured designs (50 GiB budget, alone), 12 to 24 physical cores gave 1.07Ã
 Above 24 CPUs, extra CPUs are second hardware threads. Small neighbouring
 differences may be run-to-run noise. The 12-CPU baseline is from the same
 50 GiB, alone run.
-`Core scaling <https://github.com/mabrains/davinci/blob/main/docs/RESULTS.md#core-scaling>`__ has wall time, peak memory, CPU-seconds,
+:repo:`Core scaling <docs/RESULTS.md#core-scaling>` has wall time, peak memory, CPU-seconds,
 the unequal-CPU KLayout comparison and the same-CPU memory-budget trade.
 
 The budget comparison changes both the memory budget and machine sharing;

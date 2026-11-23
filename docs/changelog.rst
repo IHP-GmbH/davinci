@@ -18,8 +18,16 @@ Unreleased
   pages.
 - Davinci was developed in a partnership between IHP and Mabrains, with
   funding from IHP; the README, ``NOTICE`` and this documentation say so.
-- The copyright notices name the Davinci Authors, listed in ``AUTHORS.md``
-  (``CONTRIBUTORS.md`` became ``AUTHORS.md``).
+- The copyright notices name the Davinci Authors, listed in ``AUTHORS.md``:
+  the companies Mabrains LLC and IHP GmbH (``CONTRIBUTORS.md`` became
+  ``AUTHORS.md``).
+- The photonics deck against KLayout 0.30.9 on 18 photonic and quantum
+  designs: a new section of ``docs/RESULTS.md`` with the times, the peak
+  memory and the rules where the two reports differ; the README's photonics
+  example gives its times.
+- The documentation site links to files of the repository through one
+  address, ``repository_url`` in ``docs/conf.py``.
+- The scaling method describes the machine by its specification only.
 
 1.3.1 (2026-11-19)
 ------------------

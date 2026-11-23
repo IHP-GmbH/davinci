@@ -43,7 +43,7 @@ python -c "import sys; print(sys.version)"
 ### One command
 
 ```bash
-git clone https://github.com/mabrains/davinci.git
+git clone https://github.com/IHP-GmbH/davinci.git
 cd davinci
 ./build.sh
 ```

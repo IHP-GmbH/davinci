@@ -1,5 +1,6 @@
 # Davinci CI -- lint (flake8, pylint), ONE build, the correctness suite in
-# one session, the documentation, and then the PDK decks.
+# one session and the documentation, on GitHub-hosted runners. This
+# repository runs no PDK deck regressions.
 #
 # WHAT THIS CAN AND CANNOT RUN. The correctness suite builds its own GDS
 # and OASIS fixtures into a temp directory, so it needs no corpus and
@@ -33,16 +34,16 @@
 # own. A green run PUBLISHES it, and only a published build is installed by
 # a deck run -- which never compiles.
 #
-# THE RUNNERS ARE SELF-HOSTED AND PERSISTENT, so what a hosted runner needs
-# is pure cost here: no `cache: pip` (the interpreter in the runner's tool
-# cache already holds every requirement), and the build cache is a plain
-# folder on the host, $HOME/.cache/davinci-ci, outside every checkout.
+# THE RUNNERS ARE GITHUB-HOSTED, and a hosted runner starts every job on a
+# fresh machine. The build cache is still the folder $HOME/.cache/davinci-ci
+# (with ccache's folder beside it), carried between the jobs of a run and
+# from run to run by actions/cache: the build job restores the newest copy
+# and saves its own, every later job restores that one, and the jobs that
+# add to it (docs, publish) save it again.
 #
-# AND EVERY JOB RUNS ON THE SELF-HOSTED RUNNER, ONLY (user directive
-# 2026-09-27). A hosted runner is never assigned to this private org
-# repository, so a job that names one does not run somewhere else, it does
-# not run. The step `Self-hosted runner only` refuses any `runs-on` that is
-# not exactly the self-hosted label set, in every workflow of this tree.
+# EVERY JOB RUNS ON THE SAME HOSTED IMAGE. The step `GitHub-hosted runner
+# only` refuses any `runs-on` that is not exactly that image, in every
+# workflow of this tree.
 name: CI
 
 on:
@@ -61,6 +62,8 @@ permissions:
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  # ccache keeps its folder below this size, so the carried cache stays small.
+  CCACHE_MAXSIZE: "500M"
 
 jobs:
   # LINT: flake8 (py3.12, as it always ran), pylint --errors-only
@@ -75,7 +78,7 @@ jobs:
     # takes the change onto a branch of this repository.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: lint
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -118,11 +121,10 @@ jobs:
             --ignored-modules=davinci._core,davinci._kernel \
             python/davinci
 
-      # EVERY JOB ON THE SELF-HOSTED RUNNER, AND NOTHING ELSE (user
-      # directive 2026-09-27; see the header). THE KEY IS ASSEMBLED, NOT
-      # WRITTEN OUT: a scan that greps for a word it contains matches
-      # ITSELF.
-      - name: Self-hosted runner only
+      # EVERY JOB ON THE ONE HOSTED IMAGE, AND NOTHING ELSE (see the
+      # header). THE KEY IS ASSEMBLED, NOT WRITTEN OUT: a scan that greps
+      # for a word it contains matches ITSELF.
+      - name: GitHub-hosted runner only
         if: always()
         run: |
           python - <<'PY'
@@ -130,7 +132,7 @@ jobs:
           import sys
 
           key = "runs-" + "on:"
-          want = "[self-hosted, linux, x64]"
+          want = "ubuntu-24.04"
           bad = []
           for wf in glob.glob(".github/workflows/*.yml"):
               for line in open(wf, encoding="utf-8").read().splitlines():
@@ -138,11 +140,11 @@ jobs:
                       continue
                   if line.split(key, 1)[1].strip() != want:
                       bad.append(f"{wf}: names a runner other than the "
-                                 f"self-hosted set -- {line.strip()}")
+                                 f"hosted image -- {line.strip()}")
           if bad:
-              sys.exit("a workflow would put a hosted runner into CI:\n  "
+              sys.exit("a workflow names another runner:\n  "
                        + "\n  ".join(bad))
-          print("every job names the self-hosted runner")
+          print("every job names the hosted image")
           PY
 
   # THE ONE BUILD. Reuses the wheel of this content when the cache has it
@@ -157,19 +159,31 @@ jobs:
     # FORK PRS DO NOT EXECUTE HERE (audit I04); see `lint`.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     outputs:
       build_id: ${{ steps.build.outputs.build_id }}
       cache: ${{ steps.build.outputs.cache }}
       docs_key: ${{ steps.docs.outputs.docs_key }}
       docs_hit: ${{ steps.docs.outputs.docs_hit }}
-      deck_key: ${{ steps.deck.outputs.deck_key }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+
+      - name: Install ccache
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends ccache
+
+      # The newest copy of the build cache (any earlier run's); a miss starts empty.
+      - name: Restore the build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: davinci-ci-
 
       - name: Show the toolchain
         run: |
@@ -199,18 +213,13 @@ jobs:
         id: docs
         run: python .github/ci/build_cache.py docs-hit --cache "$HOME/.cache/davinci-ci"
 
-      # WHAT A DECK RUN WOULD TEST: this build and what a deck takes from
-      # the checkout besides it (the requirements, the build cache helper,
-      # pdk_regressions.yml). NOT a diff against the previous push: a
-      # cancelled or red run between two pushes would make "unchanged since
-      # the previous push" true of an engine no deck has ever run. Each deck
-      # leg asks the cache whether a run of its deck has passed on this key
-      # (a deck run records its verdict there itself) and dispatches when
-      # none has.
-      - name: Deck key
-        id: deck
-        run: |
-          python .github/ci/build_cache.py deck-key --build-id "${{ steps.build.outputs.build_id }}"
+      - name: Save the build cache for this run's jobs
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
 
   # THE WHOLE SUITE, ONE SESSION, from the one build.
   suite:
@@ -218,7 +227,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: suite
     needs: build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -235,6 +244,16 @@ jobs:
       # source id against this checkout, into a venv of this job's own (on
       # top of the interpreter's packages); the venv's bin/ goes first on
       # PATH for every later step. Nothing compiles here.
+      # The cache folder this run's build job saved (hosted runners keep nothing between jobs).
+      - name: Restore the build cache of this run
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+
       - name: Install the build
         run: |
           python .github/ci/build_cache.py install --cache "$HOME/.cache/davinci-ci" \
@@ -286,8 +305,9 @@ jobs:
       # The output streams into the log as it is written (`tee`), so a run
       # stopped by `timeout-minutes` still shows where it was. `shell: bash`
       # runs with pipefail: pytest's exit code is the step's, not tee's.
+      # 60, not the self-hosted 20: a hosted runner has a few CPUs.
       - name: Unit suite
-        timeout-minutes: 20
+        timeout-minutes: 60
         shell: bash
         run: |
           cpus=$(nproc)
@@ -390,7 +410,7 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.build.outputs.docs_hit != 'true'
     name: docs
     needs: build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -401,6 +421,16 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --quiet -r requirements-test.txt
+
+      # The cache folder this run's build job saved (hosted runners keep nothing between jobs).
+      - name: Restore the build cache of this run
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
 
       - name: Install the build
         run: |
@@ -432,6 +462,14 @@ jobs:
           python .github/ci/build_cache.py docs-record --cache "$HOME/.cache/davinci-ci" \
             --key "${{ needs.build.outputs.docs_key }}" --commit "$GITHUB_SHA"
 
+      - name: Save the build cache with this docs record
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-docs-${{ github.run_id }}-${{ github.run_attempt }}
+
       # A DIAGNOSTIC, not a check: a failed upload (the account's artifact
       # storage quota, 2026-11-13 on) must not fail the job and so stop the
       # publish of a build whose every check passed -- the PDK decks install
@@ -462,11 +500,23 @@ jobs:
       && (needs.docs.result == 'success' || needs.docs.result == 'skipped')
     name: publish the build
     needs: [build, lint, suite, docs]
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/ci
+
+      - name: Restore the build cache of this run
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            davinci-ci-docs-${{ github.run_id }}-${{ github.run_attempt }}
+            davinci-ci-build-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
 
       - name: Publish
         env:
@@ -476,21 +526,11 @@ jobs:
           python3 .github/ci/build_cache.py publish --cache "$HOME/.cache/davinci-ci" \
             --build-id "$BUILD_ID" ${BRANCH:+--branch "$BRANCH"}
 
-  # THE PDK DECKS, AFTER THE PUBLISH -- so a deck run never races the build
-  # it installs. Each deck runs unless a run of it has already passed on
-  # this deck key; a CI run started by hand runs all three regardless (an
-  # empty key).
-  #
-  # `davinci_ref` IS `github.sha`, THE COMMIT THIS RUN BUILT -- on a pull
-  # request the merge commit, which a deck checks out by its sha. The PR's
-  # head would be a different source whenever the base has moved a build
-  # input since the branch point, and no build of it would exist.
-  decks:
-    if: "!cancelled() && needs.publish.result == 'success'"
-    name: PDK regressions
-    needs: [build, publish]
-    uses: ./.github/workflows/pdk_regressions.yml
-    with:
-      davinci_ref: ${{ github.sha }}
-      deck_key: ${{ github.event_name != 'workflow_dispatch' && needs.build.outputs.deck_key || '' }}
-    secrets: inherit
+      - name: Save the build cache with this publish
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/davinci-ci
+            ~/.cache/ccache
+          key: davinci-ci-publish-${{ github.run_id }}-${{ github.run_attempt }}
+

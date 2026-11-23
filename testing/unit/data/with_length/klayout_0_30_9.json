@@ -913,7 +913,7 @@
  ],
  "command": "with_length",
  "klayout": "0.30.9",
- "binary": "/home/ismailia/.local/opt/klayout/klayout",
+ "binary": "~/.local/opt/klayout/klayout",
  "source": "group_07_with_length_pairs/pair_check.drc",
  "answers": [
   {

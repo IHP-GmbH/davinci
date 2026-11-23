@@ -99,7 +99,13 @@ extensions = [
     "sphinx.ext.mathjax",
     "sphinx.ext.todo",
     "myst_parser",
+    "sphinx.ext.extlinks",
 ]
+
+# Links from the site to files of the repository outside the docs tree: :repo:`path` or :repo:`title <path>`.
+# Each copy of the repository names its own home here.
+repository_url = "https://github.com/IHP-GmbH/davinci"
+extlinks = {"repo": (repository_url + "/blob/main/%s", "%s")}
 
 templates_path = ["_templates"]
 exclude_patterns = [

@@ -15,7 +15,7 @@ rule deck. To build by hand instead: [BUILDING.md](BUILDING.md).
 
 | | route 1: release bundle | route 2: repository |
 |---|---|---|
-| **you have** | `davinci-1.3.1-linux-x86_64.tar.gz` | `git clone https://github.com/mabrains/davinci.git` |
+| **you have** | `davinci-1.3.1-linux-x86_64.tar.gz` | `git clone https://github.com/IHP-GmbH/davinci.git` |
 | **compiler** | none (prebuilt wheels, Python 3.10-3.14) | built from source (two C++ extensions and a tool; the build time depends on the CPUs and was not measured for 1.3.1); the compilers come from conda-forge, or the package manager in root mode |
 | **holds** | the wheels, `install.sh`, `install_pdk.sh`, `installer/`, this guide, `examples/`; no rule deck | the whole source tree |
 
@@ -32,7 +32,7 @@ tar xf davinci-1.3.1-linux-x86_64.tar.gz && cd davinci-1.3.1
 ./install.sh                 # install into ~/davinci
 
 # route 2
-git clone https://github.com/mabrains/davinci.git && cd davinci
+git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
 ./install.sh                 # builds the engine, then installs into ~/davinci
 ```
 
@@ -46,10 +46,11 @@ counts — up to one per CPU; `DAVINCI_BUILD_JOBS=4 ./install.sh` sets the numbe
 
 ```bash
 git clone https://github.com/mabrains/davinci_IHP_PDK.git ../davinci_IHP_PDK
-git clone https://github.com/mabrains/davinci_gf180.git ../davinci_gf180
 ./install_pdk.sh ../davinci_IHP_PDK        # adds the command davinci-drc-ihp
-./install_pdk.sh ../davinci_gf180          # adds the command davinci-drc-gf180
 ```
+
+The GF180MCU deck is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new) to ask for it. With its checkout,
+`./install_pdk.sh ../davinci_gf180` adds the command `davinci-drc-gf180`.
 
 | `install_pdk.sh` | |
 |---|---|

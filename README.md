@@ -14,7 +14,7 @@
 Davinci 1.3.1 against KLayout 0.30.9, the whole rule deck, 12 physical cores each: **5.82×** faster on IHP SG13G2 (geometric mean of 102 designs, range 1.15× to 18.3×) and **1.95×** faster on GF180MCU (geometric mean of 44 designs, range 0.85× to 2.28×); memory and the other designs under [Results](#results).
 <!-- END generated:headline -->
 
-[![CI](https://github.com/mabrains/davinci/actions/workflows/ci.yml/badge.svg)](https://github.com/mabrains/davinci/actions/workflows/ci.yml)
+[![CI](https://github.com/IHP-GmbH/davinci/actions/workflows/ci.yml/badge.svg)](https://github.com/IHP-GmbH/davinci/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v1.3.1-blue.svg)](docs/changelog.rst)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/downloads/)
@@ -82,7 +82,7 @@ source ~/davinci/activate
 or from the repository (builds the engine; needs a C++20 compiler):
 
 ```bash
-git clone https://github.com/mabrains/davinci.git && cd davinci
+git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
 ./install.sh
 source ~/davinci/activate
 ```
@@ -106,7 +106,8 @@ davinci-drc-ihp --path=../davinci_IHP_PDK/testing/testcases/unit/metal1.gds --ru
 ```
 
 It exits with 1: the test layout has violations, and the report lists them. GF180MCU works the
-same way (`davinci_gf180`, `davinci-drc-gf180`). Other modes and locations:
+same way (`davinci_gf180`, `davinci-drc-gf180`; the deck is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new)).
+Other modes and locations:
 **[docs/INSTALLING.md](docs/INSTALLING.md)**.
 
 ## Check it yourself: one public chip per technology
@@ -153,7 +154,8 @@ peak taskset -c 0-11 /usr/bin/time -f "wall %e s" python3 run_drc.py --path=$L -
     --run_mode=deep --mp=12 --density_thr=12 --disable_extra_rules --antenna
 ```
 
-**GF180MCU: `caravel_1800c979`** (`verilogboy`, the open GF180MCU shuttle MPW-0, slot 014):
+**GF180MCU: `caravel_1800c979`** (`verilogboy`, the open GF180MCU shuttle MPW-0, slot 014). The GF180MCU
+decks, Davinci's and the KLayout deck of this timing, are available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new).
 
 ```bash
 curl -L 'https://foss-eda-tools.googlesource.com/third_party/shuttle/gf180mcu/mpw-000/slot-014/+/refs/heads/main/tapeout/outputs/gds/caravel_1800c979.gds.gz?format=TEXT' \
@@ -163,7 +165,7 @@ sha256sum $L     # 4351f4054db6309672ea25798f289147a20e412d00543d474bf803ae9a012
 peak taskset -c 0-11 /usr/bin/time -f "wall %e s" davinci-drc-gf180 --path=$L --run_dir=dv_gf180 \
     --run_mode=deep --thr=12 --max_memory_gb=10 --variant=C --offgrid --density --mp=12 --antenna
 
-git clone https://github.com/mabrains/gf180mcu_klayout.git && git -C gf180mcu_klayout checkout b6cb652
+# the KLayout GF180MCU deck of this timing (gf180mcu_klayout at b6cb652) is available on request
 cd gf180mcu_klayout/tech/drc
 peak taskset -c 0-11 /usr/bin/time -f "wall %e s" bash -c '
   python3 run_drc.py --path=$0 --run_dir=kl_main --run_mode=deep --variant=C --mp=12 --density_thr=1 &
@@ -175,9 +177,9 @@ peak taskset -c 0-11 /usr/bin/time -f "wall %e s" bash -c '
 **Photonics: the CORNERSTONE SiN 300 nm education kit** (from
 [cornerstone-community](https://github.com/cornerstone-uos/cornerstone-community); see that
 repository for its licence). The deck, twice: [`phot_deck.py`](examples/photonics/phot_deck.py)
-for Davinci, [`phot.drc`](examples/photonics/phot.drc) for KLayout. The speed of this run is not measured
-for 1.3.1; how Davinci's merged photonics layers compare with KLayout's is in
-[docs/RESULTS.md](docs/RESULTS.md#photonics-the-merged-layers-compared-with-klayout).
+for Davinci, [`phot.drc`](examples/photonics/phot.drc) for KLayout. On 12 cores this run took KLayout 0.30.9
+52.2 s and Davinci 1.3.1 9.01 s; the deck on 18 photonic and quantum designs, and the rules where the two
+reports differ, are in [docs/RESULTS.md](docs/RESULTS.md#photonics-and-quantum-the-photonics-deck-against-klayout).
 
 ```bash
 curl -L -o SiN300nmEduKit+TyndallPackaging.gds \
@@ -339,7 +341,7 @@ More: [docs/guide/hardware.rst](docs/guide/hardware.rst).
 A C++20 compiler (GCC 11+ or Clang 14+), zlib and Python 3.10+:
 
 ```bash
-git clone https://github.com/mabrains/davinci.git && cd davinci
+git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
 ./build.sh                # checks the toolchain, makes .venv, installs the deps, builds, verifies
 source .venv/bin/activate
 ```
@@ -421,7 +423,7 @@ install.sh  install_pdk.sh  build.sh   install Davinci, add a rule deck, build f
 ## Contributing
 
 Contributions are welcome — start with **[CONTRIBUTING.md](CONTRIBUTING.md)**. Questions and bug reports:
-[GitHub Issues](https://github.com/mabrains/davinci/issues); security reports: [SECURITY.md](SECURITY.md).
+[GitHub Issues](https://github.com/IHP-GmbH/davinci/issues); security reports: [SECURITY.md](SECURITY.md).
 Conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md); to cite Davinci: [CITATION.cff](CITATION.cff).
 
 <details>

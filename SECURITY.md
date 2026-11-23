@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report a security problem by opening an issue in this repository with the **Security report** form
-([new issue](https://github.com/mabrains/davinci/issues/new/choose)). Include what you found, the version or commit,
+([new issue](https://github.com/IHP-GmbH/davinci/issues/new/choose)). Include what you found, the version or commit,
 and the steps or input (a layout, a rule deck, a command) that show it. The maintainers answer in the issue.
 
 ## What is in scope

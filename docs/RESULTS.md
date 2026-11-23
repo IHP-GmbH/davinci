@@ -243,11 +243,50 @@ mode (`merged()`), and the two compared, in one process per design under a 12 Gi
 <sub>**Source and method.** One check per design on the release's product code (`b9e163bc`) on the machine above: each layer of the design read in deep mode and merged by Davinci 1.3.1 and by KLayout 0.30.9 (`merged()`), both flattened and compared, in one process per design under a 12 GiB memory and a 1-hour limit; 104 designs compared, 1–17 layers each, 855 layers in all. A comparison of the merged layers, not a deck run; not in the CSV.</sub>
 <!-- END generated:photonics -->
 
-The speed of whole photonics deck runs against KLayout is not measured for 1.3.1.
+## Photonics and quantum: the photonics deck against KLayout
+
+The photonics rule deck that ships with Davinci, run whole by Davinci 1.3.1 and by KLayout 0.30.9 on 18 small public
+photonic and superconducting quantum-circuit designs, 12 cores each, sorted by KLayout's time (slowest last).
+
+<!-- BEGIN generated:photdeck -->
+Davinci was faster on all 18 designs, **4.24× as a geometric mean** (2.10× to 5.83×), and used less memory on all 18, **5.35× less** (1.02× to 6.89×). The two reports agree on all 40 rules on 7 of the 18 designs and on 36 to 39 rules on the others; the rules that differ are listed below the table.
+
+| design | kind | from | layers (primary · secondary) | KLayout 0.30.9 time · peak | Davinci 1.3.1 time · peak | Davinci faster · less memory | rules agreeing with KLayout |
+|---|---|---|---|---:|---:|---:|---|
+| `airbridge_array` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 10/0 · 10/1 | **2.75 s** · 251 MiB | 0.73 s · 37 MiB | 3.78× · 6.81× | 40 of 40 |
+| `QCD3` (junctions) | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 136/1 · 133/1 | **2.84 s** · 251 MiB | 0.57 s · 37 MiB | 5.00× · 6.81× | 40 of 40 |
+| `QCD2` (junctions) | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 136/1 · 133/1 | **2.96 s** · 251 MiB | 0.62 s · 37 MiB | 4.79× · 6.81× | 40 of 40 |
+| `fluxonium_with_bbox` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 25/0 · 1/0 | **2.96 s** · 254 MiB | 0.64 s · 37 MiB | 4.64× · 6.89× | 39 of 40 (`PH.SZ4` differs) |
+| `font_polygons` | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 129/1 · 129/1 | **2.97 s** · 254 MiB | 0.62 s · 37 MiB | 4.76× · 6.89× | 40 of 40 |
+| `QCD1` (junctions) | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 136/1 · 133/1 | **2.97 s** · 253 MiB | 0.57 s · 37 MiB | 5.17× · 6.86× | 40 of 40 |
+| `tutorial` | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 130/1 · 134/1 | **3.14 s** · 260 MiB | 0.76 s · 47 MiB | 4.11× · 5.52× | 38 of 40 (`PH.SZ3`, `PH.SZ4` differ) |
+| `si220_ring_single_heater` | photonics | [gdsfactory UBC PDK](https://github.com/gdsfactory/ubc) | 1/0 · 11/0 | **3.16 s** · 259 MiB | 0.75 s · 38 MiB | 4.21× · 6.84× | 39 of 40 (`PH.SZ4` differs) |
+| `double_pad_transmon_with_resonator_and_probeline` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 1/1 · 102/0 | **3.40 s** · 275 MiB | 0.91 s · 46 MiB | 3.72× · 5.98× | 38 of 40 (`PH.ANGW`, `PH.SZ3` differ) |
+| `squid_junction` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 20/0 · 20/1 | **3.44 s** · 267 MiB | 0.75 s · 40 MiB | 4.58× · 6.69× | 40 of 40 |
+| `flipmon_with_resonator_and_probeline` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 1/1 · 1/0 | **3.58 s** · 272 MiB | 0.97 s · 47 MiB | 3.70× · 5.78× | 36 of 40 (`PH.ANGW`, `PH.OUTS`, `PH.SZ3`, `PH.SZ4` differ) |
+| `unimon_coupled` | quantum | [gdsfactory quantum-RF PDK](https://github.com/gdsfactory/quantum-rf-pdk) | 1/1 · 1/0 | **4.53 s** · 301 MiB | 1.26 s · 46 MiB | 3.59× · 6.53× | 39 of 40 (`PH.ANGW` differs) |
+| `Rings_SymmetricDoubleBus_g=110_large` | photonics | [SiEPIC openEBL 2025-05](https://github.com/SiEPIC/openEBL-2025-05) | 1/0 · 68/0 | **5.12 s** · 309 MiB | 1.17 s · 48 MiB | 4.39× · 6.43× | 37 of 40 (`PH.ANGW`, `PH.SZ3`, `PH.SZ4` differ) |
+| `SiN300nmEduKit+TyndallPackaging` (flat OASIS) | photonics | [CORNERSTONE community](https://github.com/cornerstone-uos/cornerstone-community) | 6/0 · 204/0 | **6.25 s** · 337 MiB | 1.64 s · 81 MiB | 3.81× · 4.16× | 39 of 40 (`PH.SZ4` differs) |
+| `SiN300nmEduKit+TyndallPackaging` (GDS) | photonics | [CORNERSTONE community](https://github.com/cornerstone-uos/cornerstone-community) | 6/0 · 204/0 | **6.36 s** · 339 MiB | 1.57 s · 83 MiB | 4.05× · 4.09× | 39 of 40 (`PH.SZ4` differs) |
+| `daisy_woven` | quantum | [KQCircuits](https://github.com/iqm-finland/KQCircuits) | 33/4 · 11/1 | **10.4 s** · 547 MiB | 1.78 s · 124 MiB | 5.83× · 4.41× | 40 of 40 |
+| `EBeam` (the merged shuttle) | photonics | [SiEPIC openEBL 2026-05](https://github.com/SiEPIC/openEBL-2026-05) | 81/0 · 68/0 | **40.6 s** · 560 MiB | 19.3 s · 550 MiB | 2.10× · 1.02× | 38 of 40 (`PH.ANGW`, `PH.SZ4` differ) |
+| `SiN300nmEduKit+TyndallPackaging` (GDS) | photonics | [CORNERSTONE community](https://github.com/cornerstone-uos/cornerstone-community) | 203/0 · 6/0 | **52.2 s** · 1012 MiB | 9.01 s · 226 MiB | 5.79× · 4.47× | 37 of 40 (`PH.ANGW`, `PH.SZ3`, `PH.SZ4` differ) |
+
+The rules that differ (all other rules agree on every design):
+
+| rule | what it checks | designs | what differs | status |
+|---|---|---:|---|---|
+| `PH.SZ4` | the primary layer shrunk, then grown, by 0.2 µm | 9 | the same area except slivers along curved and sloped edges, at most 1.91 µm² in a design beyond the 1 dbu allowance; the two tools split that area into different numbers of polygons | known: growing sloped shapes can still differ from KLayout (1.3.1 known issues) |
+| `PH.SZ3` | gaps closed by growing, then shrinking, by 0.15 µm, minus the layer | 5 | the same area except slivers along curved and sloped edges, at most 0.025 µm² in a design beyond the 1 dbu allowance; the two tools split that area into different numbers of polygons | the same known item |
+| `PH.ANGW` | edges of the primary layer at 20° to 70° | 6 | KLayout selects more edges on 5 designs (1, 1, 8, 362, 936 more); Davinci on 1 (4 more); the area comparison leaves 4 to 362 pieces per design | not yet investigated |
+| `PH.OUTS` | polygons of the secondary layer entirely outside the primary | 1 (`flipmon_with_resonator_and_probeline`) | KLayout reports one polygon (41,456 µm²) that Davinci does not | not yet investigated |
+
+<sub>**Source and method.** The photonics deck that ships with Davinci, [`examples/photonics/`](../examples/photonics/): 40 rules (one- and two-layer distance checks, sizing, booleans, relational selections, area and hole filters, edge and corner angles, off-grid vertices, circles), written once for Davinci (`phot_deck.py`) and once for KLayout (`phot.drc`), on the two layers given per design. 18 small public designs (6 photonics, 12 from superconducting quantum-circuit libraries). The released Davinci 1.3.1 against KLayout 0.30.9 (`klayout -b -r phot.drc`), on the machine above, each pinned to 12 physical cores (`--threads 12`, `-rd threads=12`), one tool at a time, one run per tool per design, KLayout first, with no other benchmark or CI job running (checked during every run); measured 2026-11-21. Peak memory: the whole process tree. The two reports are compared rule by rule: polygon and edge rules by area (XOR) with a 1 dbu allowance, edge-pair rules marker by marker. Not in the CSV.</sub>
+<!-- END generated:photdeck -->
 
 ## The GPU
 
-The tables above use no GPU: the server has none. On one laptop, the whole IHP SG13G2 deck on two designs, CPU only
+The tables above use no GPU: the machine above has none. On one laptop, the whole IHP SG13G2 deck on two designs, CPU only
 against CPU + GPU (with `DAVINCI_DEVICE=gpu` the C++ engine sends the work its calibration measured faster on
 the GPU to its OpenCL lane; the rest stays on the CPU):
 
@@ -455,13 +494,12 @@ A release / alone wall ratio above 1 means the alone run is faster; an alone / r
 
 ### Scaling method
 
-**Method.** Davinci 1.3.1, measured on engine `b9e163bc`, IHP SG13G2 deck `835c7f2`, GF180MCU deck `89e97ce`; the release's later changes do not affect these designs, as above. Server `ihp-davinci-cpu`: 24 physical cores / 48 hardware threads, 3 sockets, 62 GiB, no swap. At 12, 18 and 24 CPUs, one hardware thread per physical core; at 30, 36, 40 and 48, all 24 cores plus the second thread of the first N−24 cores. CPU IDs are the first N even IDs through 46 up to 24 CPUs, then all even IDs plus the first N−24 odd IDs. One design at a time, alone; `seen_w=0`, `seen_ci=0` checked on every row. Whole deck, deep mode, with antenna: `--thr=N --max_memory_gb=50`; IHP `--table_jobs=min(N,24)`, GF180 `--mp=min(N,24) --variant=C --offgrid --density`. Peak memory covers the whole process tree; CPU-seconds measure CPU work, not wall time. One run per point, no repeat rounds: small differences between neighbouring CPU counts are within run-to-run noise; measured minima do not establish an optimum. Reports are byte-identical across the measured CPU counts of each design (md5 checked). Reports match the supplied release hashes.
+**Method.** Davinci 1.3.1, measured on engine `b9e163bc`, IHP SG13G2 deck `835c7f2`, GF180MCU deck `89e97ce`; the release's later changes do not affect these designs, as above. The machine above: 24 physical cores / 48 hardware threads, 3 sockets, 62 GiB, no swap. At 12, 18 and 24 CPUs, one hardware thread per physical core; at 30, 36, 40 and 48, all 24 cores plus the second thread of the first N−24 cores. CPU IDs are the first N even IDs through 46 up to 24 CPUs, then all even IDs plus the first N−24 odd IDs. One design at a time, with no other benchmark or CI job running (checked during every run). Whole deck, deep mode, with antenna: `--thr=N --max_memory_gb=50`; IHP `--table_jobs=min(N,24)`, GF180 `--mp=min(N,24) --variant=C --offgrid --density`. Peak memory covers the whole process tree; CPU-seconds measure CPU work, not wall time. One run per point, no repeat rounds: small differences between neighbouring CPU counts are within run-to-run noise; measured minima do not establish an optimum. Reports are byte-identical across the measured CPU counts of each design (md5 checked). Reports match the supplied release hashes.
 
 <!-- END generated:scaling -->
 
 ## Not measured for 1.3.1
 
-- The speed of whole photonics deck runs against KLayout.
 - The GPU on other designs than the two above, on GF180MCU and photonics, and on AMD and ARM GPUs (not verified).
 
 ## The designs, as CSV

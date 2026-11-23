@@ -123,7 +123,7 @@ component:
 
 .. seealso::
 
-   `CONTRIBUTING.md <https://github.com/mabrains/davinci/blob/main/CONTRIBUTING.md>`_
+   :repo:`CONTRIBUTING.md`
       The workflow, the four rules in full, the coding style the
       repository's checks enforce, and how tests are written.
    :doc:`../building`

@@ -55,7 +55,7 @@ from a deck checkout:
 
 .. code-block:: bash
 
-   git clone https://github.com/mabrains/davinci.git && cd davinci
+   git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
    ./install.sh
    source ~/davinci/activate
 
