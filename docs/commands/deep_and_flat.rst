@@ -45,12 +45,11 @@ A polygon read is answered in the cells, per stored row, only where hierarchy
 can pay: the route admits a read with at least 250,000 placed rows and at
 least three placed rows per stored row (the constants of
 ``davinci._cpphier_route``), keeps at stored size the rows it proves to be
-whole merged polygons in every placement, and takes the rest flat. Any other
-read is held by a C++ geometry handle built the first time a routed command
-needs it -- the stored rows flattened and merged in C++ -- so the answer's
-:attr:`~davinci.Layer.size` counts placed rows. Every layer of the small demo
-fixture on these pages is answered that way. The markers written to a report
-are the same either way, and :meth:`~davinci.Layer.count` is the placed count.
+whole merged polygons in every placement, and takes the rest flat.
+Commands that need the flat merged region can build it on demand. On the
+small demo a distance check runs on placed geometry, while a supported
+transform such as a shift can preserve the stored rows and their cells.
+:meth:`~davinci.Layer.count` gives the placed count.
 
 Instrumented region builds and cached host-view builds emit ``[FLAT]`` lines
 on stderr naming the layer, command and reason, with size, time and memory;

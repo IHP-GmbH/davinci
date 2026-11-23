@@ -9,15 +9,11 @@ the command surface; each entry renders the engine's own docstring. Read the
 command reference for semantics and the guide for the model; come here for the
 exact signature and the engine's notes on an option.
 
-**A command's answer is a subclass.** The C++ route answers with
-``davinci.cpproute.CppLayer`` (or a
-subclass of it when the layer is kept per cell), a
-:class:`davinci.Layer` that holds the geometry core's handle and builds its
-columns the first time something reads one. ``isinstance(answer,
-davinci.Layer)`` holds and every method below is the same; only
-``type(answer) is davinci.Layer`` differs. ``davinci.cpproute.route_counts()``
-returns how many calls each routed command answered, and a routed run prints
-that summary to stderr at exit.
+Read the return type for each command. A distance check can return a plain
+:class:`davinci.Layer`, while other operations return specialized subclasses.
+Use ``isinstance(answer, davinci.Layer)`` when a layer is expected.
+Some commands return other objects, such as the pair of layers from
+``andnot``. ``davinci.cpproute.route_counts()`` reports the call counts.
 See :doc:`../internals/cpp_route`.
 
 .. contents:: On this page
@@ -74,7 +70,13 @@ A layer *is* its arrays. These hand out the typed column blocks (:doc:`arrays`) 
 Whole-layer answers
 -------------------
 
-Scalars about the layer as a whole -- exact integers and :class:`~davinci.ScaledInteger` values; the two exceptions are :attr:`~davinci.Layer.flatness_ratio`, a float, and :attr:`~davinci.Layer.multiplicity`, a per-cell NumPy array. See :doc:`../guide/whole_layer_answers` and :doc:`../commands/measurements`.
+Counts and sizes are integers. Unbounded area and perimeter return
+:class:`~davinci.ScaledInteger` measurements. The bounding box is a
+:class:`~davinci.Box`, ``is_empty()`` returns a boolean, ``flatness_ratio``
+a float and ``merge_route`` a name. Multiplicity exposes a per-cell array.
+Its totals query returns a pair: the projected count and doubled area in
+square database units. For a nonpolygon layer the second element is
+``None``. See :doc:`../commands/measurements`.
 
 .. automethod:: davinci.Layer.area
 .. automethod:: davinci.Layer.perimeter

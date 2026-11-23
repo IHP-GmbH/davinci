@@ -38,7 +38,9 @@ The vertices are integers at the run's width -- NumPy arrays, as the columns
 above are.
 ``layers`` is consumed as a generator, so a caller can hand over one layer at
 a time and release each after it is written instead of holding the whole set
-resident. ``threads=0``, the default, uses every core.
+resident. With the default ``threads=0``, the writer requests the OpenMP
+runtime's current maximum. Each chunk is one encoding task. A small layer
+that fits in one chunk gives one worker encoding work.
 
 The writer writes **polygons only**: one cell, uncompressed, every record
 self-contained, and no edges, edge pairs or labels. Turn an edge-pair layer

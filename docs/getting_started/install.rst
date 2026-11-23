@@ -46,11 +46,9 @@ Check the compiler before anything else:
    c++ --version                                  # must accept -std=c++20
    python3 -c "import sys; print(sys.version)"    # 3.10 or newer
 
-A GPU is optional. The commands are answered in C++, on a CPU run and on a GPU
-run alike. Nothing is compiled for the GPU: the device is a runtime setting
-(:attr:`davinci.Settings.device`). A GPU run reaches the device through the
-C++ kernels' OpenCL lane for eligible one-layer distance checks and net joins
-(:doc:`../guide/hardware`).
+Building the Python package needs no GPU compiler or device. On an eligible
+GPU run, the OpenCL runtime builds the lane program or loads a matching
+cached binary (:doc:`../guide/hardware`).
 
 The recommended build
 ---------------------
@@ -131,12 +129,13 @@ is not there:
 
    cd ..                                        # anywhere but python/
    python -c "import davinci; print(davinci.__version__)"
+   command -v davinci-lyrdb2layout
    davinci-lyrdb2layout --help
 
-A working install answers a few questions without opening a layout. The
-process-wide settings object is the first thing to look at, because it is the
-only configuration surface the engine has (``DAVINCI_DEVICE`` sets one of its
-defaults):
+The converter's ``--help`` prints usage to stdout and exits with status 0.
+You can inspect the process-wide settings without opening a layout. Five
+settings have environment-backed defaults. Additional variables control the
+device lane and its cache (:doc:`../guide/settings`).
 
 .. doctest::
 

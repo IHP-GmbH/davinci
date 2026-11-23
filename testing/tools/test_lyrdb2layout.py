@@ -541,6 +541,8 @@ class TestRefusals:
         done = run_tool("--nonsense")
         assert done.returncode == 2
         assert "unknown option" in done.stderr
+        assert "usage:" in done.stderr
+        assert done.stdout == ""
 
     def test_an_option_with_no_value(self, run_tool):
         """The last argument being a flag that wants a value is an
@@ -549,12 +551,12 @@ class TestRefusals:
         assert done.returncode == 2
         assert "needs a value" in done.stderr
 
-    def test_help_is_not_an_error_but_is_not_success_either(self, run_tool):
-        """Exit 2 with the usage: there is no output layout, so a shell
-        script that ran this by accident must not proceed."""
-        done = run_tool("--help")
-        assert done.returncode == 2
-        assert "usage:" in done.stderr
+    @pytest.mark.parametrize("flag", ["-h", "--help"])
+    def test_help_prints_usage_to_stdout(self, run_tool, flag):
+        done = run_tool(flag)
+        assert done.returncode == 0
+        assert done.stdout.startswith("usage:")
+        assert done.stderr == ""
 
     def test_a_format_that_is_not_a_format(self, tool_layouts, run_tool,
                                            report_of, tmp_path):

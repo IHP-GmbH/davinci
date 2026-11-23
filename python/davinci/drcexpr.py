@@ -460,12 +460,18 @@ class DrcExprMixin:
     __slots__ = ()
 
     def drc(self, expression):
-        """Run the preserved ``drc`` body.
+        """Apply a bounded distance check or edge-length expression to polygons.
+
+        Parameters
+        ----------
+        expression : CheckExpr or LengthExpr
+            Compare a check or length to a value in microns.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            Ordered distance comparisons return edge pairs. Equality,
+            inequality and the edge-length filter return edges.
         """
         return _reference().DrcExprMixin.drc(self, expression)
 

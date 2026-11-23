@@ -58,9 +58,9 @@ misbehaves or you are changing the engine itself.
        (``libOpenCL.so.1``)
 
 ``python/pyproject.toml`` declares ``numpy`` as the only runtime
-dependency. Between commands the C++ geometry stays in native handles;
-columns become NumPy arrays when something reads them, and commands return
-layer handles or documented scalar and result objects. The interaction map
+dependency. Geometry kernels run in C++. Some Python adapters read or convert
+whole NumPy columns between commands, for example to check coordinate bounds
+when converting edge pairs to polygons. The interaction map
 (:meth:`~davinci.Layer.find_polygon_interactions` and the group calls beside
 it) has native C++ paths, including the group merge; those paths return host
 columns. How a command reaches the C++ kernels is described in
@@ -130,7 +130,7 @@ reproduced by hand from the log:
    * - ``--skip-deps``
      - leave the venv's packages alone; rebuild and reinstall davinci only
    * - ``--test``
-     - run the whole suite in parallel (``pytest testing -n auto``) at the end
+     - run the CPU correctness tests in parallel (``pytest testing -n auto``)
    * - ``-h``, ``--help``
      - print the options above and exit
 
@@ -140,7 +140,11 @@ Then activate the environment, or call its binaries by path:
 
    source .venv/bin/activate
    python -c "import davinci; print(davinci.__version__)"
+   command -v davinci-lyrdb2layout
    davinci-lyrdb2layout --help
+
+The converter's ``--help`` prints usage to stdout and exits with status 0. To exercise
+the converter, see :ref:`building-8-the-command-line-tool`.
 
 Rebuilding after a change is the same command again -- ``./build.sh
 --skip-deps`` when only davinci changed. The script always starts from a clean
@@ -340,10 +344,9 @@ A C++ or ``.pyx`` change requires the full clean ritual from
 5. GPU support
 --------------
 
-The GPU is optional, and nothing special is compiled for it: the device is a
-**runtime setting**. The C++ kernels use an OpenCL GPU through the system
-OpenCL loader and the vendor's driver -- vendor-agnostic GPU support (OpenCL),
-verified on an NVIDIA card, other vendors to be verified. What it gains is measured in :doc:`guide/hardware`.
+Building the package needs no GPU compiler or device. On an eligible GPU run,
+the OpenCL runtime builds the program or loads a matching cached binary.
+See :doc:`guide/hardware` for the whole-deck measurements.
 
 .. code-block:: python
 
@@ -471,13 +474,14 @@ flags.
 
 .. code-block:: bash
 
-   pytest testing -n auto                             # the whole suite in parallel
+   pytest testing -n auto                             # local CPU correctness run
    pytest testing/unit -q                            # correctness only, in one process
    pytest testing --device=gpu                        # optional: the same tests, on a GPU
-   pytest testing --performance --perf-group=core     # the benchmark tree
+   pytest testing --performance --perf-group=core     # the core benchmark group
 
-CI runs the whole suite on its CPU runners, with zero skips and a floor on the
-test count.
+CI runs the CPU correctness selection with its own worker budget, requires
+zero skips and checks a minimum test count. Use ``--performance`` to add all
+benchmarks or ``--perf-group PATH`` for a selected group.
 
 The suite writes its own GDS and OASIS fixtures into a temp directory, so it
 runs anywhere. Only the performance tree wants real layouts, and it *skips* --

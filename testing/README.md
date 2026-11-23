@@ -3,24 +3,28 @@
 | | `unit/` and `tools/` | `performance/` | `gpu/` |
 |---|---|---|---|
 | asks | is the answer **right**; does the shipped command-line tool work | is it **fast enough**, and did it regress | did a GPU run really use the device |
-| needs | nothing — the suite writes its own fixture layouts | most need a corpus of real layouts (see below) | a machine with a GPU |
-| collected by default | **yes** | no — needs `--performance` | no — needs `--device=gpu` |
-| holds | 504 modules in `unit/`, 2 in `tools/` | 80 modules | 5 modules |
-| status | **required**: CI runs it on every change | run by hand, before a performance claim | **optional**, for GPU machines |
+| needs | development dependencies, both engine extensions and the converter. The tests create their fixture layouts | most need a corpus of real layouts (see below) | a machine with a GPU |
+| collected by default | **yes** | use `--performance` for all groups or `--perf-group PATH` for one group | use `--device=gpu` |
+| holds | 511 modules in `unit/`, 2 in `tools/` | 80 modules | 5 modules |
+| status | required on eligible CI runs | run by hand before a performance claim | optional on GPU machines |
+
+Module counts here and below were taken on 2026-11-23 at `62d857a6` by
+recursively counting `test_*.py` files in each directory and matching the
+listed filename patterns within `unit/`.
 
 ```bash
-pytest testing -n auto                           # the whole correctness suite, in parallel: what CI runs
+pytest testing -n auto                           # local CPU correctness run
 pytest testing/unit -k deep                      # one theme
 pytest testing/unit/test_examples.py             # one module: here, the README's quick start
 pytest testing --performance --perf-group=core   # one benchmark group (what needs the corpus skips without it)
 pytest testing --device gpu                      # optional: the suite on a GPU, plus testing/gpu/
 ```
 
-**Davinci 1.3.1**, `pytest testing --collect-only -q` on a CPU run: **34,918 tests** collected;
-7,774 deselected -- the cases of the hierarchy corpus outside its default selection
-(`--hier-corpus=full` collects them) and the `gpu`-marked tests. The benchmarks are not collected
-without `--performance` (227 tests with it). 120 of the collected tests are expected failures
-(`unit/_nativegaps.py` holds the strict ones); none skips, and CI fails on any skip.
+On 2026-11-23 at `62d857a6`, the CPU suite ran **36,103 tests**. Of those,
+36,030 passed and 73 were expected failures, with zero skips. CI used Python
+3.14, the development dependencies in `requirements-test.txt`, and
+`python -m pytest testing` with its worker budget. CI requires at least
+34,908 tests to run. CI run 45124287568, suite job (in the development repository)
 
 ## The rule decks
 
@@ -45,22 +49,23 @@ regression checks and what passing proves. On whole tapeouts the decks' reports 
 
 | when this happens | it means |
 |---|---|
-| a unit test fails | the engine is wrong: no tolerance to adjust; the oracles are independent and the integers exact |
+| a unit test fails | read the assertion and traceback to identify an engine answer, fixture, tool, code rule or environment failure |
 | a benchmark misses its ratio | read it twice: one timing on a busy machine is weather, a reproduction is a measurement |
 | a benchmark skips | its corpus is absent, which is a normal state for a checkout |
 
 <details>
 <summary><b>How CI runs it</b></summary>
 
-CI (`.github/workflows/ci.yml`) builds the engine once and runs the whole suite in one session,
-on the C++ route. The session must report **zero skips**, and the run must reach a floor
-on the number of tests, so a suite that silently shrinks fails. Lint (`flake8`,
-`pylint --errors-only`) and the documentation build run beside it.
+CI runs the CPU correctness suite on pushes to `main` and `dev`, pull
+requests from the same repository, and manual runs. It checks for zero skips
+and a minimum number of tests run. Lint runs separately. The documentation
+job builds on a cache miss.
 
-`-n auto` sizes the workers from the cores idle at that moment and the available memory (about
-1.5 GiB per worker). Each worker has its own temporary folder, runs the engine on two threads
-(CI passes `--worker-threads 1`) and keeps whole files (`--dist loadfile`): keep a module
-short, or it is the run's long pole.
+CI calculates its worker count from available CPUs and memory and passes
+`--worker-threads 1`. With at least two workers it passes the count to
+`-n` and keeps whole modules together with `--dist loadfile`. Otherwise it
+uses `-n auto`. The local `-n auto` command uses the test harness's sizing.
+See [the CI workflow](../.github/workflows/ci.yml).
 
 </details>
 
@@ -117,7 +122,7 @@ testing/
     data/                    small committed inputs: stored KLayout answers, API tables
     test_cmd_*.py            one module per command (126)
     test_flatoracle_*.py     the KLayout 0.30.9 replay beside them (79)
-    test_deep_*.py           hierarchical execution against the flattened answer (19)
+    test_deep_*.py           hierarchical execution against the flattened answer (15)
     test_hier_equiv_*.py     the hierarchy corpus (../hiercorpus/): hierarchical answers
                              against the flattened copy and KLayout 0.30.9's deep mode
     test_cpproute*.py        the C++ route
@@ -148,7 +153,7 @@ testing/
 
 | marker | meaning |
 |---|---|
-| `performance` | a benchmark, not a correctness test; needs `--performance` |
+| `performance` | a benchmark selected with `--performance` or `--perf-group PATH` |
 | `gpu` | needs two devices to exist; deselected unless `--device=gpu` |
 | `host` | the host is its subject in any run (a NumPy builder, an explicit cpu) |
 | `slow` | takes more than a few seconds |

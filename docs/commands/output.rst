@@ -63,7 +63,7 @@ The commands
      - does
    * - ``davinci.report.report`` ``(path, layout, description=None, threads=0)``
      - Declare the run's report against a layout. (The compiled
-       :func:`davinci.report` function spells the third argument ``title``.)
+       :func:`davinci._core.report` function spells the third argument ``title``.)
    * - :meth:`Layer.output(category=None, description=None, rows=None, notes=...) <davinci.Layer.output>`
      - Write this layer into the **currently declared** report. Returns the
        item count.

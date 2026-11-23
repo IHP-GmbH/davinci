@@ -28,3 +28,18 @@ those counts.
 
 `example.gds` is the committed example fixture; open it in KLayout to see the
 shapes.
+
+## Photonics deck
+
+Most one-layer rules read the primary layer. `PH.MRG2` and `PH.W3` read the
+secondary layer. Both decks use microns for lengths, square microns for
+areas and degrees for angles. Counts and area ratios are dimensionless.
+
+The circle filter requires a square bounding box, no holes, at least 16
+vertices and a box-to-area ratio from 1.260 through 1.290, including both
+endpoints in Davinci. For a regular 32-gon the ratio is about 1.2815 with
+vertices on the coordinate axes and 1.2691 after a half-step rotation.
+
+With `phot_deck.py`, supply `--topcell` when the file has several top cells.
+The deck reads a layer once when `--la` and `--lb` give the same integer pair,
+even with different spellings such as `1/0` and `01/0`.

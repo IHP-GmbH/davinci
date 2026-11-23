@@ -36,7 +36,7 @@ process-wide settings.
    * - :class:`davinci.Report`
      - One KLayout-readable marker database built a layer at a time.
    * - ``from davinci.report import report``
-     - Declare the current marker report against an opened layout.
+     - Declare the current marker report. See :func:`davinci.report.report`.
    * - :class:`davinci.Settings`
      - Validated process-wide engine settings.
    * - :data:`davinci.settings`

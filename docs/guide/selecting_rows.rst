@@ -7,8 +7,9 @@ A selection answers *which existing rows satisfy this question?* without
 changing a coordinate. This chapter covers relations between polygon layers,
 measurement and shape filters, the corresponding edge relations, exact angle
 and length windows, and the commands that cut an edge at a region boundary.
-Every answer is a reference into its owner, so the examples also show what a
-selection costs.
+A selection tests a predicate and can share coordinates through row indices.
+Check the return type. Polygon ``with_angle`` produces corner markers, and
+``with_density`` produces tile polygons.
 
 .. contents:: On this page
    :local:
@@ -21,12 +22,11 @@ selection costs.
    poly = layout.read_layer(30, 0)
    nwell = layout.read_layer(31, 0)
 
-A select keeps some of a layer's rows and changes no coordinate. The answer is a
-REFERENCE — a ``polygon_ref`` or an ``edge_ref`` — which owns nothing, names the rows
-it kept, and is an ordinary layer everywhere else. A select of a select stays one
-hop. A RELATION reads its receiver merged, so the rows it keeps are rows of the
-receiver's MERGED polygons (or merged edges) and the reference points into that
-merged view; a ``raw()`` receiver keeps its rows as drawn.
+A reference names selected rows in its owner. A selection of a reference
+still points directly to the owner. Polygon relations normally test merged
+polygons. A ``raw()`` receiver uses rows as drawn. When placements of one
+stored row disagree on ``inside()``, the result can materialize the selected
+rings.
 
 **On a CPU run these run in C++.** The relations (``interacting``,
 ``inside``, ``outside``, ``overlapping``, ``covering`` and their twins), the

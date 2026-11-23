@@ -3,10 +3,9 @@
 Execution model
 ===============
 
-This chapter answers three questions a deck author needs settled before
-writing a rule: *when* does a command run, *what* does it hand back, and
-*when* is the report written. The answer to all three is **immediately**:
-every command executes when it is called and returns a finished result.
+Deck calls run synchronously. A call can return a layer before its polygon
+rows have been computed. Report output writes the items for each layer
+as the deck reaches it, and saving assembles the final report.
 
 .. contents:: On this page
    :local:
@@ -21,10 +20,10 @@ every command executes when it is called and returns a finished result.
 Every command runs when it is called
 ------------------------------------
 
-Reading is eager, and so is everything after it. :class:`davinci.Layout`
-opens and probes the file; :meth:`~davinci.Layout.read_layer` decodes the
-layer on the spot; a command runs its kernel in the call and returns a
-:class:`davinci.Layer` whose rows exist the moment the call returns:
+:class:`davinci.Layout` opens and probes the file, and
+:meth:`~davinci.Layout.read_layer` decodes the requested layer. A command can
+return a native handle or retain the operands of a union. A later command or
+column access that needs polygon rows can trigger the remaining work.
 
 .. doctest::
 
@@ -35,10 +34,10 @@ layer on the spot; a command runs its kernel in the call and returns a
    >>> grown.size, grown.is_ref
    (3, False)
 
-A **selection** is the one kind of answer that computes nothing: it is a
-reference naming rows of the layer it was selected from, and it is also
-complete at the call -- its row list exists, only the coordinates are shared
-(:doc:`../guide/selecting_rows`):
+A **selection** tests a predicate. Here the answer shares the selected
+coordinates with its owner through row indices. Other commands build
+geometry, such as the tiles returned by ``with_density`` and the corner
+markers returned by polygon ``with_angle`` (:doc:`../guide/selecting_rows`).
 
 .. doctest::
 
@@ -94,14 +93,12 @@ except that final assembly:
    False 1
    1 True
 
-Errors arrive at the call
-^^^^^^^^^^^^^^^^^^^^^^^^^
+When errors surface
+^^^^^^^^^^^^^^^^^^^
 
-Because a command runs where it is written, it also fails where it is
-written. A refusal -- a distance check on a raw layer, a second read of a live
-layer, a command with no deep form on a layer the router sends deep -- raises
-in the line that asked for it, with the layer or the command and the reason in
-the message:
+An unsupported argument can raise immediately, as in the raw distance
+check below. If a union retains its operands, an error building its rows
+can surface later, at the operation that first needs those rows.
 
 .. doctest::
 
@@ -113,26 +110,23 @@ Most commands answer a deep layer, in its cells or on its flat merged region
 (:doc:`../internals/cpp_route`); a command form with no deep variant raises
 the router's "no deep variant yet" refusal on a deep layer.
 
-The deep/flat decision itself is taken per call, from the layer's
-:attr:`~davinci.Layer.flatness_ratio` against
-:attr:`davinci.Settings.flat_ratio_force_flattening`
-(:doc:`../commands/deep_and_flat`), and the device is read from
-:attr:`davinci.Settings.device` at each command. On a GPU run the rows stay
+:meth:`~davinci.Layer.as_flat` and commands that consult the flatness ratio
+use :attr:`davinci.Settings.flat_ratio_force_flattening`. Native hierarchy
+drivers also consider the placed count, reuse, geometry and supported forms
+(:doc:`../commands/deep_and_flat`). Each command reads
+:attr:`davinci.Settings.device`. On a GPU run the rows stay
 in host memory, and the eligible distance checks and net joins may go to the
 OpenCL device lane (:doc:`../guide/hardware`).
 
 What is cached
 ^^^^^^^^^^^^^^
 
-Three results are computed once per layer and reused by every later command:
-the merge (:meth:`~davinci.Layer.merged`), the flattened view a flat-routed
-command runs on (:meth:`~davinci.Layer.as_flat`), and the interaction map
-(:meth:`~davinci.Layer.find_polygon_interactions`); a read also keeps the
-flat merged region the C++ commands read, within a byte budget
-(:doc:`../internals/cpp_route`). Derived columns and local/deep bounding
-boxes are cached too. Geometric commands such as ``sized`` are computed
-again when called again -- ``metal1.sized(0.5)`` twice is two sizings,
-each an owner of its own arrays until Python drops it.
+A layer can cache its merge (:meth:`~davinci.Layer.merged`), flat view
+(:meth:`~davinci.Layer.as_flat`) and interaction map
+(:meth:`~davinci.Layer.find_polygon_interactions`). The engine also keeps
+native regions within a byte budget and can rebuild an evicted region on
+demand (:doc:`../internals/cpp_route`). Derived columns and bounding boxes
+are cached too. Calling ``metal1.sized(0.5)`` twice runs the sizing twice.
 
 .. note::
 
@@ -140,10 +134,9 @@ each an owner of its own arrays until Python drops it.
    dropped, or at once by :meth:`~davinci.Layer.forget`, which returns
    ``True`` for it; references into it keep the rows they name. A read, or
    the merged or flat view another layer keeps, stays usable and ``forget()``
-   returns ``None`` (:doc:`../guide/memory_lifecycle`). The peak memory of a
-   rule is therefore the sum of the intermediates its Python code keeps alive
-   at once -- a long chain written as one expression frees each step as the
-   next consumes it, a chain assigned to names does not.
+   returns ``None`` (:doc:`../guide/memory_lifecycle`). Live Python references
+   affect how long results are retained. Peak process memory also includes
+   native caches and temporary allocations made by the kernels.
 
 What this means for a deck
 --------------------------
@@ -157,8 +150,7 @@ Two rules that both need ``metal1.merged()`` share
 the merge only because it is cached on the layer; two rules that both size the
 same layer by the same distance do the work twice. Ordering is the deck's:
 a rule that flattens a large layer runs when the deck reaches it, whatever
-else is live. None of this affects the answers; it affects time and peak
-memory, and the deck controls both:
+else is live. The order can affect run time and peak memory.
 
 - **Compute shared work once.** A result several rules need is kept in a name
   and reused, rather than asked for again.

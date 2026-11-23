@@ -11,13 +11,11 @@ fetched from the libraries' inventories.
 
 .. py:class:: numpy.ndarray
 
-   A NumPy array. On a CPU run the columns a layer hands out (``x``, ``y``,
-   ``sizes``, the edge and edge-pair columns) are NumPy arrays: a read
-   layer's are views onto the engine's own buffer, nothing copied, and an
-   answer's are arrays of its own. :attr:`davinci.Layer.net_ids`,
-   :attr:`davinci.PolygonArray.ortho` and :attr:`davinci.PolygonArray.ring`,
-   the bounding-box arrays, :attr:`davinci.Layer.multiplicity` and the
-   interaction maps are NumPy arrays too.
+   Layer columns such as ``x``, ``y`` and ``sizes`` are NumPy arrays. A
+   column can share storage with a read buffer or a generated native result.
+   Typed blocks such as :class:`~davinci.arrays.BBoxArray` and
+   :class:`~davinci.arrays.InteractionArray` expose their data as individual columns.
+   See :doc:`arrays` for the accessors.
    `NumPy reference <https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html>`_.
 
 .. py:class:: numpy.dtype

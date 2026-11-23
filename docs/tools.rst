@@ -75,14 +75,12 @@ whole.**
    * - ``--allow-empty``
      - a report with no items is a success, not an error
    * - ``-h``, ``--help``
-     - print the usage to stderr and exit with status 2 -- the usage path, not
-       a success
+     - print usage to stdout and exit with status 0
 
-The program exits ``0`` on success, ``2`` on a usage error (``--help``
-included), and ``1`` on a conversion error, with one ``ERROR`` line on stderr
-saying what went wrong; a malformed numeric option value is parsed before that
-handler and can end differently. The engine's own ``[davinci]`` read log also
-goes to stderr. A report that names a cell the original layout does not have
+The program exits ``0`` on success and ``2`` on a usage error. A conversion
+error exits ``1`` and prints one ``ERROR`` line on stderr. A malformed numeric
+option value is parsed before that handler and can end differently. The engine's
+own ``[davinci]`` read log also goes to stderr. A report that names a cell the original layout does not have
 (the two are not the same design), or a category that names no layer, fails
 before any output is written. A marker value that cannot be read as a polygon
 is reported after the output is closed, so the partial file is there to
@@ -154,8 +152,8 @@ it read and what it wrote:
    IN  rules.lyrdb  items=6 markers=6 categories=2 skipped=0 streamed=0.0 MB
    OUT markers.oas  format=oasis polygons=6 instances=3 cells=2 fractured=0 runs=2 jobs=24 dbu=1000
 
-``--layer-offset 0`` keeps the file's own layer numbers, and ``--help`` is the
-usage path rather than a success:
+``--layer-offset 0`` keeps the file's own layer numbers, and ``--help`` prints usage
+and exits successfully:
 
 .. doctest::
 
@@ -166,7 +164,7 @@ usage path rather than a success:
    >>> davinci.Layout("plain.gds").layers
    [(8, 0), (8, 1)]
    >>> subprocess.run([tool, "--help"], capture_output=True).returncode
-   2
+   0
 
 Reproducible output
 ^^^^^^^^^^^^^^^^^^^

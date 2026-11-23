@@ -128,17 +128,17 @@ of ``davinci.cpproute.CppLayer``:
    * - ``cppnets.py``
      - net extraction: flat copies labelled by one C++ union-find
 
-Every command has the same shape: translate the arguments the deck wrote into
-the geometry core's numbers, hand anything the translation does not cover to
-the command's validating interface, run the handle operation, and answer a hollow
-``CppLayer``.
+Routed commands translate deck arguments and call the geometry kernels in
+C++. A geometry result can be a plain ``Layer`` or a specialized subclass.
+For example, a distance check returns an edge-pair layer, while ``andnot``
+returns a pair of layers. See the return type for the individual command.
 
-**A CppLayer is a layer that holds a handle.** Its columns (``x``, ``y``,
-``sizes``, the polygon or edge array) are materialised the first time anything
-reads one -- a command that reads columns, a report output, a test. A chain of
-routed commands copies no geometry into Python: the markers are the only rows
-that come out. The columns are NumPy arrays. Its answers are flat: their rows
-sit in the top cell's frame, so the report writes them there (:doc:`writer`).
+A ``CppLayer`` holds a native handle and can materialize columns on first
+access. Python adapters sometimes inspect or convert full NumPy columns
+between commands. For example, converting edge pairs to polygons checks
+coordinate bounds before narrowing the columns. A generated layer can retain
+its cell attribution or hold projected rows in the selected top cell's frame.
+The report writer uses that attribution (:doc:`writer`).
 
 **The read.** ``Layout.read_layer`` returns the product's read wrapped in a
 ``CppLayer``; its handle is built when a routed command first needs it, by

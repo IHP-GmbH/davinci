@@ -196,9 +196,10 @@ layer.valid           # False once forgotten
 layer.size            # polygons -- an int
 ```
 
-The read itself is complete when `read_layer` returns, and every command and
-computed property runs as it is called
-([`execution/index.rst`](execution/index.rst)).
+The read is complete when `read_layer` returns. Deck calls are synchronous,
+but a union can keep its operands until a later command or column access
+needs its polygon rows. That access can incur the cost or raise an error.
+See [the execution model](execution/index.rst).
 
 The geometry:
 
@@ -478,8 +479,8 @@ are measured in each cell's own frame, as KLayout does in deep mode, and `move` 
 **Merged semantics applies where the reference applies it**, and that is almost
 everywhere: `and`, `not`, `or`, `sized`, `holes`, `extents` and `corners` merge the
 receiver first, and so do the row filters, the relations, `with_holes`, the edge
-filters and relations and `to_edges`; `join` and `in_` / `not_in` read rows as
-stored, and `raw()` switches it off. It is not a formality — a merge
+filters and relations and `to_edges`. `join` concatenates stored rows. Polygon
+membership respects the raw or merged semantics of each operand. A merge
 CHANGES THE VERTEX SET, which is why `corners` on ten stored rings reports
 seven concave corners and not the six the stored vertices have.
 
@@ -1245,21 +1246,20 @@ the doubled area for a polygon layer and **`None`** for a kind that has none —
 `None`, not `0`, because zero is an area. An **edge-pair** receiver answers
 `(count, None)` too: a marker has no area.
 
-### `merged` — the explicit merge a check's caller supplies
+### Reusing a merged polygon layer
 
 ```python
 # inputs: layer
 clean = layer.merged()      # the merged result: a registered polygon Layer
 ```
 
-**A read is never merged, and merged semantics is on by default.** The rows a
-read hands you are the file's; every command then reads its receiver MERGED, as
-the reference does — the generating commands, the row filters and relations, the
-edge relations, `to_edges` and `with_holes` — through one merged view per layer,
-built once and kept. `raw()` switches that off; `join` and `in_` / `not_in` read
-rows as stored. Whether a command merges what it **produces** is command-specific
-(below): the booleans, `sized`, `holes` and `corners` do; `extents`, `middle` and
-the `extended` family keep one output object per input object.
+A polygon read exposes the file's rows. Commands normally use the merged
+region, which the engine can cache and rebuild after eviction. For polygon
+membership, `in_` and `not_in` compare each operand using its own semantics.
+Apply `raw()` to either operand whose individual drawn rows you want compared.
+`join` concatenates stored rows. Output merging depends on the command.
+Booleans, `sized`, `holes` and `corners` merge their outputs. Commands such as
+`extents` and `middle` keep one output object per input object.
 
 **A distance check reads the receiver's merged region**, so calling `merged()`
 first changes nothing. A `raw()` receiver is refused.
@@ -1271,15 +1271,14 @@ does**, not by which one it is:
 |---|---|---|
 | **generation** | computes coordinates the input did not have — `holes`, `sized`, `corners`, the booleans | **yes** |
 | **per-object generation** | one output object per input object — `extents`, `middle`, `extended`, `extended_in`, `extended_out` | **no** — degenerate rows kept |
-| **selection** | names a subset of the receiver's rows — of its merged view, unless it is `raw()` — every `with_*`, every relation, every row filter | **no** |
+| **selection** | tests a predicate and keeps matching rows, as in `with_area` | **no** |
 | **derivation** | re-presents or concatenates rows — `to_edges` (the merged boundary), `join` (rows as stored) | **no** |
 | **any edge answer** | whatever the kind | **no** |
 
-A **selection produces no new geometry.** A filter or a relation reads its
-receiver's merged view — built once per layer and kept — and answers a
-reference naming rows of that view; under `raw()` it names the stored rows
-instead. `select(rows)` names exactly the rows you give it. Either way the
-answer copies no coordinate.
+A row selection can share the owner's coordinates by storing indices.
+If placements of one stored polygon disagree on `inside()`, the result can
+hold the selected rings. Check the command's return type. For example,
+`with_density` creates tiles and polygon `with_angle` creates corner markers.
 
 `join` is the one that catches people out. It is **concatenation** —
 merging its answer would make it `or`.

@@ -194,9 +194,7 @@ PY
 rmdir "$NEUTRAL" 2> /dev/null || true
 TOOL="$VENV/bin/davinci-lyrdb2layout"
 [ -x "$TOOL" ] || die "davinci-lyrdb2layout is not in $VENV/bin -- the tool did not install"
-# --help exits 2 by design (it is the usage path), so under pipefail the
-# exit code is not the verdict; the usage text is.
-TOOL_HELP="$("$TOOL" --help 2>&1 || true)"
+TOOL_HELP="$("$TOOL" --help)" || die "$TOOL --help failed"
 grep -q '^usage:' <<< "$TOOL_HELP" || die "$TOOL does not run: $TOOL_HELP"
 printf '  tool      %s\n' "$TOOL"
 if [ "$COVERAGE" = 1 ]; then

@@ -316,10 +316,10 @@ never holds either file whole.
    :doc:`density`
       Where the density block's numbers come from.
    :doc:`../api/report`
-      :class:`davinci.Report` and :func:`davinci.report` with every parameter.
+      :class:`davinci.Report` and :func:`davinci.report.report` with every parameter.
    KLayout
       ``report(description, filename)`` in a KLayout DRC script and
       ``Region#output(category, description)`` are the counterparts of
-      :func:`davinci.report` and :meth:`~davinci.Layer.output`. KLayout writes
+      :func:`davinci.report.report` and :meth:`~davinci.Layer.output`. KLayout writes
       the whole database at the end of the script; Davinci serialises each
       output as it is added and closes the file on ``save()``.

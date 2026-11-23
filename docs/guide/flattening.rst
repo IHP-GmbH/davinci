@@ -53,8 +53,8 @@ the doubled area for a polygon layer and **``None``** for a kind that has none �
 
 .. _usage-merged-the-one-command-that-merges-and-the-caller-calls-it:
 
-``merged`` — the explicit merge a check's caller supplies
----------------------------------------------------------
+Reusing a merged polygon layer
+------------------------------
 
 .. code-block:: python
 
@@ -65,14 +65,14 @@ read hands you are the file's; every command then reads its receiver
 **merged**, as the reference does: the generating commands (a boolean,
 sizing, extents, holes, corners), the row filters and relations, the edge
 relations, ``to_edges`` and ``with_holes``. ``raw()`` switches merged
-semantics off for a layer; ``join`` and ``in_`` / ``not_in`` read rows as
-stored. Output merging depends on the generator: ``sized`` merges its
+semantics off for that operand. Polygon membership compares each side of
+``in_`` and ``not_in`` using its own semantics. ``join`` concatenates stored
+rows. Output merging depends on the generator: ``sized`` merges its
 polygons, while ``extents`` and ``middle`` retain per-object output rows
 without a union.
 
 **A distance check reads its receiver merged.** A check always reads the
-receiver's merged region; every deck rule also calls ``merged()`` first, which
-changes nothing. A ``raw()`` receiver is refused: measuring each raw polygon
+receiver's merged region. Calling ``merged()`` first is optional. A ``raw()`` receiver is refused: measuring each raw polygon
 alone is a different answer, not the same one more slowly.
 
 **Which commands merge their output is decided by what the command
@@ -89,7 +89,7 @@ does**, not by which one it is:
        ``sized``, ``corners``, ``extended``, ``extended_in``, the booleans
      - command-dependent; ``extents`` and ``middle`` do not union their output rows
    * - **selection**
-     - names a subset of the receiver's rows — of its merged view, unless it is ``raw()`` — every ``with_*``, every relation, every row filter
+     - tests a predicate and keeps matching rows, as in ``with_area``
      - **no**
    * - **derivation**
      - re-presents or concatenates rows — ``to_edges`` (the merged boundary), ``join`` (rows as stored)
@@ -98,11 +98,11 @@ does**, not by which one it is:
      - whatever the kind
      - **no**
 
-A **selection produces no new geometry.** A filter or a relation reads its
-receiver's merged view -- built once per layer and kept -- and answers a
-reference naming rows of that view; under ``raw()`` it names the stored rows
-instead. ``select(rows)`` names exactly the rows you give it. Either way the
-answer copies no coordinate.
+A row selection can share coordinates with its owner through indices. If
+different placements disagree on ``inside()``, the result can hold the
+selected rings. Some filters construct geometry: ``with_density`` makes tiles
+and polygon ``with_angle`` makes corner markers. A cached native region can be
+evicted and rebuilt when needed.
 
 ``join`` is the one that catches people out. It is **concatenation** —
 merging its answer would make it ``or``. Where the C++ route answers two

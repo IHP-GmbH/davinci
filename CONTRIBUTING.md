@@ -29,7 +29,7 @@ why, so a reviewer never has to explain the same thing twice.
 See **[docs/BUILDING.md](docs/BUILDING.md)** for the full build. The short version:
 
 ```bash
-./build.sh --test                     # venv, deps, clean build on every CPU but one, verify, the whole suite
+./build.sh --test                     # create the venv, build, verify, run the CPU correctness tests
 ```
 
 Or by hand, into an environment that already has `requirements-test.txt`:
@@ -73,16 +73,14 @@ These are not style preferences: each has a defect behind it.
 Every coordinate is stored as an integer at the layout's database unit — `x` and `y`
 follow the run's integer width (int32, or int64 for a layout that needs it),
 initially chosen at open and promoted to int64 if a later coordinate requires it.
-What a check **decides** — orientation, side, facing, overlap,
-`distance < d` — is decided in integer arithmetic: int64 on pair-local coordinates,
-and `__int128` in C++ only where an operand passes 2³¹.
+In the pair checker, dot and cross products use 128-bit intermediates even
+for small coordinates. Distance decisions compare full-width products.
 
-A float is used only where it was measured necessary, and each use is one path, written
-down at the site:
+Precision depends on the operation:
 
-- **values that become marker coordinates** — a near part, a projected endpoint, a
-  sizing offset — are computed in float64 and rounded **once** to the nearest integer,
-  the same rounding KLayout performs;
+- **Pair-marker endpoints** use exact rational parameters when possible,
+  rounded at the database grid. The approximate path uses C++ `long double`,
+  whose precision depends on the platform.
 - **non-orthogonal transforms** use float64 products rounded once to the run width
   (`src/kernel/port/p8/columns.cpp`); orthogonal ones move points by sign and swap
   alone, with no float;
@@ -96,11 +94,12 @@ ladder instead:
 
 1. **Rebase.** Post-prune operands are local differences — subtract the local origin
    and the number space collapses.
-2. **Transform both sides of the comparison.** `|cross| ≤ r·isqrt(len²)` instead of
-   `cross² ≤ r²·len²`; a shared shift applied to both sides preserves the order
-   exactly.
-3. **Per-operand shift**, where exactness is preserved or the bounded error is
-   acceptable *and recorded*.
+2. **Preserve the inequality.** For nonnegative radius `r`, compare
+   `cross² ≤ r² × length²` with the full-width product comparison. Substituting
+   the integer square root for the edge length is exact when `length²` is a
+   perfect square. Otherwise it can change a boundary decision.
+3. **Shift only with a proof.** A common right shift can discard the bits
+   that distinguish two operands. Keep those bits when they affect the result.
 4. **Wider integers** (`__int128`, or a limb comparison) for a genuine wide product.
 
 Guards **raise**. An output coordinate that does not fit its width is an exception,
@@ -111,12 +110,11 @@ to nearest and its areas are exact integers (`src/third_party/clipper2/patches/`
 ### 3.2 Python is the interface; data and execution live in C++
 
 New engine data and execution belong in C++. Python takes the arguments and settings,
-passes handles and parameters to the C++ core, and returns handles or small scalars;
-geometry becomes NumPy arrays only when a caller reads it. Do not add Python loops
-over shapes, cells or report items, and do not keep NumPy geometry arrays
-alive between commands. Command interfaces validate calls; geometry execution belongs
-in the compiled kernels. Independent Python reference models used as test oracles
-belong in the tests, not in the product.
+passes handles and parameters to the C++ core, and returns handles or small scalars.
+Some existing adapters inspect full columns, for example to check coordinate
+bounds when converting edge pairs to polygons. Keep new computations over
+shapes, cells and report items in C++. Command interfaces validate calls.
+Independent Python reference models used as test oracles belong in the tests.
 
 ### 3.3 Keep the hierarchy where it pays, and never guess
 
@@ -132,11 +130,11 @@ caller has a deep form; `flatness.prefers_deep(layer)` says this receiver should
 take it. A command that cannot answer a receiver yet **refuses by name** — the
 layer, the ratio and what to do instead — rather than answering approximately.
 
-**A command's C++ body is listed.** The commands are listed in `davinci.cpproute` (their
-bodies are the `_cpp*.py` modules over `davinci._kernel`), and `route_counts()` there
-reports which commands a run answered. A GPU run uses the same bodies. A changed C++ body
-is checked against the previous answer on the same fixtures. The bodies are described in
-`docs/internals/cpp_route.rst`.
+**Follow a command to its kernel.** Start with `_cppops.ROUTED_COMMANDS` and
+`_port_routes` in the Python package to find the adapter. Follow its call
+through `_kernel.pyx` or the included binding to the C++ body under
+`src/kernel`. The route counters in `davinci.cpproute` report which commands
+ran. Check a changed kernel against the previous answer on the same fixtures.
 
 **A hierarchical answer is checked against the flat one.** Run the command on a
 hierarchical fixture and on its flattened copy and compare exactly
@@ -162,7 +160,7 @@ with `ast` and checks
 |---|---|---|
 | Lines of CODE per function | **≤ 40** | every function in `python/davinci`, nested ones included |
 | Control-flow nesting depth | **≤ 4** | every function in `python/davinci` |
-| NumPy-style docstring, with at least one underlined section | **every** function — four recorded exceptions (`RECORDED_EXCEPTIONS`), a list that may shrink and may not grow | `python/davinci` |
+| NumPy-style docstring with an underlined section | every function. The four names in `RECORDED_EXCEPTIONS` refer to files that have been removed | `python/davinci` |
 | GPL-3.0 header | within the **first 25 lines** of every file | `python/davinci` and `testing` |
 | Lines per file | **≤ 3,500** | `python/davinci` and `testing` |
 

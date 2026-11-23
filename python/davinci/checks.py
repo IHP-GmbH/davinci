@@ -938,92 +938,194 @@ class DistanceChecksMixin:
         return _reference().DistanceChecksMixin._distance_check(self, where, other, args, kwargs)
 
     def width(self, *args, **kwargs):
-        """Run the preserved ``width`` body.
+        """Find facing edges where the width is below the minimum.
+
+        Parameters
+        ----------
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.width(self, *args, **kwargs)
 
     def space(self, *args, **kwargs):
-        """Run the preserved ``space`` body.
+        """Find facing outside edges closer than the minimum spacing.
+
+        Parameters
+        ----------
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
+            For example, pass ``square, whole_edges`` after the distance or use
+            ``metric=square, whole_edges=True``.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.space(self, *args, **kwargs)
 
     def notch(self, *args, **kwargs):
-        """Run the preserved ``notch`` body.
+        """Find spacing violations within a single polygon.
+
+        Parameters
+        ----------
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.notch(self, *args, **kwargs)
 
     def isolated(self, *args, **kwargs):
-        """Run the preserved ``isolated`` body.
+        """Find spacing violations between different polygons.
+
+        Parameters
+        ----------
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.isolated(self, *args, **kwargs)
 
     def separation(self, other, *args, **kwargs):
-        """Run the preserved ``separation`` body.
+        """Find spacing violations between this layer and the other layer.
+
+        Parameters
+        ----------
+        other : Layer
+            Partner layer for the check.
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.separation(self, other, *args, **kwargs)
 
     def sep(self, other, *args, **kwargs):
-        """Run the preserved ``sep`` body.
+        """Check separation from the other layer, as for separation().
+
+        Parameters
+        ----------
+        other : Layer
+            Partner layer for the check.
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.sep(self, other, *args, **kwargs)
 
     def overlap(self, other, *args, **kwargs):
-        """Run the preserved ``overlap`` body.
+        """Find where this layer overlaps the other by less than the minimum.
+
+        Parameters
+        ----------
+        other : Layer
+            Partner layer for the check.
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.overlap(self, other, *args, **kwargs)
 
     def enclosing(self, other, *args, **kwargs):
-        """Run the preserved ``enclosing`` body.
+        """Find where this layer encloses the other by less than the minimum.
+
+        Parameters
+        ----------
+        other : Layer
+            Partner layer for the check.
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.enclosing(self, other, *args, **kwargs)
 
     def enclosed(self, other, *args, **kwargs):
-        """Run the preserved ``enclosed`` body.
+        """Find where the other layer encloses this one by less than the minimum.
+
+        Parameters
+        ----------
+        other : Layer
+            Partner layer for the check.
+        *args
+            Minimum distance in microns, followed by optional markers.
+            The default metric is Euclidean.
+        **kwargs
+            Options by keyword. See :ref:`syntax-the-options` for metrics,
+            edge, angle, projection and property options for each receiver.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            The violating edge pairs by default. Equality and inequality
+            with ``filtering_option`` return an edge layer.
         """
         return _reference().DistanceChecksMixin.enclosed(self, other, *args, **kwargs)
 
@@ -1040,12 +1142,18 @@ class DistanceChecksMixin:
         return check(self)
 
     def ongrid(self, *grid):
-        """Run the preserved ``ongrid`` body.
+        """Find polygon vertices off the grid.
+
+        Parameters
+        ----------
+        *grid
+            One pitch for both axes or separate x and y pitches in microns.
+            A zero pitch disables the check on that axis.
 
         Returns
         -------
-        object
-            The command's preserved eager result.
+        Layer
+            An edge-pair layer with one point marker per off-grid vertex.
         """
         return _reference().DistanceChecksMixin.ongrid(self, *grid)
 

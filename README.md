@@ -35,13 +35,13 @@ Davinci 1.3.1 against KLayout 0.30.9, the whole rule deck, 12 physical cores eac
 
 ## Results
 
-Davinci 1.3.1 against KLayout 0.30.9, the whole rule deck on public designs:
+KLayout 0.30.9 and Davinci 1.3.1 on 12 physical cores of the 24-core Xeon Skylake-class VM with 62 GiB RAM. Peak memory covers the whole process tree. Times are summed over the public designs for each PDK.
 
 <!-- BEGIN generated:summary -->
 | PDK | designs | faster on | speed-up min · median · **geo. mean** · max | less memory min · median · **geo. mean** · max | KLayout 0.30.9, summed | Davinci 1.3.1, summed |
 |---|---:|---:|---|---|---:|---:|
-| IHP SG13G2 | 102 | 102 of 102 | 1.15× · 5.88× · **5.82×** · 18.3× | 1.03× · 9.95× · **9.12×** · 57.9× | **10.7 h** | 102.0 min |
 | GF180MCU | 44 | 43 of 44 | 0.85× · 2.04× · **1.95×** · 2.28× | 1.24× · 1.38× · **1.43×** · 2.21× | **9.7 h** | 5.2 h |
+| IHP SG13G2 | 102 | 102 of 102 | 1.15× · 5.88× · **5.82×** · 18.3× | 1.03× · 9.95× · **9.12×** · 57.9× | **10.7 h** | 102.0 min |
 <!-- END generated:summary -->
 
 <!-- BEGIN generated:scaling -->
@@ -112,13 +112,15 @@ Other modes and locations:
 
 ## Check it yourself: one public chip per technology
 
-Two public chips from the tables above, with the commands to repeat both tools' runs:
+Both tools used 12 physical cores of a 24-core, 48-thread Xeon Skylake-class VM with
+62 GiB RAM. Times are for the whole Davinci deck and the longest KLayout 0.30.9
+deck part. Peak memory covers the process tree, taking the largest part for KLayout.
 
 <!-- BEGIN generated:checkit -->
 | technology | public layout | KLayout 0.30.9, longest deck part | Davinci 1.3.1, whole deck | faster | less memory | reports |
 |---|---|---:|---:|---:|---:|---|
-| IHP SG13G2 | `FMD_QNC_ocdcpro_poc` | **35.7 min** · 18.0 GiB | 3.0 min · 7.1 GiB | **11.7×** | 2.55× | agree on all 629 rules compared |
 | GF180MCU | `caravel_1800c979` | **19.3 min** · 15.2 GiB | 9.3 min · 9.4 GiB | **2.07×** | 1.61× | differ only on known items: `MIM.3` (of 724 rules compared) |
+| IHP SG13G2 | `FMD_QNC_ocdcpro_poc` | **35.7 min** · 18.0 GiB | 3.0 min · 7.1 GiB | **11.7×** | 2.55× | agree on all 629 rules compared |
 <!-- END generated:checkit -->
 
 <sub>From the runs described under [Results](#results): Davinci with the commands below, two designs at a time on
@@ -129,13 +131,30 @@ and density started together), which takes at least as long as its longest part.
 <details>
 <summary><b>The commands, to repeat each run</b></summary>
 
-You need Davinci with a deck ([quick start](#quick-start), step 2), the KLayout 0.30.9
-application on `PATH`, and `pip install klayout==0.30.9` for KLayout's deck runners. Pin 12
-*physical* cores with `taskset`. Times depend on the machine and on what else runs on it.
+Use the measured engine (`b9e163bc`), IHP deck (`835c7f2`) and GF180MCU deck
+(`89e97ce`). Install from those checkouts, with the KLayout 0.30.9 application
+on `PATH` and `klayout==0.30.9` for its Python runners. Record the actual
+revisions, flags and CPU topology for each run. Start each technology example
+from the engine repository root.
+
+Use `lscpu -e=CPU,SOCKET,CORE` and `taskset -pc $$` to select one allowed logical
+CPU from each of 12 distinct (socket, core) pairs. The measurement VM used the
+even IDs below. Set `CPU_LIST` to the verified list on your machine.
 
 ```bash
-# wall time, and the peak memory of the whole process tree (systemd, cgroup v2)
-peak() { systemd-run --user --scope --quiet bash -c '"$@"; echo "peak memory: $(( $(cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak) / 1048576 )) MiB"' _ "$@"; }
+CPU_LIST=0,2,4,6,8,10,12,14,16,18,20,22  # measurement VM
+# Wall time and peak memory of the process tree (systemd, cgroup v2)
+peak() {
+    systemd-run --user --scope --quiet bash -c '
+        "$@"
+        rc=$?
+        group=$(cut -d: -f3- /proc/self/cgroup)
+        if read -r bytes < "/sys/fs/cgroup${group}/memory.peak"; then
+            echo "peak memory: $((bytes / 1048576)) MiB"
+        fi
+        exit "$rc"
+    ' _ "$@"
+}
 ```
 
 **IHP SG13G2: `FMD_QNC_ocdcpro_poc`** (IHP's September 2025 open tapeout):
@@ -145,41 +164,73 @@ curl -LO https://raw.githubusercontent.com/IHP-GmbH/TO_Sep2025/main/ocdcpro_poc/
 unzip FMD_QNC_ocdcpro_poc.gds.zip && L=$PWD/FMD_QNC_ocdcpro_poc.gds
 sha256sum $L     # 5618b766d2c20bce2120f5e7e0b5a1dff080c86d52e0463be600bde354e43493
 
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" davinci-drc-ihp --path=$L --run_dir=dv_ihp \
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" davinci-drc-ihp --path=$L --run_dir=dv_ihp \
     --run_mode=deep --thr=12 --max_memory_gb=30 --table_jobs=12 --antenna
 
 git clone https://github.com/IHP-GmbH/IHP-Open-PDK.git && git -C IHP-Open-PDK checkout 22f2a25
 cd IHP-Open-PDK/ihp-sg13g2/libs.tech/klayout/tech/drc
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" python3 run_drc.py --path=$L --run_dir=kl \
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" python3 run_drc.py --path=$L --run_dir=kl \
     --run_mode=deep --mp=12 --density_thr=12 --disable_extra_rules --antenna
 ```
 
-**GF180MCU: `caravel_1800c979`** (`verilogboy`, the open GF180MCU shuttle MPW-0, slot 014). The GF180MCU
+**GF180MCU: `caravel_1800c979`** (`verilogboy`, the open GF180MCU shuttle MPW-0, entry 014). The GF180MCU
 decks, Davinci's and the KLayout deck of this timing, are available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new).
+
+Use fresh output directories. Check each tool's exit status and report before
+using its timing. A Davinci foundry deck returns 1 for reported violations.
+For the KLayout comparison, check the main, antenna and density reports and
+their logs for a complete run of each part.
 
 ```bash
 curl -L 'https://foss-eda-tools.googlesource.com/third_party/shuttle/gf180mcu/mpw-000/slot-014/+/refs/heads/main/tapeout/outputs/gds/caravel_1800c979.gds.gz?format=TEXT' \
     | base64 -d > caravel_1800c979.gds.gz && L=$PWD/caravel_1800c979.gds.gz
 sha256sum $L     # 4351f4054db6309672ea25798f289147a20e412d00543d474bf803ae9a012818
 
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" davinci-drc-gf180 --path=$L --run_dir=dv_gf180 \
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" davinci-drc-gf180 --path=$L --run_dir=dv_gf180 \
     --run_mode=deep --thr=12 --max_memory_gb=10 --variant=C --offgrid --density --mp=12 --antenna
 
 # the KLayout GF180MCU deck of this timing (gf180mcu_klayout at b6cb652) is available on request
 cd gf180mcu_klayout/tech/drc
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" bash -c '
-  python3 run_drc.py --path=$0 --run_dir=kl_main --run_mode=deep --variant=C --mp=12 --density_thr=1 &
-  python3 run_drc.py --path=$0 --run_dir=kl_ant --run_mode=deep --variant=C --mp=1 --density_thr=12 --antenna_only &
-  python3 run_drc.py --path=$0 --run_dir=kl_den --run_mode=deep --variant=C --mp=1 --density_thr=12 --density_only &
-  wait' $L
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" bash -c '
+  out=$(mktemp -d "$PWD/kl_gf180.XXXXXX") || exit 1
+  parts=(main antenna density)
+  pids=()
+  for part in "${parts[@]}"; do
+    case "$part" in
+      main) flags=(--mp=12 --density_thr=1) ;;
+      antenna) flags=(--mp=1 --density_thr=12 --antenna_only) ;;
+      density) flags=(--mp=1 --density_thr=12 --density_only) ;;
+    esac
+    python3 run_drc.py --path="$1" --run_dir="$out/$part" --run_mode=deep --variant=C "${flags[@]}" &
+    pids+=("$!")
+  done
+  result=0
+  shopt -s nullglob
+  for i in "${!parts[@]}"; do
+    part=${parts[i]}
+    rc=0
+    wait "${pids[i]}" || rc=$?
+    suffix=$part
+    if [[ $part == main ]]; then suffix=full; fi
+    reports=("$out/$part/"*_"$suffix".lyrdb)
+    echo "$part exit $rc, reports in $out/$part"
+    if (( rc != 0 )); then
+      result=$rc
+    elif (( ${#reports[@]} != 1 )) || [[ ! -s ${reports[0]} ]]; then
+      echo "Missing or ambiguous $part report" >&2
+      if (( result == 0 )); then result=1; fi
+    fi
+  done
+  exit "$result"
+' _ "$L"
 ```
 
 **Photonics: the CORNERSTONE SiN 300 nm education kit** (from
 [cornerstone-community](https://github.com/cornerstone-uos/cornerstone-community); see that
 repository for its licence). The deck, twice: [`phot_deck.py`](examples/photonics/phot_deck.py)
 for Davinci, [`phot.drc`](examples/photonics/phot.drc) for KLayout. On 12 cores this run took KLayout 0.30.9
-52.2 s and Davinci 1.3.1 9.01 s; the deck on 18 photonic and quantum designs, and the rules where the two
-reports differ, are in [docs/RESULTS.md](docs/RESULTS.md#photonics-and-quantum-the-photonics-deck-against-klayout).
+52.2 s and Davinci 1.3.1 9.01 s. The full comparison covers 18 input-file and
+layer-pair cases across 16 named designs. [Timings and rule differences](docs/RESULTS.md#photonics-and-quantum-the-photonics-deck-against-klayout)
 
 ```bash
 curl -L -o SiN300nmEduKit+TyndallPackaging.gds \
@@ -187,9 +238,9 @@ curl -L -o SiN300nmEduKit+TyndallPackaging.gds \
 L=$PWD/SiN300nmEduKit+TyndallPackaging.gds
 sha256sum $L     # d41a4ab72b1ffafbb4990b6e37268acadcc1812fdc707bbc5dc35b348e2fa451
 
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" python examples/photonics/phot_deck.py \
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" python examples/photonics/phot_deck.py \
     --input $L --report dv_phot.lyrdb --la 203/0 --lb 6/0 --threads 12
-peak taskset -c 0-11 /usr/bin/time -f "wall %e s" klayout -b -r examples/photonics/phot.drc \
+peak taskset -c "$CPU_LIST" /usr/bin/time -f "wall %e s" klayout -b -r examples/photonics/phot.drc \
     -rd input=$L -rd report=kl_phot.lyrdb -rd la=203/0 -rd lb=6/0 -rd threads=12
 ```
 
@@ -293,17 +344,16 @@ CPU-only run (medians of 3), with identical reports:
 | `psoc-soc__FMD_QNC_final_layout` | 123.9 s (122.3–128.4) | 104.1 s (100.4–105.1) | 121.6 s (120.1–121.6) | **1.19×** | 1.02× | 7.66 / 8.02 GiB |
 | `FMD_QNC_ocdcpro_poc` | 93.4 s (92.6–94.8) | 82.0 s (80.9–86.1) | 93.7 s (92.5–94.0) | **1.14×** | 1.00× | 6.04 / 6.11 GiB |
 
-<sub>**Laptop B:** Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce RTX 5070 Laptop GPU (8 GB),
+<sub>**Measurement machine:** Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce RTX 5070 Laptop GPU (8 GB),
 used through OpenCL; each of the 9 runs per design pinned to 12 of its efficiency cores, with other work running on the laptop; 12 GiB
 memory cap per run. Davinci 1.3.1's product code (`b9e163bc`; the release's later commits add the version, the docs
 and a fix for a check that stopped on development builds, which neither design reaches), IHP SG13G2 deck `835c7f2`, deep mode,
 the whole deck with antenna (`--run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna`). CPU only:
 `DAVINCI_DEVICE=cpu`; CPU + GPU: `DAVINCI_DEVICE=gpu`, after one untimed calibration run
-(`DAVINCI_OPENCL_RECALIBRATE=1`); a second CPU-only leg as a control. Three rounds in rotated order: medians of 3,
-the range beside them; peak memory is the whole process tree's, the largest of the 3 runs. The reports are
+(`DAVINCI_OPENCL_RECALIBRATE=1`); a second CPU-only leg as a control. Each configuration ran three times in rotating order. The table gives the median time and range. Peak memory is the largest process-tree peak of the three runs. The reports are
 byte-identical across the 9 runs of each design.</sub>
 
-Measured on one laptop and two designs only: not on other designs, GF180MCU or photonics, and not on AMD or ARM GPUs.
+These measurements cover two IHP designs. Other devices have no published whole-deck measurements for this release.
 On one more GPU run of each design the GPU answered 4 one-layer `space` checks and 52 and 76 net joins; no GPU
 answer was rejected. The method and the limits: [docs/guide/hardware.rst](docs/guide/hardware.rst).
 
@@ -312,24 +362,20 @@ answer was rejected. The method and the limits: [docs/guide/hardware.rst](docs/g
 - **GPU: optional, through OpenCL.** With `settings.device = "gpu"`, the commands run in C++ on the
   host as on a CPU run; eligible work goes to the C++ kernels' **OpenCL** device lane:
   one-layer `space` / `isolated` checks and net extractions, where the machine's cached measurements
-  predict a saving. OpenCL requires no particular vendor. For 1.3.1 it
-  is measured on an NVIDIA GPU, with reports identical to the CPU's on the two designs above; it is
-  not verified on AMD or ARM GPUs. Space and nets each pick, from the machine's measured costs (start-up
-  included), the device with the largest predicted saving over the CPU among those whose answers are exact; a machine is measured once with
+  predict a saving. The measured RTX 5070 run produced the same reports as the
+  CPU run on both designs above. Space and nets choose among devices with exact
+  answers using measured costs, including start-up. The machine is calibrated with
   `DAVINCI_OPENCL_RECALIBRATE=1`, and until then a GPU run stays on the CPU and loads no
   driver. `DAVINCI_OPENCL_DEVICE` accepts comma-separated platform:device indices,
-  `pci:0000:01:00.0` keys or name substrings (`5070`, `intel`); it defaults to
+  `pci:0000:01:00.0` keys or name substrings such as `5070`. It defaults to
   `settings.gpu_devices`. A single matching device is forced. Choices are cached beside
   binaries in `DAVINCI_OPENCL_CACHE`; empty disables caching and recalibrates each process.
   `DAVINCI_OPENCL_RECALIBRATE=1` remeasures. Without a faster usable device, the operation
   stays on the host; `davinci._kernel.lane_choice()` reports timings and reasons.
-- **The machine probe** (`davinci.machine.probe()`) reports the CPUs and the GPUs and NPUs it
-  can reach. Ordinary helpers use `RLIMIT_AS`; device-driver helpers retain time, process-group,
-  crash and output limits without a memory limit, allowing drivers' large virtual reservations.
-- **NPU:** detected by the installer and the machine probe, not used for computing.
-- **Not built:** a CPU, a GPU and an NPU computing together on one run.
-- **The installer** detects GPUs and NPUs with their drivers and offers only the
-  OpenCL loader for GPUs with a driver; it does not install drivers.
+- **The machine probe** (`davinci.machine.probe()`) reports CPUs and reachable devices.
+  Ordinary helpers use `RLIMIT_AS`. Device-driver helpers use time, process-group,
+  crash and output limits so drivers can reserve virtual memory.
+- **The installer** can provide the OpenCL loader for GPUs with a driver.
 
 More: [docs/guide/hardware.rst](docs/guide/hardware.rst).
 
@@ -365,7 +411,7 @@ GPU builds and troubleshooting: **[docs/BUILDING.md](docs/BUILDING.md)**.
 <summary><b>Testing</b></summary>
 
 ```bash
-pytest testing -n auto                           # the whole suite, in parallel
+pytest testing -n auto                           # local CPU correctness run
 pytest testing --performance --perf-group=core   # one benchmark group (most need the corpus)
 ```
 

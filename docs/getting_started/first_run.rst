@@ -42,10 +42,9 @@ The whole deck
 
    rep.save()
 
-Ten lines. Every rule value is in microns; every command returns a
-:class:`davinci.Layer` that is a valid receiver for the next command, so there
-is no result object to unwrap. The rest of this page takes the deck apart one
-step at a time.
+The three distance checks take distances in microns and return edge-pair
+layers ready for ``output()``. Each ``output()`` returns the number of items
+written for that category. ``rep.save()`` returns the total item count.
 
 Step 1 -- open the layout
 -------------------------
@@ -102,10 +101,9 @@ Step 3 -- read the layers, and merge them
    >>> via = layout.read_layer(19, 0).merged()
 
 A read hands back the stored rows exactly -- overlapping shapes stay separate
-rows, duplicates stay duplicates. Merging is your call, made once with
-:meth:`~davinci.Layer.merged`, because a read that merged would take the
-choice away and every command downstream assumes the caller made it. The
-checks want merged input; that is why the deck merges right after reading.
+rows, duplicates stay duplicates. The example keeps merged views to reuse.
+A distance check on an ordinary polygon read already uses the merged region.
+It refuses an explicitly raw receiver.
 
 .. note::
 
@@ -127,8 +125,9 @@ Step 4 -- run the checks
    >>> metal1.enclosing(via, 0.1).size
    6
 
-Every check answers an **edge-pair layer**: one row per violation, holding the
-two facing edges. :meth:`~davinci.Layer.width` found the one place the demo
+Each distance check shown here returns an **edge-pair layer** holding the
+violating pairs. Other checks can return polygon markers.
+:meth:`~davinci.Layer.width` found the one place the demo
 metal narrows to 0.1 um; :meth:`~davinci.Layer.space` found the two bars 0.2
 um apart; :meth:`~davinci.Layer.enclosing` found the via whose metal enclosure
 is 0.05 um on one side.

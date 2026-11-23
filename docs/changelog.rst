@@ -28,6 +28,13 @@ Unreleased
 - The documentation site links to files of the repository through one
   address, ``repository_url`` in ``docs/conf.py``.
 - The scaling method describes the machine by its specification only.
+- Clarified command results, their ownership and evaluation, and the
+  instructions for building, testing and repeating the release measurements.
+- The 1.3.1 Engine entry needs a qualification. Python adapters can read
+  and convert whole columns between native geometry operations, including
+  coordinate bounds checks when converting edge pairs to polygons.
+- The photonics timings above cover 18 input-file and layer-pair cases
+  across 16 named designs. Each case has equal weight in the averages.
 
 1.3.1 (2026-11-19)
 ------------------

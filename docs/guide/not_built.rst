@@ -40,13 +40,12 @@ over a deep edge receiver, the check options and the property rows -- was not
 checked with a deep receiver for this page (on ``demo.gds`` the net layer is
 already flat, and ``props_copy`` answers there).
 
-A command that refuses a receiver the router sends deep raises a
-``NotImplementedError`` naming the layer, its flatness ratio and the
-threshold. Two ways past the refusal: lower
-:attr:`davinci.Settings.flat_ratio_force_flattening` below the layer's ratio
-before the command, so the command takes its flat route; or call
-:meth:`~davinci.Layer.flatten`, whose answer registers at birth, and run the
-command on that.
+Read the refusal for the particular command. Lowering
+:attr:`davinci.Settings.flat_ratio_force_flattening` can allow
+:meth:`~davinci.Layer.as_flat` and commands that consult the ratio to use a
+flat view. Native hierarchy drivers also check size, reuse, geometry and the
+requested form. If the command supports a flat receiver, you can call it on
+the result of :meth:`~davinci.Layer.flatten`.
 
 .. list-table::
    :header-rows: 1

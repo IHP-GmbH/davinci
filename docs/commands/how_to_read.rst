@@ -153,9 +153,10 @@ whole-layer measurement reads the merged region;
 :meth:`~davinci.Layer.to_edges` gives the merged boundary and
 :meth:`~davinci.Layer.area` counts an overlap once; the selectors, the row
 filters, the edge relations and :meth:`~davinci.Layer.with_holes` keep or drop
-**merged polygons**, and their argument is read merged too --
-:meth:`~davinci.Layer.in_` and :meth:`~davinci.Layer.not_in` included, which
-compare merged polygons unless both operands are :meth:`~davinci.Layer.raw`.
+**merged polygons** by default. For polygon identity,
+:meth:`~davinci.Layer.in_` and :meth:`~davinci.Layer.not_in` respect each
+operand's own semantics. Apply :meth:`~davinci.Layer.raw` to either operand
+to compare its individual drawn rows.
 :meth:`~davinci.Layer.join` reads rows as stored. The **distance checks** read
 the receiver merged as well. :meth:`~davinci.Layer.raw`
 is the documented escape for commands that support unmerged rows.

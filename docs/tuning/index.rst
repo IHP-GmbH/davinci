@@ -24,11 +24,10 @@ processes, and the headroom a run must leave for the machine it shares.
 The knobs today
 ---------------
 
-The settings that bound a run and say where it runs, all on
-:data:`davinci.settings`. Two of them take their defaults from the
-environment (``DAVINCI_DEVICE``, ``DAVINCI_GPU_DISTANCE_MIN_EDGES``); an
-assignment wins. :doc:`../guide/settings` lists every setting and the environment
-variables in full.
+Five attributes of :data:`davinci.settings` take defaults from the
+environment. Assigning the attribute overrides its default. The tables in
+:doc:`../guide/settings` list their names, the additional device and cache
+controls, and the diagnostic switches.
 
 .. list-table::
    :header-rows: 1

@@ -83,6 +83,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -126,8 +127,8 @@ struct Options {
     bool allow_empty = false;
 };
 
-[[noreturn]] void usage(const char* argv0, const std::string& problem) {
-    std::fprintf(stderr, "%s\n\nusage: %s --report <x.lyrdb> --layout "
+void print_usage(std::FILE* stream, const char* argv0) {
+    std::fprintf(stream, "usage: %s --report <x.lyrdb> --layout "
                  "<original> --out <res.gds|res.oas>\n"
                  "            [--format gds|oasis] [--layer-offset N] "
                  "[--cell-prefix S]\n"
@@ -136,7 +137,12 @@ struct Options {
                  "SOURCE_DATE_EPOCH=<seconds since the epoch> in the "
                  "environment pins the GDS\nlibrary timestamp, for "
                  "byte-reproducible output; OASIS carries none.\n",
-                 problem.c_str(), argv0);
+                 argv0);
+}
+
+[[noreturn]] void usage_error(const char* argv0, const std::string& problem) {
+    std::fprintf(stderr, "%s\n\n", problem.c_str());
+    print_usage(stderr, argv0);
     std::exit(2);
 }
 
@@ -578,7 +584,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto next = [&](const char* name) -> std::string {
-            if (i + 1 >= argc) usage(argv[0], std::string(name) + " needs a value");
+            if (i + 1 >= argc) usage_error(argv[0], std::string(name) + " needs a value");
             return argv[++i];
         };
         if (arg == "--report") options.report = next("--report");
@@ -592,11 +598,13 @@ int main(int argc, char** argv) {
             options.jobs = static_cast<unsigned>(std::stoul(next("--jobs")));
         else if (arg == "--quiet") options.quiet = true;
         else if (arg == "--allow-empty") options.allow_empty = true;
-        else if (arg == "-h" || arg == "--help") usage(argv[0], "");
-        else usage(argv[0], "unknown option: " + arg);
+        else if (arg == "-h" || arg == "--help") {
+            print_usage(stdout, argv[0]);
+            return 0;
+        } else usage_error(argv[0], "unknown option: " + arg);
     }
     if (options.report.empty() || options.layout.empty() || options.out.empty()) {
-        usage(argv[0], "--report, --layout and --out are all required");
+        usage_error(argv[0], "--report, --layout and --out are all required");
     }
 
     try {

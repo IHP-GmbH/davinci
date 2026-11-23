@@ -21,26 +21,28 @@ values, for KLayout), so the two reports can be compared rule by rule.
     python phot_deck.py --input <layout.gds|.oas> --report <out.lyrdb> \
         --la 1/0 --lb 68/0 [--topcell <name>] [--threads 12]
 
-``--la`` is the primary (curved) layer every one-layer rule runs on -- a
-waveguide core; ``--lb`` is the secondary layer of the two-layer rules -- a
-heater metal, a ground plane or a device-recognition layer. Every value is in
-microns. The rules cover width / space / notch / isolated checks (euclidean,
+Most one-layer rules use the primary layer (``--la``). PH.MRG2 and PH.W3 use
+the secondary layer (``--lb``), also used in the two-layer rules. Lengths are
+in microns, areas in square microns and angles in degrees. Counts and area
+ratios are dimensionless. The rules cover width / space / notch / isolated checks (euclidean,
 projection and square metrics), separation / enclosure / overlap, edge pairs
 as polygons, sizing (grow, shrink, closing, opening), the four booleans,
 interacting / inside / outside selections, area / hole / extent filters, edge
 angle and length filters, corner angles, off-grid vertices and circle
 recognition.
 
-Each rule prints ``RULE <id> <markers> <seconds>``; the last line is
-``SAVED <markers> errors=<n> total_s=<seconds>``. The exit status is 0 when
-every rule ran, 1 otherwise.
+Successful rules print ``RULE <id> <markers> <seconds>``. A failed rule prints
+a RULE record with ERROR, and the deck continues. Check the SAVED error count
+and the exit status before using the report. Status 0 means all rules ran,
+including rules that found markers.
+
+Supply --topcell for a layout with several top cells. To reuse a layer for
+both roles, give --la and --lb the same numeric layer and datatype.
 """
 import argparse
 import sys
 import time
 import traceback
-
-import numpy as np
 
 import davinci
 from davinci.report import report
@@ -49,13 +51,14 @@ from davinci.report import report
 def get_circle(polygons):
     """Return the polygons of ``polygons`` that are circles.
 
-    A circle here: square bounding box, no holes, at least 16 vertices, and a
-    bounding-box-to-area ratio in [1.260, 1.290) -- a true circle has 4/pi =
-    1.2732, and a 32-point circle spanning its full diameter has 1.2691.
+    Require a square bounding box, no holes, at least 16 vertices and a
+    box-to-area ratio from 1.260 through 1.290, inclusive. A circle has
+    ratio 4/pi. A regular 32-gon gives about 1.2815 with vertices on the
+    coordinate axes or 1.2691 after a half-step rotation. The native vertex-count
+    filter selects the candidate rings.
     """
     maybe_circle = polygons.area_ratio(1.260, 1.290).without_holes().bbox_aspect_ratio(1, 1)
-    sizes = np.asarray(maybe_circle.sizes)
-    return maybe_circle.select(np.nonzero(sizes >= 16)[0])
+    return maybe_circle.select(maybe_circle.rows_with_vertices(at_least=16))
 
 
 def parse_layer(spec):
@@ -129,19 +132,18 @@ def main():
     ap = argparse.ArgumentParser(description="40-rule curved-shape check deck (Davinci)")
     ap.add_argument("--input", required=True, help="the layout (GDSII or OASIS)")
     ap.add_argument("--report", required=True, help="the report to write (.lyrdb)")
-    ap.add_argument("--la", required=True, help="primary layer, <layer>/<datatype>")
-    ap.add_argument("--lb", required=True, help="secondary layer, <layer>/<datatype>")
-    ap.add_argument("--topcell", help="the top cell (default: the layout's own)")
+    ap.add_argument("--la", type=parse_layer, required=True, help="primary layer, <layer>/<datatype>")
+    ap.add_argument("--lb", type=parse_layer, required=True, help="secondary layer, <layer>/<datatype>")
+    ap.add_argument("--topcell", help="top cell name (required when the layout has several tops)")
     ap.add_argument("--threads", type=int, default=12, help="worker threads (default 12)")
     args = ap.parse_args()
 
     t_start = time.time()
     davinci.settings.threads = args.threads
-    layout = davinci.Layout(args.input, top_cell=args.topcell) if args.topcell else davinci.Layout(args.input)
+    layout = davinci.Layout(args.input, top_cell=args.topcell)
     rep = report(args.report, layout, description="40-rule curved-shape check deck")
-    A = layout.read_layer(*parse_layer(args.la))
-    # one layer in both roles: a layer is read once and its handle reused
-    B = A if args.lb == args.la else layout.read_layer(*parse_layer(args.lb))
+    A = layout.read_layer(*args.la)
+    B = A if args.lb == args.la else layout.read_layer(*args.lb)
     print(f"READ {time.time() - t_start:.3f}", flush=True)
 
     errors = 0

@@ -26,10 +26,10 @@ fuller text.
 | `setuptools` | 77 | Build-time only (the SPDX `license` string in `pyproject.toml`) |
 | OpenCL loader | optional, at run time | Only for a GPU run: the C++ kernels reach the GPU through OpenCL (`libOpenCL.so.1`) |
 
-`python/pyproject.toml` declares `numpy` as the only runtime dependency. Between
-commands the C++ geometry stays in native handles; columns become NumPy arrays when
-something reads them, and commands return layer handles or documented scalar and result
-objects.
+`python/pyproject.toml` declares NumPy as the only runtime dependency.
+The geometry kernels run in C++. Some Python adapters read or convert whole
+columns between commands, even when the deck passes only handles. For example,
+converting edge pairs to polygons checks coordinate bounds before narrowing them.
 
 Check your toolchain before you start:
 
@@ -69,7 +69,7 @@ names it, and echoes every command it runs:
 | `--coverage` | a local coverage build (not run in CI); it uses the same venv unless `--venv` is given — see §6 |
 | `--fresh` | delete the venv first; the only way the script ever removes one |
 | `--skip-deps` | leave the venv's packages alone; rebuild and reinstall davinci only |
-| `--test` | run the whole suite in parallel (`pytest testing -n auto`) at the end |
+| `--test` | run the CPU correctness tests in parallel (`pytest testing -n auto`) at the end |
 | `-h`, `--help` | print the options and exit |
 
 Then activate the environment, or call its binaries by path:
@@ -77,11 +77,14 @@ Then activate the environment, or call its binaries by path:
 ```bash
 source .venv/bin/activate
 python -c "import davinci; print(davinci.__version__)"
+command -v davinci-lyrdb2layout
 davinci-lyrdb2layout --help
 ```
 
-Rebuilding after a change is the same command again — `./build.sh --skip-deps` when only
-davinci changed.
+The converter's `--help` prints usage to stdout and exits with status 0. To exercise the
+converter, run the report-to-layout example in section 8.
+
+Rebuild with `./build.sh --skip-deps` when only Davinci changed.
 
 ### By hand
 
@@ -206,12 +209,9 @@ A C++ or `.pyx` change requires the full clean ritual from §2.
 
 ## 5. GPU support
 
-The GPU is optional, and nothing special is compiled for it: the device is a **runtime
-setting**. The C++ kernels use an OpenCL GPU through the system OpenCL loader and
-the vendor's driver — vendor-agnostic GPU support (OpenCL), verified on an NVIDIA card,
-other vendors to be verified. What it gains is
-measured in [the hardware page](guide/hardware.rst) and the README's
-"Hardware: CPU and GPU" section.
+Building the package needs no GPU compiler or device. On an eligible GPU run,
+the OpenCL runtime builds the program or loads a matching cached binary.
+The hardware guide gives the whole-deck measurements. [Hardware](guide/hardware.rst)
 
 ```python
 import davinci
@@ -283,14 +283,15 @@ taken from it measures the instrumentation, not the engine.
 ## 7. Running the tests
 
 ```bash
-pytest testing -n auto                             # the whole suite in parallel
+pytest testing -n auto                             # local CPU correctness run
 pytest testing/unit -q                             # correctness only, in one process
 pytest testing --device=gpu                        # optional: the same tests, on a GPU
-pytest testing --performance --perf-group=core     # the benchmark tree
+pytest testing --performance --perf-group=core     # the core benchmark group
 ```
 
-CI runs the whole suite on its CPU runners, with zero skips and a floor on the test
-count.
+CI runs the CPU correctness selection with its own worker budget, requires
+zero skips and checks a minimum test count. Use `--performance` to add all
+benchmarks or `--perf-group PATH` for a selected group.
 
 The suite writes its own GDS and OASIS fixtures into a temp directory, so it runs
 anywhere. Only the performance tree wants real layouts, and it *skips* — naming the path
@@ -337,7 +338,17 @@ Still stuck? Open an issue with your compiler version, `pip list`, and the full 
 The full documentation is the Sphinx site under [`docs/`](index.rst), a Read the Docs
 project (`.readthedocs.yaml` at the root) that CI builds with warnings as errors whenever
 its sources change (the docstrings included; an unchanged site is not rebuilt). Until the
-site is hosted, build it locally:
+site is hosted, build it locally. Build both extensions from the revision you
+want to document. Sphinx prints the imported package version and the resolved paths of the
+package and both extensions before autodoc runs. It requires the checkout's
+version and both extensions in the imported package directory. If the
+installation records a VCS commit in `direct_url.json`, Sphinx also checks
+it against the checkout's HEAD. A wheel can omit that revision. CI verifies
+the wheel digest and checkout source fingerprint before installing it.
+
+For a deliberate preview, set `DAVINCI_DOCS_ALLOW_BUILD_MISMATCH=1` on the
+Sphinx command. A mismatch then prints a warning and the site displays the
+checkout's version. The package and both extensions must still import.
 
 ```bash
 pip install -r requirements-test.txt          # sphinx and the theme are in the docs section
@@ -345,7 +356,8 @@ python -m sphinx -W -n -b html docs docs/_build/html
 xdg-open docs/_build/html/index.html
 ```
 
-The site's examples are doctests, run with `sphinx-build -b doctest` from a directory
+The doctest builder runs doctest and testcode blocks. Unit tests separately execute or
+compile ordinary Python examples. Run `sphinx-build -b doctest` from a directory
 holding the fixture layouts they open (`demo.gds`, `demo.oas`, `flat.gds`, `merge.gds`).
 `docs/fixtures/make_doc_fixtures.py` writes them (it needs the `klayout` wheel, which
 `requirements-test.txt` installs):

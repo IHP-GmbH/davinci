@@ -36,13 +36,12 @@ library timestamp, for byte-reproducible output; OASIS carries none.
 | `--jobs N` | conversion threads; `0` (the default) uses the hardware concurrency |
 | `--quiet` | print nothing on success (the `IN`/`OUT` summary lines are omitted) |
 | `--allow-empty` | a report with no items is a success, not an error |
-| `-h`, `--help` | print the usage to stderr and exit with status 2 — the usage path, not a success |
+| `-h`, `--help` | print usage to stdout and exit with status 0 |
 
-The program exits `0` on success, `2` on a usage error (`--help`
-included), and `1` on a conversion error, with one `ERROR` line on stderr
-saying what went wrong; a malformed numeric option value is parsed before
-that handler and can end differently. A report that names a cell the
-original layout does not have, or a category that names no layer, fails
+The program exits `0` on success and `2` on a usage error. A conversion
+error exits `1` and prints one `ERROR` line on stderr. A malformed numeric
+option value is parsed before that handler and can end differently. A report
+that names a cell the original layout does not have, or a category that names no layer, fails
 before any output is written. A marker value that cannot be read as a
 polygon is reported after the output is closed, so the partial file is
 there to debug.

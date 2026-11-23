@@ -50,7 +50,8 @@ def write_oasis(path, cell_name, unit, layers, threads=0):
         per-polygon vertex counts. Polygon i owns ``sizes[i]``
         consecutive vertices, in ring order.
     threads : int, optional
-        Writer threads; 0 uses every core.
+        With 0, request the OpenMP runtime's current maximum. Each
+        chunk can be encoded by one worker. A small layer may have one chunk.
 
     Returns
     -------

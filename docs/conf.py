@@ -15,59 +15,50 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Sphinx configuration for the davinci documentation.
 
-The site documents the package it can import. Which package that is
-follows one rule, written down because the wrong one is silent:
-
-* the checkout's own ``python/`` tree is used when it holds a built
-  extension (``davinci/_core*.so`` from ``setup.py build_ext --inplace``),
-  so a branch documents its own docstrings;
-* otherwise the first built package on ``sys.path`` is used, including an
-  isolated installation selected through ``PYTHONPATH``.
-
-A source tree that is on ``PYTHONPATH`` but has no built extension would
-shadow both and fail every autodoc import with ``No module named
-davinci._core``; such an entry is moved behind the installed package.
+Prefer an in-place build with both extensions for this interpreter. Otherwise
+use the built package on the import path and check its identity before autodoc.
 """
 
 import importlib.util
+import json
+import os
 import re
+import subprocess
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.metadata import distributions
 from pathlib import Path
 
 DOCS_DIR = Path(__file__).resolve().parent
 REPO_DIR = DOCS_DIR.parent
+NATIVE_MODULES = ("_core", "_kernel")
 
 
-def _has_built_extension(package_dir: Path) -> bool:
-    """Whether ``package_dir`` is a davinci package with its extension."""
-    return (package_dir / "__init__.py").is_file() and bool(
-        tuple(package_dir.glob("_core*.so")))
+def _has_built_extensions(package_dir: Path) -> bool:
+    """Whether ``package_dir`` is a davinci package with both native extensions."""
+    return (package_dir / "__init__.py").is_file() and all(
+        any((package_dir / (name + suffix)).is_file() for suffix in EXTENSION_SUFFIXES)
+        for name in NATIVE_MODULES)
 
 
 def _prefer_built_package() -> None:
     """Order ``sys.path`` so ``import davinci`` finds a complete package."""
     source = REPO_DIR / "python"
-    if _has_built_extension(source / "davinci"):
+    if _has_built_extensions(source / "davinci"):
         sys.path.insert(0, str(source))
         return
-    # Demote source-only trees (no extension) behind built packages.
+    # Demote trees missing a compatible extension behind complete packages.
     demoted = [p for p in sys.path
                if (Path(p or ".") / "davinci" / "__init__.py").is_file()
-               and not _has_built_extension(Path(p or ".") / "davinci")]
+               and not _has_built_extensions(Path(p or ".") / "davinci")]
     for entry in demoted:
         sys.path.remove(entry)
     sys.path.extend(demoted)
 
 
-_prefer_built_package()
-if importlib.util.find_spec("davinci") is None:
-    raise RuntimeError(
-        "the davinci package is not importable: build the extension "
-        "(python/setup.py build_ext --inplace) or install the package")
-
 # -- Project -----------------------------------------------------------------
 
-project = "davinci"
+project = "Davinci"
 author = "Davinci Authors"
 copyright = "2026, Davinci Authors"
 
@@ -86,7 +77,68 @@ def _engine_version() -> str:
     return match.group(1)
 
 
+def _installed_revision(package_dir):
+    """Read PEP 610 VCS provenance from the selected installation, when present."""
+    for dist in distributions(name="davinci", path=[str(package_dir.parent)]):
+        direct_url = dist.read_text("direct_url.json")
+        if direct_url:
+            return json.loads(direct_url).get("vcs_info", {}).get("commit_id")
+    return None
+
+
+def _check_build(expected):
+    """Report the autodoc inputs and reject mismatches before Sphinx loads them."""
+    checkout = f"checkout {expected} at {REPO_DIR}"
+    spec = importlib.util.find_spec("davinci")
+    if spec is None or not spec.origin:
+        raise RuntimeError(f"{checkout}: install davinci or build both extensions in place")
+    try:
+        package = importlib.import_module("davinci")
+    except ImportError as exc:
+        raise RuntimeError(f"{checkout}: cannot import davinci from {spec.origin}: {exc}") from exc
+
+    package_path = Path(package.__file__).resolve()
+    actual = getattr(package, "__version__", "unknown")
+    details = [checkout, f"davinci {actual} at {package_path}"]
+    problems = []
+    if actual != expected:
+        problems.append("package version differs")
+    for name in NATIVE_MODULES:
+        try:
+            module = importlib.import_module("davinci." + name)
+        except ImportError as exc:
+            raise RuntimeError(f"{'; '.join(details)}: cannot import davinci.{name}: {exc}") from exc
+        path = Path(module.__file__).resolve()
+        details.append(f"davinci.{name} at {path}")
+        if path.parent != package_path.parent or not path.name.endswith(tuple(EXTENSION_SUFFIXES)):
+            problems.append(f"{name} must be a compiled extension in {package_path.parent}")
+
+    revision = _installed_revision(package_path.parent)
+    details.append(f"installed source revision: {revision or 'unrecorded'}")
+    if revision:
+        try:
+            head = subprocess.check_output(
+                ["git", "-C", str(REPO_DIR), "rev-parse", "--verify", "HEAD"],
+                text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            head = None
+        details.append(f"checkout revision: {head or 'unavailable'}")
+        if revision != head:
+            problems.append("installed source revision does not match checkout HEAD")
+
+    summary = "\n  ".join(details + problems)
+    if problems:
+        override = "DAVINCI_DOCS_ALLOW_BUILD_MISMATCH=1"
+        if os.environ.get("DAVINCI_DOCS_ALLOW_BUILD_MISMATCH") != "1":
+            raise RuntimeError(f"Davinci docs build mismatch:\n  {summary}\nFor a preview set {override}")
+        print(f"WARNING: DAVINCI DOCS BUILD MISMATCH ({override})\n  {summary}", file=sys.stderr)
+    else:
+        print(f"Davinci autodoc build:\n  {summary}")
+
+
+_prefer_built_package()
 release = _engine_version()
+_check_build(release)
 version = ".".join(release.split(".")[:2])
 
 extensions = [
@@ -224,9 +276,10 @@ intersphinx_timeout = 2
 
 # -- Doctest ------------------------------------------------------------------
 #
-# Every example in the guide and the command reference is a doctest or a
-# testcode block and runs with ``sphinx-build -b doctest``. The examples
-# open ``demo.gds`` / ``demo.oas`` (and the guide's ``flat.gds`` /
+# Sphinx runs doctest and testcode blocks. Unit tests also classify the
+# ordinary Python blocks in the README, usage guide, tutorials and guides
+# and execute or compile them as appropriate.
+# The doctest blocks open ``demo.gds`` / ``demo.oas`` (and the guide's ``flat.gds`` /
 # ``merge.gds``) from the working directory, so the doctest build is started
 # from a directory holding those fixtures; they are not part of this
 # repository -- ``docs/fixtures/make_doc_fixtures.py <dir>`` writes all four.
@@ -318,9 +371,9 @@ _DATA_DOCS = {
     "davinci.euclidean":
         "The correctly spelled alias of :data:`~davinci.euclidian`.",
     "davinci.square":
-        "The square metric -- the larger of the x and y distances between "
-        "two edges decides, so a diagonal neighbour counts as farther than "
-        "under the Euclidean metric.",
+        "The square search region can include diagonal neighbours beyond "
+        "the Euclidean radius. At an axis-aligned corner, offsets of one "
+        "unit in both directions give a square distance of one unit.",
     "davinci.projection":
         "The projection metric -- only the distance between the parts of "
         "two edges that project onto each other is measured.",

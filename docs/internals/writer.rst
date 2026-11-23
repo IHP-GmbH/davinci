@@ -44,10 +44,9 @@ A report is declared against a layout, and every later call reads the layout
 off the report; an output from a different layout is refused, because cell
 ids are indices into one particular open. A deep result is written compact --
 markers in their cells' frames -- and appears at every placement in the viewer
-through the references; the writer expands nothing. An answer of the C++
-route (:doc:`cpp_route`) is flat -- its rows sit in the top cell's frame -- so
-it is written in the top cell; its handle's columns are built when the output
-reads them.
+through the references. The writer uses the cell attribution of a native
+answer. Supported transforms can retain the source cells. Projected geometry
+is written in the selected top cell's frame (:doc:`cpp_route`).
 
 **Values beside the geometry.** An item holds a list of values and only the
 first has to be a shape. ``notes=`` on an output writes text values after it
@@ -61,7 +60,7 @@ note saying whether it is escaped text or a verbatim tagged value such as the
 reference's ``[#ratio] float: 34``.
 
 **The writer's width is calibrated, not fixed.** ``threads`` on
-:func:`davinci.report` is a cap; ``python/davinci/writer/lyrdb_calibration.py``
+:func:`davinci.report.report` is a cap; ``python/davinci/writer/lyrdb_calibration.py``
 measures the native formatter at candidate OpenMP widths and the destination's
 durability separately, picks the smallest width within five percent of the
 best predicted end-to-end rate, and caches the decision per machine, build,
@@ -194,6 +193,6 @@ builds nothing.
    :doc:`../guide/report` and :doc:`../commands/output`
       The user's side of the report: categories, ``notes=``, ``save()``.
    :doc:`../api/report`
-      :class:`davinci.Report` and :func:`davinci.report`, from the docstrings.
+      :class:`davinci.Report` and :func:`davinci.report.report`, from the docstrings.
    :doc:`../tools`
       ``davinci-lyrdb2layout``, with a runnable round trip.

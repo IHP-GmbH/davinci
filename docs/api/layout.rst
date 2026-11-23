@@ -5,9 +5,9 @@ Layout and cells
 
 :class:`davinci.Layout` opens a GDSII or OASIS file, settles its top cell and
 hands out layers. It is a thin Python wrapper around the compiled reader,
-:class:`davinci.CoreLayout`: the attributes a deck reads off a layout --
-``dbu``, ``top_cell``, ``cells``, the placement tables -- are the core
-object's, forwarded, and are documented under it below. See
+:class:`davinci.CoreLayout`. The wrapper's ``layout.top_cell`` reflects the
+top selected at open. ``layout.core.top_cell`` names the first top in the
+file. The wrapper forwards other reader properties such as ``dbu``. See
 :doc:`../guide/opening_layout` for the model and
 :doc:`../commands/opening_layout` for the command table.
 

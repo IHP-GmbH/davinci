@@ -25,7 +25,7 @@ and :doc:`../commands/output`.
    :meth:`davinci.Layer.output` and :meth:`davinci.Report.add_output` return
    the number of items written.
 
-.. autofunction:: davinci.report
+.. autofunction:: davinci._core.report
 
 .. autoclass:: davinci.Report
    :members:
@@ -35,6 +35,7 @@ The declared report
 -------------------
 
 .. automodule:: davinci.report
-   :no-index:
+
+.. autofunction:: davinci.report.report
 
 .. autofunction:: davinci.report.current

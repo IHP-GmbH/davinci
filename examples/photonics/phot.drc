@@ -21,8 +21,8 @@
 #   klayout -b -r phot.drc -rd input=<layout> -rd report=<out.lyrdb> -rd la=1/0 -rd lb=68/0 \
 #           [-rd topcell=<name>] [-rd threads=12]
 #
-# la = the primary (curved) layer every one-layer rule runs on -- a waveguide core; lb = the secondary layer of the
-# two-layer rules -- a heater metal, a ground plane or a device-recognition layer. Every value is in microns.
+# Most one-layer rules use la (primary). PH.MRG2 and PH.W3 use lb (secondary), as do the two-layer rules.
+# Lengths are in microns, areas in square microns and angles in degrees. Counts and area ratios are dimensionless.
 
 $threads = ($threads || 12).to_i
 $topcell ? source($input, $topcell) : source($input)
@@ -97,8 +97,9 @@ A.with_angle(150, 179.7).output("PH.CORN", "primary corners in [150, 179.7) degr
 # ---- off-grid vertices
 A.ongrid(5.nm).output("PH.GRID", "primary vertices off the 5 nm grid")
 
-# ---- circles: square bounding box, no holes, at least 16 vertices, bounding-box-to-area ratio in [1.260, 1.290)
-# (a true circle has 4/pi = 1.2732; a 32-point circle spanning its full diameter has 1.2691)
+# ---- circles: square bounding box, no holes, at least 16 vertices, box-to-area ratio in [1.260, 1.290]
+# A circle has ratio 4/pi. A regular 32-gon gives about 1.2815 with vertices
+# on the coordinate axes or 1.2691 after a half-step rotation.
 def get_circle(polygons)
   square_box = polygons.with_bbox_aspect_ratio(1)
   enough_points = square_box.select { |polygon| polygon.num_points >= 16 }

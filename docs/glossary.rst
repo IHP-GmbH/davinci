@@ -27,10 +27,9 @@ Glossary
       and :doc:`guide/hierarchical_merge`.
 
    selection
-      A command that names a subset of the rows it was given and computes
-      nothing -- every ``with_*`` filter, every relational selector, every
-      row filter. Its answer is a :term:`reference layer` and it merges
-      nothing.
+      A command that tests which rows satisfy a predicate. Its result can
+      share coordinates with its owner through row indices. Some filters
+      generate geometry, such as density tiles or polygon corner markers.
 
    derivation
       A command that re-presents the receiver's own coordinates in another
@@ -39,10 +38,10 @@ Glossary
    route
       Which implementation answers a command on a hierarchical layer: the
       **deep** form on the stored rows in their cells' frames, or the
-      **flat** form on the flattened rows. Chosen per layer from the
-      :term:`flatness ratio` against
-      :attr:`davinci.Settings.flat_ratio_force_flattening`; a command with
-      no deep form refuses by name. See :doc:`commands/deep_and_flat`.
+      **flat** form on projected rows. Some commands use the
+      :term:`flatness ratio`. Native hierarchy drivers also consider placed
+      count, reuse, geometry and the requested form. See
+      :doc:`commands/deep_and_flat`.
 
    C++ route
       The engine's C++ implementation of the commands: they are answered by
@@ -101,9 +100,9 @@ Glossary
       rotated and unrotated placements are two.
 
    interaction group
-      A connected component of the :term:`interaction map`: the set of
-      stored polygons that would merge into one polygon somewhere in the
-      flat projection. Every polygon is in exactly one group.
+      A connected component of the stored-row :term:`interaction map`.
+      Interactions may come from different placements, so resolving one
+      group can produce several disjoint rings.
 
    netter
       KLayout's name for the connectivity object, :class:`davinci.Connectivity`:
@@ -199,8 +198,8 @@ Glossary
       The interpretation in which touching or overlapping polygons behave as
       their geometric union. On by default: a command reads a polygon
       receiver through its merged polygons; :meth:`davinci.Layer.raw`
-      switches it off for one layer (a :term:`raw layer`). ``join`` and
-      ``in_`` / ``not_in`` read rows as stored.
+      switches it off for one layer (a :term:`raw layer`). Polygon membership
+      uses each operand's own semantics. ``join`` concatenates stored rows.
 
    owner
       A layer that stores geometry columns. Reference layers select owner

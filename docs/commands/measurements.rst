@@ -3,11 +3,11 @@
 Scalars and measurement
 =======================
 
-Seven commands answer a number about a layer rather than another layer, and
-every one of those numbers is exact: an integer count, or a
-:class:`~davinci.ScaledInteger` that carries its value in database units
-beside its scale and divides only when asked. This page is the reference for
-them; :doc:`/guide/whole_layer_answers` explains why nothing here is a float.
+Counts and sizes are integers. Without bounds, area and perimeter return a
+:class:`~davinci.ScaledInteger` carrying the database-unit measurement and
+its scale. The bounding box is a :class:`~davinci.Box` and ``is_empty()``
+returns a boolean. See :doc:`/api/layer` for flatness, multiplicity and the
+merge-route query.
 
 .. testsetup:: *
 

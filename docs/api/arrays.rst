@@ -8,11 +8,11 @@ typed block per layer kind, columns sharing a row index, views straight onto
 the engine's buffers. See :doc:`../guide/column_blocks` for what each column
 means and :doc:`../guide/reading_layer` for the ragged vertex stream.
 
-On a CPU run the columns are NumPy arrays -- views of the read for a read
-layer, arrays of their own for an answer. :attr:`davinci.PolygonArray.ortho`
-and :attr:`davinci.PolygonArray.ring` are derived the first time either is
-read. These blocks, the bounding-box arrays and the interaction maps are NumPy
-arrays too.
+Typed blocks such as :class:`~davinci.arrays.BBoxArray` and
+:class:`~davinci.arrays.InteractionArray` expose individual NumPy columns. A column
+can share a read buffer or a generated native result. Check the accessor
+before relying on a copy. :attr:`davinci.PolygonArray.ortho` and
+:attr:`davinci.PolygonArray.ring` are derived on first access.
 
 .. contents:: On this page
    :local:

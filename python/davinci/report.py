@@ -84,6 +84,6 @@ def current():
     Returns
     -------
     Report or None
-        The last report declared by :func:`report`, or None.
+        The last report declared by :func:`davinci.report.report`, or None.
     """
     return _current_report

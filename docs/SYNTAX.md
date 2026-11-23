@@ -53,9 +53,9 @@ MERGED polygons wherever a command reads them — `to_edges` gives the merged
 boundaries (no interior seam, no keyhole cut line), `area` counts an overlap
 once, a selection or a row filter keeps or drops a merged polygon, a count
 window counts merged argument polygons, two shapes touching at one point are
-one polygon — and the merge runs once per layer, cached. `join` and `in_` /
-`not_in` read rows as stored, and `join`'s rows may overlap until the next
-command merges them. The distance checks read their receiver merged too.
+one polygon. The engine can cache a merged region or rebuild it after eviction.
+Polygon membership (`in_` and `not_in`) uses each operand's own semantics.
+`join` concatenates stored rows, which may overlap until a later merge. The distance checks read their receiver merged too.
 
 **Properties, not calls.** Most of the surface is called; these are read as attributes,
 without parentheses:

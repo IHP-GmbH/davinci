@@ -2385,11 +2385,12 @@ def _flat_generated_rows(layer):
 cdef class Report:
     """ONE .lyrdb for a whole run, built a layer at a time.
 
-        report = davinci.report("out.lyrdb", layout, title="metal stack")
+        from davinci.report import report
+        rep = report("out.lyrdb", layout, description="metal stack")
         for l, d in stack:
             layer = layout.read_layer(l, d)
-            report.add_output(layer)    # serialised NOW, kind detected
-        report.save()
+            rep.add_output(layer)
+        rep.save()
 
     A REPORT IS DECLARED AGAINST A LAYOUT, and every later call reads it off
     the report. add_output and save used to take the layout again on every

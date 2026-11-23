@@ -28,11 +28,9 @@ The NumPy reference implementation in the test suite is
 kept only as the reference the compiled program is tested against; no
 command runs it.
 
-A MISSING PROPERTY IS NaN AND THAT IS THE FEATURE. The reference
-answers FALSE for every comparison against a property the row does not
-carry -- measured, both `value('B') == 0` and `value('B') >= 1.0`
-select nothing -- and IEEE says exactly the same about NaN. So the
-representation gives the reference's answer without a special case.
+An absent numeric property evaluates to NaN. Equality and ordered
+comparisons with NaN are false. Inequality is true, including when
+both operands are NaN.
 
 WHAT IS SUPPORTED IS A CLOSED LIST, and everything outside it RAISES
 rather than being quietly approximated. The list is the language the
@@ -61,10 +59,9 @@ reading: in the reference, one `aniso_and_scales` anywhere in a run
 perturbs every LATER expression's numeric literals -- `put('A', 2)`
 reads back 1.9999999999999996 -- and nothing here can inherit that.
 
-NO LOOPS. The parser is recursive descent and its left-associative
-chains recurse on their own tail rather than iterating, so the only
-repetition in this module is over an expression's own tokens, which
-`re.findall` does natively.
+The Python parser tokenizes and validates the expression text, iterating
+over tokens and known hints. The native evaluator applies the compiled
+expression to geometry or property rows.
 """
 
 from __future__ import annotations

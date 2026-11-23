@@ -89,7 +89,7 @@ Derive shared geometry once
 
    gate = poly & metal1                 # poly where it crosses metal
    field_poly = poly - metal1           # poly clear of metal
-   metal_in_well = metal1.inside(nwell) # a selection: no geometry copied
+   metal_in_well = metal1.inside(nwell) # metal polygons inside the well
 
    print(gate.size, field_poly.size, metal_in_well.size)
 
@@ -97,13 +97,12 @@ Derive shared geometry once
 
    2 5 2
 
-Derivations are ordinary layers, and every one of them is another receiver.
-Two things to notice. ``merged()`` is called **once** per input, right after
-the read: the checks need merged input and the caller supplies it (see
-:ref:`usage-merged-the-one-command-that-merges-and-the-caller-calls-it`).
-And a selection such as :meth:`~davinci.Layer.inside` is a *reference* -- it
-names rows of ``metal1`` and copies nothing -- so keeping many of them around
-costs an index array each, not a layer each.
+The example keeps one merged view of each input to reuse across derivations.
+A distance check on an ordinary polygon read already uses merged semantics.
+An explicitly raw receiver is refused. See
+:ref:`usage-merged-the-one-command-that-merges-and-the-caller-calls-it`.
+:meth:`~davinci.Layer.inside` can share coordinates through row indices or
+materialize the selected rings when placements of a stored row disagree.
 
 Write a rule module
 -------------------

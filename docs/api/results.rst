@@ -3,9 +3,10 @@
 Boxes and exact values
 ======================
 
-When a command answers with a number rather than a layer, the number is exact:
-an integer in database units paired with its scale. Nothing here is a float.
-See :doc:`../guide/whole_layer_answers`.
+:class:`davinci.Box` represents bounding coordinates.
+:class:`davinci.ScaledInteger` pairs an integer measurement with its scale,
+as used by unbounded area and perimeter. For counts, ratios and other
+whole-layer answers, see :doc:`layer` and :doc:`../guide/whole_layer_answers`.
 
 .. autoclass:: davinci.Box
    :members:

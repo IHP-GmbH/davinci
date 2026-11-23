@@ -72,10 +72,8 @@ engine fault and is logged as a warning.
 
 Which GPUs. The lane is plain OpenCL 1.2, opened at run time (``libOpenCL.so.1``); it
 needs no particular vendor. The distance check needs 64-bit floating point
-(``cl_khr_fp64``); the net joins use integer arithmetic only. The 1.3.1 measurements
-below used an NVIDIA RTX 5070 Laptop GPU; the calibration also timed the laptop's Intel
-integrated GPU, which was not measured as the chosen device. **The lane has not been
-verified on AMD or ARM GPUs.**
+(``cl_khr_fp64``). Net joins use integer arithmetic only. The 1.3.1 whole-deck
+measurements below used an NVIDIA RTX 5070 Laptop GPU.
 
 Measured on a laptop
 --------------------
@@ -116,9 +114,9 @@ that stopped on development builds, which neither design reaches) and the IHP SG
 (``run_drc.py --run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna``).
 Three legs: CPU only (``DAVINCI_DEVICE=cpu``), CPU + GPU (``DAVINCI_DEVICE=gpu``), and a
 second CPU-only leg as a control. One untimed calibration run per design
-(``DAVINCI_OPENCL_RECALIBRATE=1``), then three rounds in rotated order. Times are the
-median of three runs with the range in brackets; peak memory is the whole process tree's
-(sum of PSS), the largest of the three runs. The reports were byte-identical (md5) across
+(``DAVINCI_OPENCL_RECALIBRATE=1``). Each configuration then ran three times in
+rotating order. The table gives the median time and range. Peak memory is
+the largest whole-process-tree sum of PSS over the three runs. Reports were byte-identical (md5) across
 all nine runs of each design.
 
 What this shows, and what it does not:
@@ -132,10 +130,11 @@ What this shows, and what it does not:
   net joins on ``psoc-soc__FMD_QNC_final_layout``, 4 ``space`` checks and 76 net joins on
   ``FMD_QNC_ocdcpro_poc``. What the GPU could not decide exactly went back to the CPU in
   the same call; no answer was rejected and no read-back failed.
-- This is one laptop and two designs. Other designs, the GF180MCU deck, photonics layouts
-  and other GPUs were not measured; AMD and ARM GPUs are not verified.
-- The whole-chip comparisons with KLayout (``docs/RESULTS.md``) ran on a server without a
-  GPU and do not use it.
+- These GPU timings cover two IHP designs. Other devices have no published
+  whole-deck measurements for this release.
+- The whole-chip KLayout comparison used 12 physical cores on a 24-core,
+  48-thread Xeon Skylake-class VM with 62 GiB RAM. The four largest designs
+  also ran in Davinci on all 48 CPUs. See :repo:`docs/RESULTS.md`.
 
 Running on the GPU
 ------------------
@@ -217,7 +216,7 @@ By default every eligible GPU or accelerator is measured, separately for the dis
 check and for the net joins, and each operation takes its winner. To restrict the
 candidates, name them in ``DAVINCI_OPENCL_DEVICE`` -- comma-separated platform:device
 indices (``0:0``), PCI addresses (``pci:0000:01:00.0``) or case-insensitive parts of the
-platform or device name (``5070``, ``intel``, ``nvidia``):
+platform or device name (for example, ``5070``):
 
 .. code-block:: bash
 
@@ -293,19 +292,8 @@ allocations. Driver virtual-memory use was not measured for 1.3.1.
 Other helpers run under an address-space ceiling
 (``RLIMIT_AS``).
 
-An NPU
-------
-
-Detected by the machine probe and by the installer, and not used for computing in 1.3.1:
-an NPU runs low-precision tensor graphs, and the engine's exact integer kernels have no
-NPU form.
-
-Not in 1.3.1
-------------
-
-- A CPU, a GPU and an NPU computing together on one run.
-- Any NPU computation.
-- GPU work other than the one-layer distance check and the net joins.
+The GPU operations in this release are the eligible one-layer distance checks
+and net joins described above.
 
 The installer
 -------------
