@@ -70,22 +70,13 @@ the whole-deck KLayout 0.30.9 comparison as CSV.
 
 ## Install
 
-Linux x86-64; the installer downloads Python. From the release bundle `davinci-1.3.1-linux-x86_64.tar.gz`,
-no compiler needed (not yet attached to a GitHub release while the repository is private; ask the maintainers):
-
-```bash
-tar xf davinci-1.3.1-linux-x86_64.tar.gz && cd davinci-1.3.1
-./install.sh
-source ~/davinci/activate
-```
-
-or from the repository (builds the engine; needs a C++20 compiler):
-
 ```bash
 git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
 ./install.sh
-source ~/davinci/activate
 ```
+
+It asks how to install and shows the plan first; `./install.sh --report` shows what it would do here.
+**[docs/INSTALLING.md](docs/INSTALLING.md)** has the three ways, saved answers and rule decks.
 
 ## Quick start
 
@@ -375,7 +366,9 @@ answer was rejected. The method and the limits: [docs/guide/hardware.rst](docs/g
 - **The machine probe** (`davinci.machine.probe()`) reports CPUs and reachable devices.
   Ordinary helpers use `RLIMIT_AS`. Device-driver helpers use time, process-group,
   crash and output limits so drivers can reserve virtual memory.
-- **The installer** can provide the OpenCL loader for GPUs with a driver.
+- **The installer** detects every GPU, NPU and accelerator with its driver and run-times,
+  says which of them this release computes on, and offers only the OpenCL loader, for a
+  GPU with its driver; it does not install drivers.
 
 More: [docs/guide/hardware.rst](docs/guide/hardware.rst).
 
@@ -400,6 +393,7 @@ pip install .              # the engine, with NumPy
 cd ..                      # import davinci from anywhere but python/, which holds the source tree
 ```
 
+The build targets this machine's CPU; `DAVINCI_MARCH=generic` builds for any x86-64 CPU.
 After changing a C++ header or a Cython file, `rm -rf build davinci/_core.cpp davinci/_kernel.cpp`
 (or `./build.sh --skip-deps`). `DAVINCI_BUILD_JOBS=4` lowers the compiler count;
 per-compiler memory was not measured for 1.3.1.
@@ -460,7 +454,7 @@ install.sh  install_pdk.sh  build.sh   install Davinci, add a rule deck, build f
 | **[Sphinx site](docs/index.rst)** | Getting started, the user guide with runnable examples, one page per command family, internals, API ([build it](docs/BUILDING.md#10-building-the-documentation)) |
 | **[docs/SYNTAX.md](docs/SYNTAX.md)** | The command reference — the commands, what each answers, and its options |
 | **[docs/USAGE.md](docs/USAGE.md)** | The guide — layouts, layers, reports, settings, the memory lifecycle |
-| **[docs/INSTALLING.md](docs/INSTALLING.md)** | `install.sh` and `install_pdk.sh`: what they install, modes, options |
+| **[docs/INSTALLING.md](docs/INSTALLING.md)** | `install.sh` and `install_pdk.sh`: the three ways to install, saved answers, rule decks |
 | **[docs/BUILDING.md](docs/BUILDING.md)** | Building from source, GPU builds, the docs build, troubleshooting |
 | **[docs/TOOLS.md](docs/TOOLS.md)** | Command-line tools: `davinci-lyrdb2layout` and the corpus fetchers |
 | **[docs/RESULTS.md](docs/RESULTS.md)** | The results against KLayout: per PDK, per design (CSV), the known differences |

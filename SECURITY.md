@@ -12,7 +12,7 @@ and the steps or input (a layout, a rule deck, a command) that show it. The main
 |---|---|
 | the readers | a GDSII or OASIS file that crashes the engine, reads out of bounds or exhausts memory out of proportion to its size |
 | the writers and reports | a `.lyrdb` or layout written outside the folder it was asked for |
-| the installers | `install.sh` and `install_pdk.sh` doing anything beyond what `--dry-run` prints |
+| the installers | `install.sh` and `install_pdk.sh` changing anything beyond their plan: the environment folder, the packages and repositories the plan names, the command links, and their temporary folder |
 | the build and CI | anything that lets an outside pull request run code on the project's CI machines |
 
 A rule deck is Python code and runs with your permissions: run decks you trust, as you would any script.

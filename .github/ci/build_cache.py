@@ -112,6 +112,8 @@ _BUILD_OUTPUTS = re.compile(
 #   setuptools         SETUPTOOLS_EXT_SUFFIX (the extension's file name),
 #                      SETUPTOOLS_USE_DISTUTILS (which distutils builds)
 #   sysconfig          _PYTHON_HOST_PLATFORM (also in `platform`)
+# DAVINCI_MARCH is not read from the environment at all: a CI build is
+# always CI_MARCH (below), and the build id carries it.
 # Read and deliberately NOT keyed, because they cannot change what is
 # built: CCACHE_* (set per build by `_ccache_env`), CYTHON_FORCE_REGEN
 # (regenerates the same C++), CYTHON_CACHE_DIR / XDG_CACHE_HOME (where
@@ -120,6 +122,15 @@ _BUILD_OUTPUTS = re.compile(
 _FLAG_VARS = ("DAVINCI_COVERAGE", "CC", "CXX", "CPP", "LDSHARED", "LDCXXSHARED", "AR", "ARFLAGS",
               "RANLIB", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "SETUPTOOLS_EXT_SUFFIX",
               "SETUPTOOLS_USE_DISTUTILS", "_PYTHON_HOST_PLATFORM")
+
+# THE CPU A CI BUILD TARGETS: always generic (setup.py's DAVINCI_MARCH). A
+# build is a wheel that other jobs, other runners and the deck runs install,
+# and every object in it may come from ccache -- whose key is the command
+# line, in which `-march=native` reads the same on every CPU. A native object
+# made on one runner and served to a runner with a lesser CPU stops with an
+# illegal instruction; a generic one runs on every x86-64 CPU. Set here, not
+# read from the environment, and part of the build id.
+CI_MARCH = "generic"
 
 # Builds kept in builds/ besides those a latest/ pointer names: ~20 x 39 MB.
 _KEEP_BUILDS = 20
@@ -282,6 +293,7 @@ def environment() -> dict:
         "cython": _version("Cython"),
         "setuptools": _version("setuptools"),
         "flags": {v: os.environ.get(v, "") for v in _FLAG_VARS},
+        "march": CI_MARCH,
     }
 
 
@@ -388,6 +400,7 @@ def _ccache_env(repo: Path) -> dict:
             break
     env["CCACHE_BASEDIR"] = str(repo.resolve())
     env["CCACHE_NOHASHDIR"] = "true"
+    env["DAVINCI_MARCH"] = CI_MARCH
     return env
 
 

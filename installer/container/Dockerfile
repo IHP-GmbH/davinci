@@ -26,6 +26,9 @@
 #     COPY davinci_IHP_PDK /tmp/deck
 #     RUN /opt/davinci/bin/python -I -m pip install --no-deps /tmp/deck && rm -rf /tmp/deck
 #
+# An image runs on other machines: a source build in it targets any x86-64
+# CPU (--march generic); a bundle's wheels are generic already.
+#
 # The image runs on the CPU (no optional run-time). For the GPU's OpenCL
 # lane build with --build-arg RUNTIMES=system (the OpenCL ICD loader) and run
 # with the GPU passed in (NVIDIA: --gpus all; the NVIDIA container toolkit
@@ -39,7 +42,7 @@ COPY . /tmp/davinci-bundle
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl python3 \
  && /tmp/davinci-bundle/install.sh --mode root --yes --prefix /opt/davinci \
-        --runtimes "$RUNTIMES" \
+        --runtimes "$RUNTIMES" --march generic \
  && rm -rf /tmp/davinci-bundle /var/lib/apt/lists/* /root/.cache
 
 ENV PATH=/opt/davinci/bin:$PATH

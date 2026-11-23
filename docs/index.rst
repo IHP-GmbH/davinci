@@ -47,11 +47,11 @@ folder.
 Install
 -------
 
-``install.sh`` puts Davinci -- the engine, numpy -- into one
-environment, ``~/davinci``, without root: from a release bundle it installs the
-prebuilt wheel (no compiler needed), from a clone of the repository it builds
-the engine. ``install_pdk.sh`` then adds a rule deck (IHP SG13G2 or GF180MCU)
-from a deck checkout:
+Clone the repository and run ``install.sh``. It shows what it found on the
+machine, asks how to install -- everything in a conda-forge environment, the
+distribution's packages with ``sudo``, or those packages as commands you run --
+and builds the engine for this machine's CPU. ``install_pdk.sh`` then adds a
+rule deck (IHP SG13G2 or GF180MCU) from a deck checkout:
 
 .. code-block:: bash
 
@@ -59,8 +59,8 @@ from a deck checkout:
    ./install.sh
    source ~/davinci/activate
 
-``docs/INSTALLING.md`` in the repository is the installer's guide (both
-routes, the decks, root mode, every option). For development,
+``docs/INSTALLING.md`` in the repository is the installer's guide (the three
+ways, saved answers, the decks). For development,
 :doc:`getting_started/install` builds an environment with the test tools, and
 :doc:`building` is the full account, including the one rule that has cost the
 most time -- clean the build tree before every rebuild.

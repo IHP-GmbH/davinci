@@ -141,6 +141,23 @@ one thread per `Extension`, so with two extensions it would compile at most two 
 at once. `build_ext.build_extension` in `setup.py` instead replaces the compiler's
 per-object step with a thread pool for the duration of each extension's build.
 
+### For this CPU, or for any CPU
+
+A build from source is compiled **for the CPU it runs on** (`-march=native`): both
+extensions and the tool. Such a build runs only on a CPU with the same instructions, so
+build **generic** for anything that leaves the machine — a wheel, a container image, a
+shared install:
+
+```bash
+DAVINCI_MARCH=generic pip install .        # -march=x86-64 -mtune=generic
+DAVINCI_MARCH=x86-64-v3 pip install .      # or any -march name
+```
+
+`DAVINCI_MARCH` is `native` when unset. The flag comes after any `CFLAGS` / `CXXFLAGS`,
+so it decides. The reports do not depend on it: every source compiles with
+`-ffp-contract=off`, so no multiply-add is fused on a CPU that has the instruction.
+A build tree left by a build with other flags is rebuilt whole.
+
 ### The requirement files
 
 | file | holds |

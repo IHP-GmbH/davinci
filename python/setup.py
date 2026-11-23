@@ -62,6 +62,21 @@ would compile at most two sources at once, each extension's sources still
 one after another. See `build_ext.build_extension` below for how the
 fan-out is done instead: per source, within each extension.
 
+THE BUILD TARGETS THIS MACHINE'S CPU by default: DAVINCI_MARCH=native
+(the default) compiles every translation unit -- both extensions and the
+tool -- with -march=native; DAVINCI_MARCH=generic with -march=x86-64
+-mtune=generic, the baseline every x86-64 CPU runs; any other value is
+passed on as -march=<value> (for example x86-64-v3). The flag comes after
+any CFLAGS / CXXFLAGS (a conda compiler's -march=nocona among them), so it
+is the one that decides. A wheel that leaves this machine must be built
+generic: a native build runs only on a CPU with the same instructions.
+
+THE ANSWERS DO NOT DEPEND ON THE TARGET: every translation unit compiles
+with -ffp-contract=off, so no a*b+c is fused into one multiply-add on a
+CPU that has the instruction. The x86-64 baseline has none, so a generic
+build computes exactly what it computed before, and a native build
+computes the same.
+
 Metadata -- name, version, dependencies, packages -- is NOT here. It is
 in pyproject.toml's [project] table, which is authoritative; repeating
 any of it here creates a second copy to drift. This file declares only
@@ -125,19 +140,21 @@ SOURCES = [
     "../src/core/hierarchy/row_frames.cpp",
 ]
 
-# -ffp-contract=off (CORE_ONLY_ARGS): a transformed coordinate is `a*x + b*y`
-# with each product and the sum formed as separate float64 operations, the
-# rounding the flattened coordinates are defined by. A fused multiply-add
-# would round differently on a tie, so the native flatten
-# (src/core/hierarchy/placement_tree.cpp) forbids the contraction in the core
-# extension.
-COMPILE_ARGS = ["-std=c++20", "-fopenmp"]
-CORE_ONLY_ARGS = ["-ffp-contract=off"]
+# -ffp-contract=off, EVERY translation unit: a transformed coordinate is
+# `a*x + b*y` with each product and the sum formed as separate float64
+# operations, the rounding the flattened coordinates are defined by
+# (src/core/hierarchy/placement_tree.cpp), and the same holds for every
+# floating-point step of the geometry kernel and Clipper2. A fused
+# multiply-add would round differently on a tie; a native build on a CPU
+# with FMA would then answer differently from a generic one.
+COMPILE_ARGS = ["-std=c++20", "-fopenmp", "-ffp-contract=off"]
 LINK_ARGS = ["-fopenmp", "-Wl,--build-id"]
 # Keep the C++ reference fingerprint tied to the package's single version source.
 MACROS = [("DAVINCI_ENGINE_VERSION", '"' + runpy.run_path(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "davinci", "_version.py"))["__version__"] + '"')]
 DIRECTIVES = {"language_level": 3}
+
+COMPILE_ARGS += _toolbuild.march_flags()
 
 if COVERAGE:
     # -fprofile-update=atomic because the reader is OpenMP: the default
@@ -168,9 +185,7 @@ extension = Extension(
     include_dirs=[os.path.join(ENGINE, "src", "core")],
     libraries=["z"],
     define_macros=MACROS,
-    # The contraction rule is the native flatten's alone: the geometry core's
-    # build below keeps the compiler's default, as it had before.
-    extra_compile_args=COMPILE_ARGS + CORE_ONLY_ARGS,
+    extra_compile_args=COMPILE_ARGS,
     extra_link_args=LINK_ARGS,
     language="c++",
 )
@@ -294,9 +309,9 @@ KERNEL_SOURCES += sorted(
     for root, _dirs, files in os.walk(os.path.join(KERNEL, "port"))
     for f in files if f.endswith(".cpp"))
 
-# NO -march=native: a shipped wheel must run on the client's cpu, which
-# the geometry core's own build (native ISA) did not promise. -funroll-loops
-# is the one of its flags kept.
+# The target CPU is COMPILE_ARGS' -march (DAVINCI_MARCH, see the top of this
+# file): native by default, generic for a wheel that leaves this machine.
+# -funroll-loops is the one of the geometry core's own flags kept.
 KERNEL_COMPILE_ARGS = list(COMPILE_ARGS) + [
     "-fvisibility=hidden", "-fvisibility-inlines-hidden"]
 if not COVERAGE:
@@ -305,8 +320,10 @@ if not COVERAGE:
 # THE DISTANCE KERNELS' ARITHMETIC IS PART OF THEIR ANSWER (src/kernel/checks/
 # distance_checks.hpp, "BUILD REQUIREMENT"): signed int64 overflow wraps, and no
 # multiply-add is fused -- a contracted a*b+c moves a marker endpoint by a dbu.
-# Added to those sources only, by the compile hook below, so nothing else in the
-# kernel tree changes how it is optimised.
+# -fwrapv is added to those sources only, by the compile hook below, so nothing
+# else in the kernel tree changes how it is optimised; -ffp-contract=off is in
+# COMPILE_ARGS already (every source) and is repeated here so the requirement
+# stays visible where it is stated.
 CHECKS_SOURCE_MARK = "/src/kernel/checks/"
 CHECKS_EXTRA_FLAGS = ["-fwrapv", "-ffp-contract=off"]
 
@@ -457,8 +474,25 @@ class build_ext(_build_ext):
             compiler.compile = serial
 
     def run(self):
-        """Build the extensions, then the tool into build/tools/."""
+        """Build the extensions, then the tool into build/tools/.
+
+        A build tree kept from a build with other flags (another
+        DAVINCI_MARCH) is rebuilt whole: setuptools reuses an object by
+        its timestamp alone, so a generic build would otherwise link the
+        native objects left from the build before it.
+        """
+        stamp = os.path.join(self.build_temp, "davinci-flags.txt")
+        flags = " ".join(KERNEL_COMPILE_ARGS + CHECKS_EXTRA_FLAGS)
+        try:
+            with open(stamp, encoding="utf-8") as handle:
+                if handle.read() != flags:
+                    self.force = True
+        except OSError:
+            self.force = True
         super().run()
+        os.makedirs(self.build_temp, exist_ok=True)
+        with open(stamp, "w", encoding="utf-8") as handle:
+            handle.write(flags)
         if _toolbuild.build(TOOL_DIR, coverage=COVERAGE) is None:
             # No C++ compiler -- which cannot happen if the extension
             # above just compiled, so this is the path where setup() was

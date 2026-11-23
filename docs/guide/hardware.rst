@@ -298,6 +298,8 @@ and net joins described above.
 The installer
 -------------
 
-``install.sh`` detects the GPUs on the PCI bus and the driver bound to each, and offers
-the OpenCL loader: inside the environment, system-wide, or skipped. It installs no
-driver. ``docs/INSTALLING.md`` in the repository has the details.
+``install.sh`` lists every GPU, NPU and accelerator on the PCI bus with the driver bound
+to each and the run-times present, and says which of them this release computes on. It
+offers the OpenCL loader only for a GPU with its driver -- inside the environment or
+from the package manager, as the install route decides -- and installs no driver.
+``docs/INSTALLING.md`` in the repository has the details.

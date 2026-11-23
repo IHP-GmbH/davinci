@@ -11,6 +11,34 @@ release are listed under *Unreleased* until the next release takes them.
 Unreleased
 ----------
 
+**Build**
+
+- A build from source targets the CPU it runs on (``-march=native``);
+  ``DAVINCI_MARCH=generic`` (or any ``-march`` name) builds for other CPUs.
+  Wheels, CI builds and the release bundle are built generic.
+- Every source compiles with ``-ffp-contract=off`` (before, only the core
+  extension and the distance checks did), so a native build on a CPU with
+  fused multiply-add computes what a generic build computes.
+
+**Installer**
+
+- ``install.sh`` asks how to install, with no default: everything in a
+  conda-forge environment (no root), the distribution's packages installed with
+  ``sudo`` and checked, or those packages printed as commands to run first. For
+  the last two it takes the newest compiler and Python the allowed package
+  sources offer (enabled, official optional, or third-party repositories), on
+  the apt and dnf families. ``--yes`` without ``--route`` installs as before.
+- Answers can be saved (``--save-config``, or at the end of a ``--dry-run``)
+  and replayed (``--yes --config FILE``).
+- ``--report`` shows every compute device with its driver and run-times, and
+  whether this release uses it; the CPU's cores, caches and quota; memory and
+  storage; and what each way would install. An install writes
+  ``machine-profile.json``: the facts, each setting chosen with its reason, and
+  the engine's own choices on the machine.
+- A system Python without ``Python.h``, or of another version than its
+  development package, no longer fails a build part-way: the installer picks the
+  matching packages and checks the compiler, the headers and a venv first.
+
 **Documentation**
 
 - Core scaling of 1.3.1 from 12 to 48 CPUs: the *Core scaling* section of

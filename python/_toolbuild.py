@@ -46,6 +46,8 @@ is compiled into the core extension too but only the tool calls it, so
 the tool's run is what measures it.
 """
 import os
+import platform
+import re
 import shutil
 import subprocess
 
@@ -84,6 +86,45 @@ SOURCES = (
 )
 
 BINARY = "davinci-lyrdb2layout"
+
+#: ``DAVINCI_MARCH`` values with a meaning of their own; anything else that
+#: looks like an architecture name is passed on as ``-march=<value>``.
+MARCH_DEFAULT = "native"
+
+
+def march_flags(value=None):
+    """The compiler flags that choose the CPU a build targets.
+
+    Parameters
+    ----------
+    value : str or None
+        ``native`` (this machine's CPU), ``generic`` (the baseline every
+        CPU of the architecture runs) or a ``-march`` name such as
+        ``x86-64-v3``. None reads ``DAVINCI_MARCH`` (default ``native``).
+
+    Returns
+    -------
+    list of str
+        The flags, for the extensions and the tool alike. A generic build
+        on an architecture other than x86-64 adds none (the compiler's
+        default is its baseline).
+
+    Raises
+    ------
+    ValueError
+        The value is not an architecture name (letters, digits, ``-``,
+        ``_``, ``.`` and ``+``).
+    """
+    if value is None:
+        value = os.environ.get("DAVINCI_MARCH", "").strip() or MARCH_DEFAULT
+    if value == "generic":
+        if platform.machine() in ("x86_64", "AMD64"):
+            return ["-march=x86-64", "-mtune=generic"]
+        return []
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", value):
+        raise ValueError(
+            f"DAVINCI_MARCH must be native, generic or a -march name, not {value!r}")
+    return [f"-march={value}"]
 
 
 def available():
@@ -210,24 +251,36 @@ def build(out_dir, coverage=False, jobs=None):
     Notes
     -----
     REBUILT ONLY WHEN A SOURCE IS NEWER than the binary or an object,
-    headers included. Under the standing ``rm -rf build`` before an
-    install that is every time; a by-hand build into a kept directory
-    pays for one edit with one compile.
+    headers included, OR THE FLAGS CHANGED (``flags.txt`` beside the
+    binary records them: a generic build never reuses a native object).
+    Under the standing ``rm -rf build`` before an install that is every
+    time; a by-hand build into a kept directory pays for one edit with one
+    compile.
     """
     compiler = available()
     if compiler is None:
         return None
 
-    os.makedirs(out_dir, exist_ok=True)
-    binary = os.path.join(out_dir, BINARY)
-    if os.path.exists(binary) and os.path.getmtime(binary) >= _newest_source():
-        return binary
-
-    flags = ["-std=c++20", "-fopenmp", f"-I{os.path.join(ENGINE, 'src', 'core')}"]
+    # The same target CPU and the same arithmetic as the extensions
+    # (setup.py): no fused multiply-add, whatever the CPU offers.
+    flags = ["-std=c++20", "-fopenmp", "-ffp-contract=off", *march_flags(),
+             f"-I{os.path.join(ENGINE, 'src', 'core')}"]
     if coverage:
         flags += ["-O0", "-g", "--coverage", "-fprofile-update=atomic"]
     else:
         flags += ["-O2"]
+
+    os.makedirs(out_dir, exist_ok=True)
+    binary = os.path.join(out_dir, BINARY)
+    stamp = os.path.join(out_dir, "flags.txt")
+    try:
+        with open(stamp, encoding="utf-8") as handle:
+            same_flags = handle.read() == " ".join([compiler, *flags])
+    except OSError:
+        same_flags = False
+    if same_flags and os.path.exists(binary) \
+            and os.path.getmtime(binary) >= _newest_source():
+        return binary
 
     # Compile to objects in parallel, then link. One command per source
     # so a rebuild after one edit is one compile -- and so the .gcno
@@ -240,7 +293,8 @@ def build(out_dir, coverage=False, jobs=None):
         obj = os.path.join(obj_dir, rel.replace("/", "_")[:-4] + ".o")
         objects.append(obj)
         src = os.path.join(ENGINE, rel)
-        if os.path.exists(obj) and os.path.getmtime(obj) >= _newest_source():
+        if same_flags and os.path.exists(obj) \
+                and os.path.getmtime(obj) >= _newest_source():
             continue
         while len(running) >= limit:                    # loop-ok: process pool
             running.pop(0).wait()
@@ -257,4 +311,6 @@ def build(out_dir, coverage=False, jobs=None):
         capture_output=True, text=True, check=False)
     if link.returncode != 0:
         raise RuntimeError(f"linking the tool failed:\n{link.stderr}")
+    with open(stamp, "w", encoding="utf-8") as handle:
+        handle.write(" ".join([compiler, *flags]))
     return binary

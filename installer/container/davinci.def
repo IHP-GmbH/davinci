@@ -23,6 +23,9 @@
 # A rule deck is installed into the image in %post from its own checkout
 # (copied in with %files): /opt/davinci/bin/python -I -m pip install --no-deps <deck>.
 #
+# An image runs on other machines: a source build in it targets any x86-64
+# CPU (--march generic); a bundle's wheels are generic already.
+#
 # Apptainer mounts the current folder and $HOME, so paths work as on the host.
 # For the GPU's OpenCL lane: build with --runtimes system in %post (the OpenCL
 # ICD loader) and run with --nv (NVIDIA) or --rocm (AMD).
@@ -38,7 +41,7 @@ From: debian:12-slim
     apt-get update
     apt-get install -y --no-install-recommends ca-certificates curl python3
     /opt/davinci-bundle/install.sh --mode root --yes --prefix /opt/davinci \
-        --runtimes skip --no-link
+        --runtimes skip --no-link --march generic
     rm -rf /opt/davinci-bundle /var/lib/apt/lists/* /root/.cache
 
 %environment
