@@ -399,18 +399,21 @@ def test_a_user_install_puts_every_runtime_into_the_environment(tmp_path):
     assert not any("npu" in d.lower() for d in result["drivers"])
 
 
-def test_a_root_install_takes_the_package_manager_where_it_can(tmp_path):
-    """Root, --yes (route a, as before the routes): the loader from apt."""
+def test_route_a_takes_the_loader_from_conda_even_as_root(tmp_path):
+    """Root, --yes, route a: the loader from conda-forge too (W375 Q5)."""
     facts = hwdetect.detect(_laptop(tmp_path))
     result = plan.decide(facts, _options(mode="root", prefix="/opt/davinci"),
                          hwdetect.System(str(tmp_path)))
     assert result["route"] == "environment"
-    assert _choices(result) == {"opencl": "system"}
-    assert "ocl-icd-libopencl1" in result["system_packages"]
-    for package in ("libze1", "libclblast1"):
-        assert package not in result["system_packages"]
-    assert result["conda_packages"] == []
+    assert _choices(result) == {"opencl": "local"}
+    assert result["system_packages"] == []
+    assert "ocl-icd" in result["conda_packages"]
     assert result["options"]["link_bin"] == "/usr/local/bin"
+    # An explicit flag still decides.
+    forced = plan.decide(facts, _options(mode="root", prefix="/opt/davinci",
+                                         runtimes={"opencl": "system"}),
+                         hwdetect.System(str(tmp_path)))
+    assert "ocl-icd-libopencl1" in forced["system_packages"]
 
 
 def test_present_libraries_are_not_installed_again(tmp_path):
@@ -811,7 +814,8 @@ def test_an_old_ubuntu_says_what_is_missing_and_what_would_work(tmp_path):
     assert "g++-10" in problems
     assert "no Python 3.10-3.14" in problems
     lines = []
-    plan.ask_questions(facts, _options(), system, ask=lambda _: "a",
+    replies = iter(["a", "y"])
+    plan.ask_questions(facts, _options(), system, ask=lambda _: next(replies),
                        say=lines.append)
     assert any("recommended: a" in line for line in lines)
     wider = plan.decide(facts, _options(route="commands", sources="thirdparty",
@@ -1142,6 +1146,156 @@ def test_the_profile_records_devices_decisions_and_the_engine(tmp_path):
                                                        "gpu"]
     assert any(r["setting"] == "build target" for r in profile["decisions"])
     assert profile["facts"]["how"]["memory.modules"]["root"] is True
+
+
+def test_no_accelerator_proposes_gpu_off_and_yes_only_records_it(tmp_path):
+    """W375 Q3: without a GPU, DAVINCI_GPU=off is proposed; --yes applies
+    nothing; an accepted answer (or the config key) applies it."""
+    system = _machine(tmp_path)
+    facts = hwdetect.detect(system)
+    proposed = plan.decide(facts, _options(), system)
+    (gpu,) = proposed["engine_defaults"]
+    assert (gpu["env"], gpu["value"], gpu["applied"]) == \
+        ("DAVINCI_GPU", "off", False)
+    assert "proposed, not applied" in plan.render(facts, proposed)
+    assert _shell(plan.shell_lines(proposed))["ENGINE_ENV"] == ""
+    accepted = plan.decide(facts, _options(engine_gpu="off"), system)
+    assert _shell(plan.shell_lines(accepted))["ENGINE_ENV"] == \
+        "DAVINCI_GPU=off"
+    assert plan.answers_of(accepted)["engine_gpu"] == "off"
+    with_gpus = plan.decide(hwdetect.detect(_laptop(tmp_path / "l")),
+                            _options(), hwdetect.System(str(tmp_path / "l")))
+    assert with_gpus["engine_defaults"] == []
+
+
+def test_a_ram_tmp_proposes_a_temporary_folder_on_disk(tmp_path):
+    """W375 Q3: /tmp on tmpfs and the prefix on a disk: TMPDIR=<prefix>/tmp."""
+    system = _laptop(tmp_path)
+    facts = hwdetect.detect(system)
+    facts["storage"] = {"tmp": {"path": "/tmp", "kind": "RAM (tmpfs): x"},
+                        "prefix": {"path": "/home/u/davinci",
+                                   "kind": "NVMe SSD"}}
+    result = plan.decide(facts, _options(engine_tmp="/scratch/t"), system)
+    (tmp,) = result["engine_defaults"]
+    assert (tmp["env"], tmp["value"], tmp["applied"]) == \
+        ("TMPDIR", "/scratch/t", True)
+    default = plan.decide(facts, _options(), system)["engine_defaults"][0]
+    assert default["value"] == "/home/u/davinci/tmp"
+    assert not default["applied"]
+
+
+def test_the_defaults_are_asked_one_by_one(tmp_path):
+    """In a terminal each proposed default is asked; n keeps the engine's."""
+    system = _machine(tmp_path)
+    facts = hwdetect.detect(system)
+    lines = []
+    replies = iter(["a", ""])
+    options = plan.ask_questions(facts, _options(), system,
+                                 ask=lambda _: next(replies), say=lines.append)
+    assert options["engine_gpu"] == "off"
+    assert any("DAVINCI_GPU=off" in line for line in lines)
+    replies = iter(["a", "n"])
+    options = plan.ask_questions(facts, _options(), system,
+                                 ask=lambda _: next(replies), say=lines.append)
+    assert options["engine_gpu"] == "auto"
+    replayed = plan.ask_questions(facts, _options(
+        route="environment", engine_gpu="off",
+        answered=["route", "engine_gpu"]), system,
+        ask=lambda prompt: pytest.fail("asked: " + prompt), say=lines.append)
+    assert replayed["engine_gpu"] == "off"
+
+
+def test_the_preload_sets_the_accepted_defaults(tmp_path):
+    """The defaults go in with os.environ.setdefault: the environment wins."""
+    site = tmp_path / "site"
+    site.mkdir()
+    plan.write_preload(str(tmp_path / "env"), str(site),
+                       ["DAVINCI_GPU=off", "TMPDIR=/scratch/t"])
+    body = (site / "_davinci_runtime.py").read_text()
+    assert "os.environ.setdefault(_name, _value)" in body
+    assert "('DAVINCI_GPU', 'off')" in body and "('TMPDIR', '/scratch/t')" \
+        in body
+
+
+def test_a_config_with_engine_defaults_round_trips(tmp_path):
+    """engine_gpu = off|auto and engine_tmp = a folder are config keys."""
+    path = tmp_path / "c.conf"
+    plan.write_config(str(path), {"route": "environment", "engine_gpu": "off",
+                                  "engine_tmp": "/scratch/t"})
+    assert plan.read_config(str(path))["engine_tmp"] == "/scratch/t"
+    path.write_text("engine_gpu = maybe\n")
+    with pytest.raises(plan.ConfigError, match="engine_gpu must be one of"):
+        plan.read_config(str(path))
+
+
+def test_route_b_names_its_repositories_and_their_undo(tmp_path):
+    """W375 Q4: what route b would enable, by name, with the undo command."""
+    system = _ubuntu_2004(tmp_path)
+    result = plan.decide(hwdetect.detect(system), _options(
+        route="system", sources="thirdparty", source=_source(tmp_path)),
+        system)
+    variables = _shell(plan.shell_lines(result))
+    assert variables["REPO_NAMES"].splitlines() == [
+        "PPA deadsnakes/ppa (Python versions)",
+        "PPA ubuntu-toolchain-r/test (GCC versions)"]
+    assert variables["REPO_UNDO"].splitlines() == [
+        "add-apt-repository -y --remove ppa:deadsnakes/ppa",
+        "add-apt-repository -y --remove ppa:ubuntu-toolchain-r/test"]
+    alma = _dnf(tmp_path / "a9", ALMA9, EL9_QUERY,
+                repos={"almalinux-crb.repo": "[crb]\nenabled=0\n"})
+    extras = pkgs.extra_repositories(pkgs.distro(hwdetect.detect(alma), alma),
+                                     "official", alma)
+    assert [e["undo"] for e in extras] == [
+        "dnf config-manager --set-disabled crb", "dnf remove -y epel-release"]
+
+
+def _snapshot(path, files, packages):
+    """Write a snapshot like install.sh's.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The file.
+    files : dict
+        Repository file -> sha256.
+    packages : iterable of str
+        Installed packages.
+
+    Returns
+    -------
+    str
+        The path.
+    """
+    path.write_text("".join("file %s %s\n" % (h, f) for f, h in files.items())
+                    + "".join("pkg %s\n" % p for p in packages))
+    return str(path)
+
+
+def test_a_refused_route_b_says_what_it_changed_and_how_to_undo(tmp_path):
+    """W375 Q4: added and changed repository files, the packages installed,
+    the undo commands (the repositories', then the packages')."""
+    system = _ubuntu_2004(tmp_path)
+    result = plan.decide(hwdetect.detect(system), _options(
+        route="system", sources="thirdparty", source=_source(tmp_path)),
+        system)
+    before = plan.read_snapshot(_snapshot(
+        tmp_path / "b.txt", {"/etc/apt/sources.list": "aa"}, ["bash", "git"]))
+    after = plan.read_snapshot(_snapshot(
+        tmp_path / "a.txt", {"/etc/apt/sources.list": "ab",
+                             "/etc/apt/sources.list.d/deadsnakes.list": "cc"},
+        ["bash", "git", "software-properties-common", "python3-dbus"]))
+    lines = plan.change_report(before, after, result)
+    text = "\n".join(lines)
+    assert "repository files added: /etc/apt/sources.list.d/deadsnakes.list" \
+        in text
+    assert "repository files changed: /etc/apt/sources.list" in text
+    assert "packages installed: python3-dbus software-properties-common" in text
+    assert lines[-4:] == [
+        "  add-apt-repository -y --remove ppa:deadsnakes/ppa",
+        "  add-apt-repository -y --remove ppa:ubuntu-toolchain-r/test",
+        "  apt-get remove -y python3-dbus software-properties-common",
+        "  apt-get update"]
+    assert plan.change_report(before, before, result)[-1] == "  nothing"
 
 
 def test_the_preload_lists_only_libraries_in_the_environment(tmp_path):

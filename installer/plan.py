@@ -80,7 +80,8 @@ DEFAULT_CONFIG = os.path.join(
 CONFIG_KEYS = {"route": ROUTES, "sources": pkgs.SOURCES,
                "opencl": ("include", "skip", "local", "system"),
                "prefix": None, "python": hwdetect.PYTHONS, "march": None,
-               "link_bin": None}
+               "link_bin": None, "engine_gpu": ("off", "auto"),
+               "engine_tmp": None}
 
 
 class ConfigError(ValueError):
@@ -153,9 +154,10 @@ def write_config(path, answers, inventory=()):
         "# replay: ./install.sh --yes --config %s" % path,
         "# keys: route (environment|system|commands), sources "
         "(enabled|official|thirdparty), opencl (include|skip), prefix, "
-        "python, march, link_bin"]
+        "python, march, link_bin, engine_gpu (off|auto), engine_tmp "
+        "(a folder|default)"]
     for key in ("route", "sources", "opencl", "prefix", "python", "march",
-                "link_bin"):
+                "link_bin", "engine_gpu", "engine_tmp"):
         if answers.get(key):
             lines.append("%s = %s" % (key, answers[key]))
     if inventory:
@@ -343,7 +345,7 @@ def _present(key, facts):
     return facts["libraries"][key]["where"]
 
 
-def _runtime_choice(key, options, route, present, manager):
+def _runtime_choice(key, options, route, present):
     """The choice for one run-time: local, system, skip or present.
 
     Parameters
@@ -356,8 +358,6 @@ def _runtime_choice(key, options, route, present, manager):
         The route; it decides where an included run-time comes from.
     present : str or None
         Where it already is.
-    manager : str or None
-        The package manager.
 
     Returns
     -------
@@ -369,14 +369,11 @@ def _runtime_choice(key, options, route, present, manager):
         return asked
     if present and asked != "include":
         return "present"
-    if route == "environment":
-        # As before the routes: a root install of the environment takes the
-        # package manager's loader when it has one, a user install conda's.
-        if asked is None and options["mode"] == "root" and manager \
-                and RUNTIMES[key].get(manager):
-            return "system"
-        return "local"
-    return "system"
+    # The route decides where an included run-time comes from (the user,
+    # W375 Q5): route a from conda-forge into its environment, root or not,
+    # --yes or asked; routes b and c from the package manager. Only an
+    # explicit --runtimes / --runtime local|system|skip says otherwise.
+    return "local" if route == "environment" else "system"
 
 
 def runtime_plan(facts, options, route):
@@ -402,7 +399,7 @@ def runtime_plan(facts, options, route):
     out = []
     for key, why in needed_runtimes(facts).items():
         spec, present = RUNTIMES[key], _present(key, facts)
-        choice = _runtime_choice(key, options, route, present, manager)
+        choice = _runtime_choice(key, options, route, present)
         entry = {"key": key, "title": spec["title"], "why": why,
                  "purpose": spec["purpose"], "present": present,
                  "choice": choice, "packages": [], "note": ""}
@@ -672,6 +669,80 @@ def system_packages(facts, options, system, workdir=None):
             "problems": problems}
 
 
+def _prefix_default(options, route):
+    """The environment folder when none was given.
+
+    Parameters
+    ----------
+    options : dict
+        ``mode``, ``source``.
+    route : str
+        The route.
+
+    Returns
+    -------
+    str
+        ``/opt/davinci`` (root, route b) or ``~/davinci``; ``-env`` added
+        when that is the engine checkout itself.
+    """
+    mode = "root" if route == "system" else options["mode"]
+    prefix = "/opt/davinci" if mode == "root" \
+        else os.path.expanduser("~/davinci")
+    if _overlaps(prefix, options.get("source")):
+        prefix += "-env"
+    return prefix
+
+
+def engine_defaults(facts, options):
+    """The engine's run-time defaults this install proposes (W375 Q3).
+
+    Each is an environment default the engine's settings already read (the
+    existing mechanism), written into the environment's start-up preload only
+    when the user accepted it in a terminal or a config sets it; ``--yes``
+    alone records the proposal and applies nothing.
+
+    Parameters
+    ----------
+    facts : dict
+        ``hwdetect.detect`` output.
+    options : dict
+        ``prefix`` and the answers ``engine_gpu`` / ``engine_tmp``.
+
+    Returns
+    -------
+    list of dict
+        ``key`` (the config key), ``env``, ``value``, ``setting``, ``why``,
+        ``applied``.
+    """
+    out = []
+    if not _gpus(facts):
+        others = [d for d in facts["devices"]
+                  if d["kind"] in ("npu", "accelerator", "fpga")]
+        out.append({"key": "engine_gpu", "env": "DAVINCI_GPU", "value": "off",
+                    "setting": 'settings.gpu = "off"',
+                    "why": "no GPU with a compute driver here%s: the engine "
+                    "then opens no device library" % (
+                        " (the %s found is not used by this release)"
+                        % "/".join(sorted(set(d["kind"] for d in others)))
+                        if others else "")})
+    storage = facts.get("storage") or {}
+    tmp, home = storage.get("tmp") or {}, storage.get("prefix") or {}
+    if tmp.get("kind", "").startswith("RAM") \
+            and not home.get("kind", "").startswith("RAM"):
+        out.append({"key": "engine_tmp", "env": "TMPDIR",
+                    "value": os.path.join(options["prefix"], "tmp"),
+                    "setting": "the temporary folder (settings.temp_dir "
+                    "unset takes it)",
+                    "why": "%s is RAM (tmpfs): what is written there takes "
+                    "memory" % tmp.get("path", "/tmp")})
+    for entry in out:
+        answer = options.get(entry["key"]) or ""
+        if entry["key"] == "engine_tmp" and answer not in ("", "default"):
+            entry["value"] = answer
+        entry["applied"] = answer not in ("", "default", "auto")
+    return out
+
+
 def decide(facts, options, system=None, workdir=None):
     """The whole plan.
 
@@ -703,12 +774,9 @@ def decide(facts, options, system=None, workdir=None):
         options["mode"] = "root"
     overlap = False
     if not options.get("prefix"):
-        options["prefix"] = "/opt/davinci" if options["mode"] == "root" \
-            else os.path.expanduser("~/davinci")
         # A clone in the home folder IS ~/davinci: the environment goes beside
         # it, never into the checkout.
-        if _overlaps(options["prefix"], options.get("source")):
-            options["prefix"] += "-env"
+        options["prefix"] = _prefix_default(options, route)
     else:
         overlap = _overlaps(options["prefix"], options.get("source"))
     if options.get("link_bin") is None:
@@ -750,6 +818,7 @@ def decide(facts, options, system=None, workdir=None):
     memory = _memory_problem(facts, plan)
     if memory:
         plan["problems"].append(memory)
+    plan["engine_defaults"] = engine_defaults(facts, options)
     plan["decisions"] = decisions(facts, plan)
     return plan
 
@@ -949,6 +1018,15 @@ def decisions(facts, plan):
         out.append({"setting": "opencl", "value": "not offered",
                     "fact": "no GPU with a compute driver",
                     "rule": "offered only for a device this release uses"})
+    for entry in plan.get("engine_defaults", []):
+        out.append({"setting": entry["env"],
+                    "value": "%s (%s)" % (entry["value"], "applied"
+                                          if entry["applied"] else
+                                          "proposed, not applied"),
+                    "fact": entry["why"],
+                    "rule": "a default for %s, set only when the user "
+                    "accepts it (asked in a terminal, or %s in --config)"
+                    % (entry["setting"], entry["key"])})
     out.append({"setting": "engine threads, memory budget, devices",
                 "value": "decided by the engine at each run",
                 "fact": "the engine's own machine probe (davinci.machine)",
@@ -1215,6 +1293,11 @@ def _plan_lines(plan):
             " -- " + entry["note"] if entry["note"] else ""))
     if not plan["runtimes"]:
         lines.append("runtime   none: no GPU the engine can open here")
+    for entry in plan.get("engine_defaults", []):
+        lines.append("default   %s=%s: %s -- %s" % (
+            entry["env"], entry["value"], "applied" if entry["applied"]
+            else "proposed, not applied (accept it in a terminal, or %s in "
+            "--config)" % entry["key"], entry["why"]))
     lines += ["driver    " + d for d in plan["drivers"]]
     lines += ["PROBLEM   " + p for p in plan["problems"]]
     return lines
@@ -1453,6 +1536,18 @@ def ask_questions(facts, options, system, ask=input, say=print,
             "y": "include", "yes": "include", "n": "skip", "no": "skip"},
             default="include")
     options["runtimes"] = runtimes
+    route = options.get("route") or _default_route(options)
+    settled = dict(options, prefix=options.get("prefix")
+                   or _prefix_default(options, route))
+    for entry in engine_defaults(facts, settled):
+        if entry["key"] in answered or options.get(entry["key"]):
+            continue
+        say("\nA default for the engine: %s=%s, %s -- %s" % (
+            entry["env"], entry["value"], entry["setting"], entry["why"]))
+        accept = _ask_choice(ask, say, "  use it? [Y/n]: ", {
+            "y": True, "yes": True, "n": False, "no": False}, default=True)
+        options[entry["key"]] = entry["value"] if accept else (
+            "auto" if entry["key"] == "engine_gpu" else "default")
     return options
 
 
@@ -1541,6 +1636,14 @@ def shell_lines(plan, answers_path=""):
         if command not in seen:
             seen.append(command)
     lines.append("REPO_CMDS=(%s)" % " ".join(shlex.quote(c) for c in seen))
+    extras = sysplan.get("extras") or []
+    lines.append("REPO_NAMES=(%s)" % " ".join(shlex.quote(e["name"])
+                                              for e in extras))
+    lines.append("REPO_UNDO=(%s)" % " ".join(shlex.quote(e.get("undo", ""))
+                                             for e in extras))
+    lines.append("ENGINE_ENV=(%s)" % " ".join(
+        shlex.quote("%s=%s" % (e["env"], e["value"]))
+        for e in plan.get("engine_defaults", []) if e["applied"]))
     return "\n".join(lines) + "\n"
 
 
@@ -1570,7 +1673,81 @@ def answers_of(plan):
     for entry in plan["runtimes"]:
         if entry["key"] == "opencl":
             out["opencl"] = "skip" if entry["choice"] == "skip" else "include"
+    for key in ("engine_gpu", "engine_tmp"):
+        if opt.get(key):
+            out[key] = opt[key]
     return out
+
+
+def read_snapshot(path):
+    """A system snapshot ``install.sh`` took: repository files and packages.
+
+    Parameters
+    ----------
+    path : str
+        Lines ``file <sha256> <path>`` and ``pkg <name>``.
+
+    Returns
+    -------
+    dict
+        ``files`` (path -> sha256) and ``packages`` (a set of names).
+    """
+    files, packages = {}, set()
+    with open(path) as handle:
+        for line in handle:
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "file":
+                files[parts[2]] = parts[1]
+            elif len(parts) == 2 and parts[0] == "pkg":
+                packages.add(parts[1])
+    return {"files": files, "packages": packages}
+
+
+def change_report(before, after, plan):
+    """What route b changed before it had to stop, and how to undo it (Q4).
+
+    Parameters
+    ----------
+    before, after : dict
+        ``read_snapshot`` of the system before the repositories were enabled
+        and after the stop.
+    plan : dict
+        The plan (its repositories, their undo commands, the manager).
+
+    Returns
+    -------
+    list of str
+        Report lines: the repository files added, changed and removed, the
+        packages installed, and the commands that undo it.
+    """
+    files_b, files_a = before["files"], after["files"]
+    added = sorted(set(files_a) - set(files_b))
+    changed = sorted(f for f in set(files_a) & set(files_b)
+                     if files_a[f] != files_b[f])
+    removed = sorted(set(files_b) - set(files_a))
+    packages = sorted(after["packages"] - before["packages"])
+    sysplan = plan.get("system") or {}
+    dist = sysplan.get("dist") or {}
+    undo = [e["undo"] for e in sysplan.get("extras") or [] if e.get("undo")]
+    lines = ["== what route b changed before it stopped"]
+    if not (added or changed or removed or packages):
+        return lines + ["  nothing"]
+    for title, items in (("repository files added", added),
+                         ("repository files changed", changed),
+                         ("repository files removed", removed),
+                         ("packages installed", packages)):
+        if items:
+            lines.append("  %s: %s" % (title, " ".join(items)))
+    lines.append("== to undo it (as root)")
+    lines += ["  " + command for command in undo]
+    left = [p for p in packages if not any(p in c.split() for c in undo)]
+    if left:
+        remover = "apt-get remove -y" if dist.get("family") == "apt" \
+            else "%s remove -y" % (dist.get("manager") or "dnf")
+        lines.append("  %s %s" % (remover, " ".join(left)))
+    if dist.get("family") == "apt":
+        lines.append("  apt-get update")
+    return lines
 
 
 def write_profile(path, facts, plan, engine=None):
@@ -1591,6 +1768,7 @@ def write_profile(path, facts, plan, engine=None):
     profile = {"written": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                "route": plan["route"], "answers": answers_of(plan),
                "devices": plan["devices"], "decisions": plan["decisions"],
+               "engine_defaults": plan.get("engine_defaults", []),
                "recorded_only": recorded_only(facts),
                "engine": engine, "facts": facts}
     with open(path, "w") as handle:
@@ -1598,7 +1776,7 @@ def write_profile(path, facts, plan, engine=None):
         handle.write("\n")
 
 
-def write_preload(prefix, site):
+def write_preload(prefix, site, env=()):
     """Make the environment's own run-time libraries visible to the engine.
 
     The engine opens ``libOpenCL.so.1`` and the others by name, and the
@@ -1607,12 +1785,19 @@ def write_preload(prefix, site):
     open by that name find it. Writes ``_davinci_runtime.py`` and
     ``davinci_runtime.pth`` into ``site``.
 
+    The engine's run-time defaults the user accepted (``env``) are set
+    there too, with ``os.environ.setdefault``: the engine's settings read
+    them as they read any environment default, and a value set in the
+    environment still wins.
+
     Parameters
     ----------
     prefix : str
         The environment.
     site : str
         Its ``site-packages``.
+    env : iterable of str
+        ``NAME=VALUE`` defaults.
 
     Returns
     -------
@@ -1623,10 +1808,13 @@ def write_preload(prefix, site):
     names = [n for group in hwdetect.ENGINE_LIBRARIES.values() for n in group]
     paths = [os.path.join(prefix, "lib", n) for n in names
              if os.path.exists(os.path.join(prefix, "lib", n))]
+    defaults = [item.partition("=")[::2] for item in env]
     body = ('"""Written by davinci\'s install.sh: load the environment\'s '
-            'run-time libraries."""\nimport ctypes\n\nfor _path in %r:\n'
+            'run-time libraries and set the defaults accepted at install."""'
+            '\nimport ctypes\nimport os\n\nfor _name, _value in %r:\n'
+            '    os.environ.setdefault(_name, _value)\n\nfor _path in %r:\n'
             '    try:\n        ctypes.CDLL(_path)\n    except OSError:\n'
-            '        pass\n' % (paths,))
+            '        pass\n' % (defaults, paths))
     with open(os.path.join(site, "_davinci_runtime.py"), "w") as handle:
         handle.write(body)
     with open(os.path.join(site, "davinci_runtime.pth"), "w") as handle:
@@ -1678,6 +1866,8 @@ def _options(args):
     link = "" if args.no_link else (args.link_bin or config.get("link_bin"))
     return {"mode": mode, "prefix": prefix, "env": args.env,
             "no_link": args.no_link,
+            "engine_gpu": config.get("engine_gpu"),
+            "engine_tmp": config.get("engine_tmp"),
             "route": route, "sources": args.sources or config.get("sources"),
             "python": args.python or config.get("python"),
             "march": args.march or config.get("march") or "native",
@@ -1697,7 +1887,7 @@ def _parser():
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("report", "plan", "profile",
-                                           "preload"))
+                                           "preload", "changes"))
     parser.add_argument("--root", default="/", help=argparse.SUPPRESS)
     parser.add_argument("--mode", choices=("user", "root"))
     parser.add_argument("--route", choices=ROUTES + tuple(ROUTE_LETTERS))
@@ -1725,6 +1915,11 @@ def _parser():
     parser.add_argument("--plan-json", dest="plan_json")
     parser.add_argument("--engine-json", dest="engine_json")
     parser.add_argument("--site", help="preload: the site-packages folder")
+    parser.add_argument("--env-default", dest="env_default", action="append",
+                        metavar="NAME=VALUE",
+                        help="preload: an engine default the user accepted")
+    parser.add_argument("--before", help="changes: the snapshot before")
+    parser.add_argument("--after", help="changes: the snapshot after")
     return parser
 
 
@@ -1770,8 +1965,18 @@ def main(argv=None):
     """
     args = _parser().parse_args(argv)
     if args.action == "preload":
-        for path in write_preload(args.prefix, args.site):
+        for path in write_preload(args.prefix, args.site,
+                                  args.env_default or ()):
             print("preload   " + path)
+        for item in args.env_default or ():
+            print("default   " + item)
+        return 0
+    if args.action == "changes":
+        with open(args.plan_json) as handle:
+            saved = json.load(handle)
+        print("\n".join(change_report(read_snapshot(args.before),
+                                      read_snapshot(args.after),
+                                      saved["plan"])))
         return 0
     if args.action == "profile":
         with open(args.plan_json) as handle:

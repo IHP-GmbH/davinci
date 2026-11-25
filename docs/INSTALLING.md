@@ -30,9 +30,18 @@ You choose one; there is no default.
 For **b** and **c** it asks where the packages may come from: the repositories already
 enabled; plus the distribution's official optional ones (for example CRB and EPEL on the
 RHEL family); plus third-party ones (Ubuntu PPAs, Debian backports). When it finds a GPU
-with its driver, it asks whether to add the OpenCL loader; way a takes it into the
-environment, b and c from the package manager. A loader already on the machine is used as
-it is.
+with its driver, it asks whether to add the OpenCL loader; way a always takes it into the
+environment (from conda-forge), b and c from the package manager. A loader already on the
+machine is used as it is.
+
+Way **b** lists the repositories it would enable and asks before it touches them (`--yes`
+enables them). If the packages it needs are still missing after that, it stops and prints
+what it changed — repository files and packages — and the commands that undo it.
+
+It may also propose two defaults for the engine, each applied only if you accept it: the
+GPU off (`DAVINCI_GPU=off`) when the machine has no GPU with a compute driver, and a
+temporary folder on disk (`TMPDIR`) when `/tmp` is in RAM. With `--yes` they are recorded in
+`machine-profile.json` and not applied.
 
 Davinci is built from source for **this machine's CPU** (`-march=native`). A release
 bundle's prebuilt wheels run on any x86-64 CPU instead.
@@ -51,7 +60,8 @@ them on any run. Replay them later without questions:
 ```
 
 The file holds `key = value` lines (`route`, `sources`, `opencl`, `prefix`, `python`,
-`march`, `link_bin`) and the devices seen, as comments. The installer reads it; it never runs it.
+`march`, `link_bin`, and the engine defaults `engine_gpu = off|auto`,
+`engine_tmp = FOLDER|default`) and the devices seen, as comments. The installer reads it; it never runs it.
 Way **c** saves its answers in `~/.config/davinci/install.conf`, so the second run asks
 nothing already answered.
 

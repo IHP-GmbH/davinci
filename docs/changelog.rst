@@ -30,6 +30,15 @@ Unreleased
   the apt and dnf families. ``--yes`` without ``--route`` installs as before.
 - Answers can be saved (``--save-config``, or at the end of a ``--dry-run``)
   and replayed (``--yes --config FILE``).
+- In a terminal ``install.sh`` proposes engine defaults and applies each one
+  only when accepted: the GPU off when no GPU with a compute driver is
+  found, a temporary folder on disk when ``/tmp`` is in RAM; ``--yes``
+  records them only.
+- The ``system`` route lists the repositories it would enable and asks
+  first; when it still cannot install after enabling them, it prints what it
+  changed and how to undo it.
+- The ``environment`` route always takes the OpenCL loader from conda-forge,
+  also as root.
 - ``--report`` shows every compute device with its driver and run-times, and
   whether this release uses it; the CPU's cores, caches and quota; memory and
   storage; and what each way would install. An install writes

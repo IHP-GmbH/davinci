@@ -153,7 +153,8 @@ def extra_repositories(dist, sources, system):
     Returns
     -------
     list of dict
-        ``name``, ``commands`` (run as root to enable it), ``apt_line``
+        ``name``, ``commands`` (run as root to enable it), ``undo`` (the
+        command that disables it again), ``apt_line``
         (an apt source line for a private metadata query) or ``dnf_args``
         (``dnf repoquery`` arguments that show it without enabling it).
     """
@@ -168,6 +169,7 @@ def extra_repositories(dist, sources, system):
         if dist["ubuntu"] and not re.search(r"\buniverse\b", text):
             out.append({"name": "Ubuntu universe",
                         "commands": [tools, "add-apt-repository -y universe"],
+                        "undo": "add-apt-repository -y --remove universe",
                         "apt_line": "deb http://archive.ubuntu.com/ubuntu %s "
                         "universe" % dist["codename"]})
         if level >= 2 and dist["ubuntu"]:
@@ -179,6 +181,8 @@ def extra_repositories(dist, sources, system):
                 out.append({"name": "PPA %s (%s)" % (ppa, what),
                             "commands": [tools, "add-apt-repository -y "
                                          "ppa:" + ppa],
+                            "undo": "add-apt-repository -y --remove ppa:"
+                            + ppa,
                             "apt_line": "deb [trusted=yes] https://"
                             "ppa.launchpadcontent.net/%s/ubuntu %s main"
                             % (ppa, dist["codename"])})
@@ -197,6 +201,8 @@ def extra_repositories(dist, sources, system):
                         "commands": ["sh -c " + shlex.quote(
                             "echo '%s' > /etc/apt/sources.list.d/"
                             "davinci-backports.list" % line)],
+                        "undo": "rm -f /etc/apt/sources.list.d/"
+                        "davinci-backports.list",
                         "apt_line": line.replace("deb ", "deb [trusted=yes] ",
                                                  1)})
         return out
@@ -209,6 +215,8 @@ def extra_repositories(dist, sources, system):
                     "commands": ["%s install -y dnf-plugins-core" % manager,
                                  "%s config-manager --set-enabled %s"
                                  % (manager, crb)],
+                    "undo": "%s config-manager --set-disabled %s"
+                    % (manager, crb),
                     "dnf_args": ["--enablerepo=" + crb]})
     if not system.glob("/etc/yum.repos.d/epel*.repo"):
         if dist["id"] == "ol":
@@ -222,6 +230,9 @@ def extra_repositories(dist, sources, system):
             % dist["major"]
         out.append({"name": "EPEL %d" % dist["major"],
                     "commands": ["%s install -y %s" % (manager, package)],
+                    "undo": "%s remove -y %s" % (
+                        manager, package if not package.startswith("http")
+                        else "epel-release"),
                     "dnf_args": ["--repofrompath=davinci-epel," + url,
                                  "--setopt=davinci-epel.gpgcheck=0"]})
     return out

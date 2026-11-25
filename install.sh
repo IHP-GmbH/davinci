@@ -375,7 +375,13 @@ finish() {
     local site tool
     EPY=$PREFIX/bin/python
     site=$("$EPY" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') || return 1
-    "$EPY" -I "$HERE/installer/plan.py" preload --prefix "$PREFIX" --site "$site" || return 1
+    local defaults=() item
+    for item in "${ENGINE_ENV[@]}"; do
+        defaults+=(--env-default "$item")
+        # the temporary folder accepted for the engine exists from the start
+        case "$item" in TMPDIR=*) mkdir -p "${item#TMPDIR=}" || return 1 ;; esac
+    done
+    "$EPY" -I "$HERE/installer/plan.py" preload --prefix "$PREFIX" --site "$site" "${defaults[@]}" || return 1
     # shellcheck disable=SC2016  # $PATH is for the shell that sources it
     printf 'export PATH="%s/bin:$PATH"\n' "$PREFIX" > "$PREFIX/activate"
     if [ -n "$LINK_BIN" ]; then
@@ -458,20 +464,70 @@ route_environment() {
     logged install_environment
 }
 
+# snapshot FILE: the repository files (with their sha256) and the installed
+# packages, so a stop after enabling repositories can say what it changed.
+snapshot() {
+    local f
+    {
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/yum.repos.d/*; do
+            [ -f "$f" ] && printf 'file %s %s\n' "$(sha256sum < "$f" | cut -c1-64)" "$f"
+        done
+        if command -v dpkg-query > /dev/null; then
+            dpkg-query -W -f='pkg ${Package}\n' 2>/dev/null
+        elif command -v rpm > /dev/null; then
+            rpm -qa --qf 'pkg %{NAME}\n' 2>/dev/null
+        fi
+    } > "$1"
+}
+
+# changed_since: what the enabling changed, and how to undo it (route b's stop).
+# The plan from before the enabling names the repositories and their undo: the
+# re-plan after it sees them enabled and names none.
+changed_since() {
+    snapshot "$WORK/after.txt"
+    "$DPY" -I "$HERE/installer/plan.py" changes --before "$WORK/before.txt" \
+        --after "$WORK/after.txt" --plan-json "$WORK/plan-before.json"
+}
+
 install_system() {
     local cmd
+    if [ ${#REPO_CMDS[@]} -gt 0 ] && [ "$ACTION" = install ]; then
+        snapshot "$WORK/before.txt" && cp "$WORK/plan.json" "$WORK/plan-before.json"
+    fi
     for cmd in "${REPO_CMDS[@]}"; do run_sh "$cmd" || return 1; done
     if [ "$PKG_FAMILY" = apt ]; then run_sh "$REFRESH_CMD" || return 1; fi
     if [ "$ACTION" = install ]; then
         replan || true
-        [ "$META_KNOWN" = 1 ] || { warn "the package metadata cannot be read: see $WORK/replan.txt"; return 2; }
-        [ "$PLAN_RC" = 0 ] || { warn "cannot install here with these sources: $PROBLEMS"; return 2; }
+        if [ "$META_KNOWN" != 1 ] || [ "$PLAN_RC" != 0 ]; then
+            if [ "$META_KNOWN" != 1 ]; then warn "the package metadata cannot be read: see $WORK/replan.txt"
+            else warn "cannot install here with these sources: $PROBLEMS"; fi
+            [ -f "$WORK/before.txt" ] && changed_since
+            return 2
+        fi
     elif [ "$META_KNOWN" = 0 ]; then
         say "+ (then the package lists name the packages: compiler, zlib, Python with headers and venv)"
     fi
     [ -z "$MISSING_PKGS" ] || run_sh "$INSTALL_CMD" || return 1
     floor_check || return 2
     make_venv && { [ "$ACTION" = dry-run ] || { EPY=$PREFIX/bin/python; engine && finish && verify; }; }
+}
+
+# ask_repositories: route b lists the repositories it would enable and, in a
+# terminal, asks before it touches them (--yes enables them, as asked for by
+# --sources). Declined: nothing is changed.
+ask_repositories() {
+    [ ${#REPO_CMDS[@]} -gt 0 ] || return 0
+    local name cmd reply
+    say ""
+    say "== route b would enable these repositories first:"
+    for name in "${REPO_NAMES[@]}"; do say "  $name"; done
+    for cmd in "${REPO_CMDS[@]}"; do say "  + $cmd"; done
+    [ "$ACTION" = install ] && [ $INTERACTIVE = 1 ] || return 0
+    read -r -p "Enable them? [y/N] " reply
+    case "$reply" in
+        [yY]*) return 0 ;;
+        *) say "nothing changed: no repository enabled, nothing installed"; KEEP_WORK=0; exit 0 ;;
+    esac
 }
 
 route_system() {
@@ -481,6 +537,7 @@ route_system() {
     if [ "$PLAN_RC" != 0 ] && [ "$META_KNOWN" = 1 ]; then
         die 2 "route b cannot work here: $PROBLEMS$(sources_hint)"
     fi
+    ask_repositories
     confirm
     logged install_system
 }
