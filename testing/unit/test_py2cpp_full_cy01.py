@@ -65,7 +65,7 @@ def _same_error(reference, candidate):
     assert str(actual.value) == str(expected.value)
 
 
-@pytest.mark.parametrize("data", [b"", b"\x1f", b"abc", b"\x1f\x8b", gzip.compress(b"hello")])
+@pytest.mark.parametrize("data", [b"", b"\x1f", b"abc", b"\x1f\x8b", gzip.compress(b"hello", mtime=0)])
 def test_choose_image_mode(tmp_path, data):
     path = tmp_path / "layout.gz"
     path.write_bytes(data)
