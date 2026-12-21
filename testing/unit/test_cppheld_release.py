@@ -23,10 +23,15 @@ something else holds, or whose rows a view or a reference names, is never
 released; the switch keeps them all; and a run of commands answers alike
 with every region released at each step and with none released. A forgotten read's region
 goes at its ``forget()``, or with the last answer or reference that held it,
-and comes back alike when the read is used again.
+and comes back alike when the read is used again. The budget is a share of the
+process's memory box unless a number is given, and a region the parent process
+built before a fork is never released by the forked worker.
 
 THE HOST IS THEIR SUBJECT (the C++ route computes on the host).
 """
+
+import os
+import threading
 
 import numpy as np
 import pytest
@@ -34,6 +39,7 @@ import pytest
 import davinci
 from davinci import _cppheld, _cpphier
 from davinci.settings import settings
+from _deliberate import forking
 
 pytestmark = pytest.mark.host
 
@@ -289,3 +295,83 @@ def test_commands_answer_alike_with_every_region_released(tmp_path, monkeypatch)
     _cppheld.set_region_release_enabled(True)
     monkeypatch.setattr(_cppheld, "READ_REGION_BUDGET", 0)
     assert _commands(davinci.Layout(path)) == want
+
+
+def test_the_budget_is_a_share_of_the_memory_box(monkeypatch):
+    from davinci import _kernel
+    from davinci.placement import _memory_box_bytes
+
+    monkeypatch.setattr(_cppheld, "READ_REGION_BUDGET", None)
+    assert _cppheld.read_region_budget() == _memory_box_bytes() // _cppheld.READ_REGION_SHARE
+    assert _cppheld.read_region_budget() > 0
+    before = settings.max_memory_gb
+    try:
+        # the run's own ceiling tightens the box, and so the budget
+        settings.max_memory_gb = 2.0
+        assert _cppheld.read_region_budget() == min(_kernel._resource_memory_box(), 2 << 30) \
+            // _cppheld.READ_REGION_SHARE
+    finally:
+        settings.max_memory_gb = before
+    monkeypatch.setattr(_cppheld, "READ_REGION_BUDGET", 12345)
+    assert _cppheld.read_region_budget() == 12345, "a number given overrides the share"
+
+
+def _fork_from_a_fresh_thread(child):
+    """Fork from a thread that never ran a parallel region; the child runs ``child()`` and exits with its int."""
+    box = {}
+
+    def run():
+        with forking():
+            pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                code = int(child())
+            finally:
+                os._exit(code)
+        box["pid"] = pid
+
+    thread = threading.Thread(target=run, name="test-forker")
+    thread.start()
+    thread.join()
+    return box["pid"]
+
+
+def test_a_region_the_parent_built_stays_in_a_forked_worker(tmp_path, monkeypatch):
+    path = str(tmp_path / "three.gds")
+    _planted(path)
+    layout = davinci.Layout(path)
+    a, b, c = (layout.read_layer(*spec) for spec in LAYERS)  # loop-ok: three reads
+    _rings(a)
+    _rings(b)
+    want = _rings(c)
+    c.forget()  # c's region goes at once; c stays a usable read, built again by its next command
+    assert _held(a) is not None and _held(b) is not None and _held(c) is None
+
+    def worker():
+        # the worker: no budget at all, one thread. The parent's regions are copy-on-write pages
+        # that releasing would not free: they stay through the worker's build, forget and release
+        # walk, while the worker's own region follows the rules as before.
+        _cppheld.READ_REGION_BUDGET = 0
+        settings.threads = 1
+        if _rings(c) != want:
+            return 2
+        if _held(a) is None or _held(b) is None or _held(c) is None:
+            return 3
+        a.forget()
+        _cppheld.release_forgotten()
+        if _held(a) is None or _held(b) is None:
+            return 4
+        c.forget()
+        if _held(c) is not None:
+            return 5
+        return 0
+
+    pid = _fork_from_a_fresh_thread(worker)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+    # the parent's own records are its own: released as before
+    assert _held(a) is not None and _held(b) is not None
+    monkeypatch.setattr(_cppheld, "READ_REGION_BUDGET", 0)
+    assert _rings(c) == want
+    assert _held(a) is None and _held(b) is None and _held(c) is not None

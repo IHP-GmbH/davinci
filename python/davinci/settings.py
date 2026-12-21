@@ -16,15 +16,20 @@
 """Run settings, set once from Python at the start of a run.
 
 This is the ONLY configuration surface: anything tunable is set here,
-explicitly, in code the user can read. FIVE DEFAULTS COME FROM THE
+explicitly, in code the user can read. SIX DEFAULTS COME FROM THE
 ENVIRONMENT when it sets them, because a deck run is a process the runner
 starts and the deck does not name them: ``device`` (``DAVINCI_DEVICE``),
 ``gpu_distance_min_edges`` (``DAVINCI_GPU_DISTANCE_MIN_EDGES``), ``gpu``
-(``DAVINCI_GPU``), ``gpu_devices`` (``DAVINCI_GPU_DEVICES``) and
+(``DAVINCI_GPU``), ``gpu_devices`` (``DAVINCI_GPU_DEVICES``),
+``max_gpu_memory_gb`` (``DAVINCI_MAX_GPU_MEMORY_GB``) and
 ``machine_probe`` (``DAVINCI_MACHINE_PROBE``). An assignment to the setting
-still wins. Every command runs in the C++ kernels; a GPU run
-(``device = "gpu"``) uses the device only where their OpenCL lane is
-measured faster.
+still wins (a deck's auto setup assigns ``device`` from the runner's
+``--device`` and passes it on to the processes it starts through
+``DAVINCI_DEVICE``). Every command runs in the C++ kernels. By default
+(``device = "auto"``, ``gpu = "auto"``) a run uses the machine's OpenCL GPU
+wherever their device lane is measured faster and the CPU everywhere else,
+with the same answers either way; ``gpu = "off"`` (or ``device = "cpu"``)
+keeps every command on the host.
 
     import davinci
     davinci.settings.temp_dir = "/scratch/fast-disk"
@@ -149,6 +154,38 @@ def _min_edges_value(given):
     return int(word)
 
 
+def _gpu_memory_value(given):
+    """The per-device GPU memory ceiling a run's environment asks for.
+
+    Parameters
+    ----------
+    given : str or None
+        ``DAVINCI_MAX_GPU_MEMORY_GB``: a positive number of GiB; unset
+        (None or empty) for no ceiling.
+
+    Returns
+    -------
+    float or None
+        The ceiling in GiB, or None.
+
+    Raises
+    ------
+    ValueError
+        For anything but a positive, finite number.
+    """
+    if given is None or not given.strip():
+        return None
+    try:
+        ceiling = float(given.strip())
+    except ValueError:
+        ceiling = float("nan")
+    if not 0.0 < ceiling < float("inf"):
+        raise ValueError(
+            f"DAVINCI_MAX_GPU_MEMORY_GB must be a positive number of GiB, "
+            f"got {given!r}")
+    return ceiling
+
+
 #: The GPU switch's words (``Settings.gpu``).
 GPU_SWITCHES = ("auto", "on", "off")
 
@@ -184,10 +221,12 @@ class Settings:
         self._temp_dir: str | None = None
         self._mode: str = "deep"
         # THE DEVICE, read from the environment because a deck run is a
-        # process the runner starts: `DAVINCI_DEVICE=gpu` puts a deck run
-        # on the gpu without a deck edit.
+        # process the runner starts: a deck's auto setup sets
+        # `DAVINCI_DEVICE` from the runner's --device for the processes it
+        # starts. "auto" by default: the GPU where
+        # it is measured faster, the CPU everywhere else.
         self._device: str = _device_value(
-            os.environ.get("DAVINCI_DEVICE", "cpu"))
+            os.environ.get("DAVINCI_DEVICE", "auto"))
         self._gpu_distance_min_edges: int | None = _min_edges_value(
             os.environ.get("DAVINCI_GPU_DISTANCE_MIN_EDGES"))
         self._memory_ceiling_gb: float | None = None
@@ -206,7 +245,8 @@ class Settings:
             os.environ.get("DAVINCI_GPU", "auto"), "DAVINCI_GPU")
         self._gpu_devices: tuple[str, ...] | None = self._device_list(
             os.environ.get("DAVINCI_GPU_DEVICES"))
-        self._max_gpu_memory_gb: float | None = None
+        self._max_gpu_memory_gb: float | None = _gpu_memory_value(
+            os.environ.get("DAVINCI_MAX_GPU_MEMORY_GB"))
         self._machine_probe: str = self._probe_mode(
             os.environ.get("DAVINCI_MACHINE_PROBE", "cached"),
             "DAVINCI_MACHINE_PROBE")
@@ -354,7 +394,7 @@ class Settings:
         Returns
         -------
         str
-            ``"cpu"`` (the default), ``"gpu"`` or ``"auto"``.
+            ``"auto"`` (the default), ``"cpu"`` or ``"gpu"``.
 
         Notes
         -----
@@ -363,17 +403,23 @@ class Settings:
         effect on the next one.
 
         The word is ``"gpu"``, never a vendor's name for the device: this
-        is the API a deck writes against. The default is ``"cpu"``, or
+        is the API a deck writes against. The default is ``"auto"``, or
         ``DAVINCI_DEVICE`` when that is set.
 
-        EVERY COMMAND ANSWERS IN THE C++ KERNELS ON EVERY DEVICE, alike.
-        A GPU run uses the device only where it is measured faster: a
-        one-layer distance check runs its pair kernel on the device
-        through the kernels' OpenCL lane from :attr:`gpu_distance_min_edges`
-        up; eligible connectivity net joins also use the OpenCL lane.
-        Other work runs on the host as on a CPU run. On a
-        machine with no usable OpenCL device such a run computes on the
-        host and says so once in the log. ``"auto"`` is the host.
+        EVERY COMMAND ANSWERS IN THE C++ KERNELS ON EVERY DEVICE, alike,
+        with the same answers. A run that may use the device (``"auto"``
+        or ``"gpu"``, with :attr:`gpu` not ``"off"``) offers the work the
+        kernels' OpenCL lane takes -- the one-layer distance checks from
+        :attr:`gpu_distance_min_edges` edges up, and the net extraction's
+        joins -- and the lane answers a call on the device only where the
+        machine's measurements predict a saving; the rest runs on the host
+        as on a CPU run. ``"auto"`` does that silently: on a machine
+        without a usable OpenCL GPU it is a CPU run. ``"gpu"`` asks for
+        the device: every eligible call goes to it, whatever the
+        measurements predict (the lane's report keeps the measured device
+        and CPU seconds); without one the run still computes on the host,
+        and says so once in the log. ``"cpu"`` keeps every command on the
+        host and never opens a device library.
         """
         return self._device
 
@@ -397,7 +443,7 @@ class Settings:
 
     @property
     def gpu_distance_min_edges(self) -> int | None:
-        """From what size a GPU run's distance check computes on the device.
+        """From what size a distance check may compute on the device.
 
         Returns
         -------
@@ -407,7 +453,8 @@ class Settings:
 
         Notes
         -----
-        Read on a GPU run (``device = "gpu"``): a one-layer ``space`` or ``isolated`` whose
+        Read on a run that may use the device (``device`` ``"auto"`` or
+        ``"gpu"``, ``gpu`` not ``"off"``): a one-layer ``space`` or ``isolated`` whose
         merged operand holds at least this many edges is offered to the native
         measured crossover and run start-up policy. The default is zero: no
         fixed size cutoff. ``DAVINCI_GPU_DISTANCE_MIN_EDGES`` supplies an
@@ -499,10 +546,10 @@ class Settings:
         """
         if self.max_memory_gb is None:
             return None
-        rss = self._rss_bytes()
-        if rss is None:
-            return None
-        return max(0, int(self.max_memory_gb * (1 << 30)) - rss)
+        from davinci import _kernel
+
+        reader = self._rss_bytes
+        return _kernel._resource_headroom(self, None if reader is _DEFAULT_RSS else reader)
 
     # -------------------------------------------------------- work sizing
 
@@ -964,7 +1011,7 @@ class Settings:
 
     @property
     def gpu(self) -> str:
-        """Whether the machine probe's budget plans GPUs: auto, on or off.
+        """The GPU switch: auto, on or off.
 
         Returns
         -------
@@ -974,18 +1021,22 @@ class Settings:
 
         Notes
         -----
-        Read by ``davinci.machine.resources()``, the machine budget the
-        deep route's memory gate reads and the ``[RES]`` report prints.
-        ``"auto"`` lists a GPU whenever the machine probe finds a usable
-        one, ``"on"`` asks for one (with none usable it warns), ``"off"``
-        opens no device library at all. It does not put work on a device:
-        that is :attr:`device`.
+        Read by ``davinci.machine.resources()`` (the machine budget the
+        deep route's memory gate reads and the ``[RES]`` report prints)
+        and by the device lane. ``"auto"`` uses a GPU whenever the machine
+        has a usable one, where it is measured faster; ``"on"`` asks for
+        one -- every eligible call goes to it, whatever the measurements
+        predict (with none usable the run warns once and computes on the
+        host); ``"off"`` opens no device library at all and keeps every
+        command on the host, whatever :attr:`device` says. The tests and
+        CI name the path they test: ``"off"`` for the CPU path, ``"on"``
+        for the GPU path.
         """
         return self._gpu
 
     @gpu.setter
     def gpu(self, value: str) -> None:
-        """Set the GPU switch of the machine probe's budget.
+        """Set the GPU switch.
 
         Parameters
         ----------
@@ -1031,8 +1082,9 @@ class Settings:
         Returns
         -------
         float or None
-            The ceiling, or ``None`` (the default): three quarters of the
-            device's memory (an integrated device also at most half of
+            The ceiling, or ``None`` (the default, unless
+            ``DAVINCI_MAX_GPU_MEMORY_GB`` names one): three quarters of
+            the device's memory (an integrated device also at most half of
             the host plan, whose memory it shares).
         """
         return self._max_gpu_memory_gb
@@ -1094,12 +1146,9 @@ class Settings:
         int or None
             Measured RSS, or None where procfs cannot answer.
         """
-        try:
-            with open("/proc/self/statm") as handle:
-                pages = int(handle.read().split()[1])
-                return pages * os.sysconf("SC_PAGE_SIZE")
-        except (OSError, IndexError, ValueError):
-            return None
+        from davinci import _kernel
+
+        return _kernel._resource_rss_bytes()
 
     def _push(self) -> None:
         """Mirror the settings into the native engine, if it is loaded.
@@ -1134,6 +1183,8 @@ class Settings:
         return (f"Settings(temp_dir={self._temp_dir!r}, "
                 f"mode={self._mode!r}, device={self._device!r})")
 
+
+_DEFAULT_RSS = Settings._rss_bytes
 
 #: The process-wide instance. ``davinci.settings`` is this object.
 settings = Settings()

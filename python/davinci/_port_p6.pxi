@@ -15,24 +15,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 # 1.3.0 port area p6: bindings of src/kernel/port/p6/ (empty until the area adds them).
 
-cdef extern from "port/p6/density.hpp" namespace "davinci::port::p6":
-    cdef cppclass CP6DensityOptions "davinci::port::p6::DensityOptions":
-        int64_t sw, sh, px, py, ox, oy, nx, ny
-        cppbool origin, count, ignore, inverse, raw
-        int bits
-        string lo, hi
-    cdef cppclass CP6DensityResult "davinci::port::p6::DensityResult":
-        unique_ptr[CPolygonSet] windows
-        vector[int64_t] numerator, denominator
-    CP6DensityResult p6_density "davinci::port::p6::density"(
-        CPolygonSet&, CPolygonSet*, const CP6DensityOptions&,
-        CPolygonSet*, CPolygonSet*) except + nogil
-    vector[uint64_t] p6_stats "davinci::port::p6::stats"(cppbool) except +
-
 
 def port_p6_density(Region source, boundary, size, step, origin, count,
                     lo, hi, bint ignore=False, bint inverse=False, int bits=64,
-                    other=None, overlap=None):
+                    other=None, overlap=None, *, bint _properties=False):
     """Scan a native region; return the windows and measurement columns."""
     cdef CP6DensityOptions o
     o.sw, o.sh = size
@@ -58,25 +44,35 @@ def port_p6_density(Region source, boundary, size, step, origin, count,
     cdef CP6DensityResult result
     with nogil:
         result = p6_density(source._impl.get()[0], b, o, a, s)
-    return (Region.wrap(move(result.windows), source.layer_key),
-            _copy64(result.numerator), _copy64(result.denominator))
+    windows = Region.wrap(move(result.windows), source.layer_key)
+    if _properties:
+        props = P2Props(result.numerator.size())
+        _p6_area_property(props, "density_num2", result.numerator)
+        _p6_area_property(props, "density_den2", result.denominator)
+        return windows, props
+    return windows, _copy64(result.numerator), _copy64(result.denominator)
+
+
+cdef void _p6_area_property(P2Props props, str name, vector[int64_t]& areas) except *:
+    cdef P8Column column = _p8_indices(areas.data(), areas.size())
+    cdef vector[double] numbers
+    cdef vector[string] text
+    cdef vector[uint8_t] present
+    numbers.resize(areas.size())
+    with nogil:
+        import_numbers(column, numbers)
+    props._replace_column(name, numbers, text, present, False)
+    stream_release64(areas)
 
 
 def port_p6_stats(bint reset=False):
     """Native scan counts, for route verification: [scans, rectilinear copies]."""
     return list(p6_stats(reset))
 
-cdef extern from "port/p6/fill.hpp" namespace "davinci::port::p6":
-    cdef cppclass CP6FillOptions "davinci::port::p6::FillOptions":
-        int64_t x0, y0, x1, y1, mx, my, rx, ry, cx, cy, ox, oy
-        int64_t bx0, by0, bx1, by1
-        cppbool fixed, multi, left, initial_box
-        int bits
-    cdef cppclass CP6FillResult "davinci::port::p6::FillResult":
-        unique_ptr[CPolygonSet] placed, remaining
-    CP6FillResult p6_fill "davinci::port::p6::fill"(
-        CPolygonSet&, CPolygonSet*, const CP6FillOptions&, CPolygonSet*) except + nogil
-    vector[uint64_t] p6_fill_stats "davinci::port::p6::fill_stats"(cppbool) except +
+
+def port_p6_routed_stats(bint reset=False):
+    """Window scans through an installed math router: [routed, device, declined]."""
+    return list(p6_routed_stats(reset))
 
 
 def port_p6_fill(Region source, exclude, box, grown, rs, cs, origin,
@@ -111,17 +107,6 @@ def port_p6_fill_stats(bint reset=False):
     """Native fill counts, for route verification."""
     return list(p6_fill_stats(reset))
 
-cdef extern from "port/p6/notes.hpp" namespace "davinci::port::p6":
-    string p6_fixed3 "davinci::port::p6::fixed3"(const string&, const string&) except + nogil
-    vector[int64_t] p6_boxes "davinci::port::p6::polygon_boxes"(
-        const int64_t*, const int64_t*, const int64_t*, const int64_t*, int64_t) except + nogil
-    vector[string] p6_local_notes "davinci::port::p6::local_notes"(
-        const double*, const double*, const double*, const double*, const double*,
-        const int64_t*, const int64_t*, const int64_t*, const int64_t*,
-        int64_t, int64_t) except + nogil
-    vector[string] p6_global_notes "davinci::port::p6::global_notes"(
-        double, double, double, double, double, double, double, double, cppbool) except + nogil
-
 
 def port_p6_fixed3(numerator, denominator):
     """Format one exact scalar with three decimal places."""
@@ -132,31 +117,62 @@ def port_p6_fixed3(numerator, denominator):
     return out.decode()
 
 
-def port_p6_boxes(arrays):
+def port_p6_boxes(arrays, *, bint _native=False):
     """Reduce report polygon bounds in a compiled column pass."""
     cdef list keep = []
-    cdef int64_t dummy = 0
-    cdef const int64_t* r = _i64_ptr(arrays[1], keep, &dummy)
-    cdef const int64_t* v = _i64_ptr(arrays[2], keep, &dummy)
-    cdef const int64_t* x = _i64_ptr(arrays[3], keep, &dummy)
-    cdef const int64_t* y = _i64_ptr(arrays[4], keep, &dummy)
+    cdef bint plain = (type(arrays) is tuple and len(arrays) == 5 and
+                       all(_p4_plain_geometry(value) for value in arrays[1:]))
+    cdef CP4Coord r = _p4_geometry_column(arrays[1], keep, plain), v = _p4_geometry_column(arrays[2], keep, plain)
+    cdef CP4Coord x = _p4_geometry_column(arrays[3], keep, plain), y = _p4_geometry_column(arrays[4], keep, plain)
     cdef int64_t count = max(0, len(arrays[1]) - 1)
     cdef vector[int64_t] out
     with nogil:
         out = p6_boxes(r, v, x, y, count)
-    rows = _copy64(out).reshape(4, count)
+    cdef vector[TypedSpan] fields
+    if _native:
+        fields = take_box_columns(out)
+        return tuple(_p3_handle(field, numpy_dtype=True) for field in fields)
+    rows = _p2_pin64(out).export().reshape(4, count)
     return rows[0], rows[1], rows[2], rows[3]
 
 
 cdef const double* _p6_double_ptr(object column, list keep, double* dummy) except NULL:
-    cdef object array = np.ascontiguousarray(column, dtype=np.float64)
-    cdef const double[::1] view = array
-    keep.append(array)
-    return &view[0] if view.shape[0] else dummy
+    cdef _HierColumn arg = _hier_vector(column, _h_real)
+    keep.append(arg)
+    return <const double*>arg.native.data if arg.count else dummy
+
+
+def _port_p6_note_columns(props):
+    """Snapshot each property before admitting the writer's boxes and units."""
+    names = ("density_num2", "density_den2", "density_lo_ppm", "density_hi_ppm", "density_mode")
+    if (type(props) is not P2Props and type(props) is not NumericProps) or not _p8_string_keys(props):
+        return tuple([props.column(name) for name in names])
+    cdef NumericProps store = props
+    cdef Py_ssize_t slot
+    cdef vector[double] numbers
+    columns = []
+    for name in names:
+        slot = store._slot(name)
+        if slot >= 0 and not store._store.textual(slot) and store._store.numbers[slot].size() == <size_t>store.size:
+            numbers.resize(store.size)
+            store._store.export_numbers(slot, numbers.data(), numbers.size())
+            columns.append(pinned_column_v1(None, take_result(numbers)))
+        else:
+            columns.append(props.column(name))
+    return tuple(columns)
 
 
 def port_p6_local_notes(columns, boxes, int64_t dbu):
-    """Format all local marker notes without Python row arithmetic."""
+    """Format all local marker notes as the public Unicode grid."""
+    return _p6_density_lines(columns, boxes, dbu, False)
+
+
+def _port_p6_packed_notes(columns, boxes, int64_t dbu, *, bint _native=False):
+    """Pack the density formatter's eight UTF-8 lines per item directly."""
+    return _p6_density_lines(columns, boxes, dbu, True, _native)
+
+
+cdef object _p6_density_lines(object columns, object boxes, int64_t dbu, bint packed, bint native=False):
     cdef list keep = []
     cdef double d = 0
     cdef int64_t i = 0
@@ -172,10 +188,33 @@ def port_p6_local_notes(columns, boxes, int64_t dbu):
     cdef int64_t count = len(columns[0])
     if any(len(c) != count for c in (*columns, *boxes)):
         raise ValueError("density note columns have different lengths")
+    if count > 1 and any((<_HierColumn>arg).count < count for arg in keep):
+        raise ValueError("density note columns have different lengths")
     cdef vector[string] out
+    cdef P8Column counts, empty
+    cdef int64_t width = 8
+    cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         out = p6_local_notes(num, den, lo, hi, mode, x1, y1, x2, y2, count, dbu)
-    return np.asarray([s.decode() for s in out], dtype=str).reshape(count, 8)
+        if packed:
+            counts.data = &width
+            counts.size = count
+            counts.stride = 0
+            counts.type = 4
+            answer = p8_pack(out, counts, empty, False)
+    if packed:
+        if native:
+            return tuple(_p3_handle(buffer_span(field)) for field in answer)
+        return _p8_views(answer)
+    cdef size_t chars = note_width(out)
+    grid = np.empty(out.size(), dtype=f"U{chars}").reshape(count, 8)
+    cdef uint32_t[::1] words = grid.view(np.uint32).reshape(-1)
+    if <size_t>words.shape[0] // chars != out.size():
+        raise ValueError("density note grid has the wrong size")
+    if out.size():
+        with nogil:
+            write_note_grid(out, chars, &words[0])
+    return grid
 
 
 def port_p6_global_notes(bbox, double chip, double layer, double ratio,

@@ -427,12 +427,13 @@ def test_the_device_lane_answers_the_pass_problems(tmp_path, crossing):
     on_cpu = _ours(_run(path, "space"), True)
     ready, _reason = _kernel.lane_configure(allow_cpu_device=True)
     before_device, before_calls = settings.device, _kernel.lane_counters()["calls"]
-    threshold = settings.gpu_distance_min_edges
-    settings.device, settings.gpu_distance_min_edges = "gpu", 1
+    threshold, switch = settings.gpu_distance_min_edges, settings.gpu
+    # the GPU path, named: a CPU session runs with the gpu switch "off"
+    settings.device, settings.gpu_distance_min_edges, settings.gpu = "gpu", 1, "on"
     try:
         on_lane = _ours(_run(path, "space"), True)
     finally:
-        settings.device, settings.gpu_distance_min_edges = before_device, threshold
+        settings.device, settings.gpu_distance_min_edges, settings.gpu = before_device, threshold, switch
     assert on_lane == on_cpu == _klayout(path, "space")
     assert (_kernel.lane_counters()["calls"] > before_calls) == (ready and _cppgpu.lane_ready())
 
@@ -493,12 +494,13 @@ def _lane_problems(path):
     before = _cpphier.route_counts()["hier"].get("space", 0)
     on_cpu = _ours(_run(path, "space"), True)
     calls = _kernel.lane_counters()["calls"]
-    before_device, threshold = settings.device, settings.gpu_distance_min_edges
-    settings.device, settings.gpu_distance_min_edges = "gpu", 1
+    before_device, threshold, switch = settings.device, settings.gpu_distance_min_edges, settings.gpu
+    # the GPU path, named: a CPU session runs with the gpu switch "off"
+    settings.device, settings.gpu_distance_min_edges, settings.gpu = "gpu", 1, "on"
     try:
         on_lane = _ours(_run(path, "space"), True)
     finally:
-        settings.device, settings.gpu_distance_min_edges = before_device, threshold
+        settings.device, settings.gpu_distance_min_edges, settings.gpu = before_device, threshold, switch
     assert _cpphier.route_counts()["hier"].get("space", 0) == before + 2
     return on_cpu, on_lane, _kernel.lane_counters()["calls"] - calls
 

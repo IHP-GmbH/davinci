@@ -22,7 +22,6 @@ row-major table (strided) -- and the order is uint32 or int64.
 """
 
 import json
-import time
 
 import numpy as np
 import pytest
@@ -85,20 +84,3 @@ def test_the_cpu_form_is_calibrated_exact(router):
     """The CPU form is measured like every other op."""
     cost, = [c for c in json.loads(router.costs()) if c["op"] == "arg_sort" and c["backend"] == "cpu"]
     assert cost["measured"] and cost["exact"], cost
-
-
-def test_ten_times_the_rows_costs_about_ten_times(router):
-    """n log n, not worse: 10N against N (untimed, generous)."""
-    rng = np.random.default_rng(9)
-
-    def timed(n):
-        keys = [rng.integers(0, 50, size=n), rng.integers(0, 1 << 40, size=n)]
-        best = float("inf")
-        for _ in range(3):
-            began = time.perf_counter()
-            router.arg_sort(keys)
-            best = min(best, time.perf_counter() - began)
-        return best
-
-    small, large = timed(200_000), timed(2_000_000)
-    assert large < 40 * max(small, 1e-3), (small, large)

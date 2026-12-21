@@ -17,13 +17,15 @@
 
 THE NET EXTRACTION (``davinci.cppnets``, the C++ kernel
 ``_kernel.net_components``) asks :func:`nets_request` before each call: on
-a GPU run whose stack holds at least :func:`nets_min_rings` rings, the
+a run that may use the device, whose stack holds at least :func:`nets_min_rings` rings, the
 kernel runs its joins on the same device lane (the stack uploaded once, each
 join's ring pairs found on the device, the unions on the host) and leaves
 the few pairs too costly for the device to its own exact code -- the labels
 are the CPU kernel's (``testing/unit/test_cppnetlane.py``).
 
-WHAT IT DOES. A GPU run (``settings.device = "gpu"``) answers every
+WHICH RUNS. A run may use the device unless ``settings.device`` is
+``"cpu"`` or ``settings.gpu`` is ``"off"`` (:func:`uses_device`); the
+defaults, ``"auto"`` and ``"auto"``, may. Such a run answers every
 command on the C++ route, on the host, as a CPU run does. The distance checks of one layer against itself
 (``space``, ``isolated``: the "self" pool) are the exception, above a
 size: the route prepares their merged operand as it always does
@@ -54,24 +56,50 @@ earlier process cached (:func:`lane_ready`).
 WHY A THRESHOLD. The edges cross the bus and the launches have fixed
 costs per call; a small check is faster on the CPU. The threshold is a
 setting so a measurement on the target machine can place it
-(``settings.GPU_DISTANCE_MIN_EDGES`` has the numbers).
+(``settings.gpu_distance_min_edges``; ``davinci/settings.py`` holds its default).
 """
 from __future__ import annotations
 
-import collections
+from davinci import _kernel
 
-__all__ = ["device_counts", "device_pairs", "fallback_counts", "lane_ready",
-           "lane_request", "nets_min_rings", "nets_request", "note_nets",
-           "pass_space", "wants_device"]
+__all__ = ["asks_for_device", "device_counts", "device_pairs", "fallback_counts",
+           "lane_ready", "lane_request", "net_check_budget", "nets_min_rings", "nets_request",
+           "note_nets", "pass_enclosed", "pass_space", "uses_device", "wants_device"]
 
-#: Per command: the calls the device lane answered.
-_ON_DEVICE = collections.Counter()
-#: Per command: the calls asked of the device that the CPU kernels answered.
-_FELL_BACK = collections.Counter()
-#: The process (its pid) that asked the C++ side to set the lane up: a
-#: forked child holds its parent's pid here, and the C++ side resets the
-#: lanes in a forked child, so the child asks again.
-_ASKED = []
+#: Per-interpreter owner of the lane setup guard and completion counts.
+_POLICY = _kernel._LanePolicy()
+
+
+def uses_device():
+    """Whether this run may put work on the device lane.
+
+    Returns
+    -------
+    bool
+        True unless ``settings.device`` is ``"cpu"`` or ``settings.gpu``
+        is ``"off"``: either keeps every command on the host and opens no
+        device library. The defaults (``"auto"`` and ``"auto"``) may use the
+        device; the lane then answers on it only the calls the machine's
+        measurements predict it wins.
+    """
+    from davinci.settings import settings
+
+    return settings.device != "cpu" and settings.gpu != "off"
+
+
+def asks_for_device():
+    """Whether this run asks for the device rather than merely allowing it.
+
+    Returns
+    -------
+    bool
+        True for ``settings.device = "gpu"`` or ``settings.gpu = "on"``:
+        such a run without a usable device says so once in the log (a
+        warning); an ``"auto"`` run says it at debug level only.
+    """
+    from davinci.settings import settings
+
+    return settings.device == "gpu" or settings.gpu == "on"
 
 
 def device_counts():
@@ -82,7 +110,7 @@ def device_counts():
     dict
         ``{command: calls}``.
     """
-    return dict(_ON_DEVICE)
+    return _POLICY.counts(True)
 
 
 def fallback_counts():
@@ -93,7 +121,7 @@ def fallback_counts():
     dict
         ``{command: calls}``.
     """
-    return dict(_FELL_BACK)
+    return _POLICY.counts(False)
 
 
 def operand_edges(mine, theirs):
@@ -111,10 +139,7 @@ def operand_edges(mine, theirs):
     int
         Their vertex count, which is their edge count (every ring closes).
     """
-    edges = mine.vertex_count()
-    if theirs is not None:
-        edges += theirs.vertex_count()
-    return edges
+    return _POLICY.operand_edges(mine, theirs)
 
 
 def lane_ready(op=None):
@@ -140,42 +165,218 @@ def lane_ready(op=None):
     themselves first (``_kernel.lane_configure(allow_cpu_device=True)``);
     ``DAVINCI_OPENCL_ANY_DEVICE=1`` does the same for a whole run, so a
     deck can be checked with the lane's answers on a machine without a GPU.
+
+    An automatic run reads the evidence measured for this engine build;
+    where the machine has an OpenCL GPU that was never measured for it, the
+    first setup measures it (:func:`_measure_once`).
+
+    THE SWITCH HOLDS FOR EVERY CALLER. On a run that keeps every command
+    on the host (:func:`uses_device` False: ``settings.device = "cpu"`` or
+    ``settings.gpu = "off"``) there is no automatic setup: no device
+    evidence is read, no measuring child is started, nothing is said, and
+    the setup is not spent, so a later part of the process that may use
+    the device still sets the lane up once. The product's callers ask
+    :func:`uses_device` first; this covers the direct ones (a test, a
+    benchmark). A lane configured EXPLICITLY in the process -- a test's
+    ``_kernel.lane_configure(...)``, a calibration -- was asked for on
+    purpose and is still reported.
+    """
+    if uses_device() and _POLICY.begin_setup():
+        _set_up_lane()
+    return _kernel.lane_ready(op)
+
+
+#: The automatic setup's reason when no device was ever measured for this
+#: engine build (``kNoDeviceEvidence``, ``src/kernel/checks/lane/choice.hpp``).
+NO_DEVICE_EVIDENCE = "no device evidence for this engine build"
+
+#: A measurement that takes longer is hung: a whole calibration is seconds.
+_MEASURE_TIMEOUT_S = 900
+
+#: The child process that measures: the lane configured explicitly, which
+#: calibrates every OpenCL GPU against the CPU and caches the evidence.
+_MEASURE = ("import sys\n"
+            "from davinci import _kernel\n"
+            "_kernel.lane_configure(False, selector=sys.argv[1], threads=int(sys.argv[2]),"
+            " deferred=False)\n")
+
+
+def _set_up_lane():
+    """Configure this process's lane once, and say once how it went.
+
+    Returns
+    -------
+    None
+        The lane is configured; the log says why it is off when it is.
+
+    Notes
+    -----
+    The device is measured against the CPU team this process's work runs on
+    (a table worker's share, ``settings.threads``): the choice and its cache
+    key are that team's.
+    """
+    import logging
+    import os
+
+    from davinci._runcontext import resolve_threads
+    from davinci.settings import settings
+
+    selector = None
+    if "DAVINCI_OPENCL_DEVICE" not in os.environ and settings.gpu_devices:
+        selector = _lane_selector(settings.gpu_devices)
+    explicit = os.environ.get("DAVINCI_OPENCL_ANY_DEVICE") == "1"
+    deferred = not explicit and os.environ.get("DAVINCI_OPENCL_RECALIBRATE") != "1"
+    threads = resolve_threads()
+    forced = _kernel.lane_forced_device(asks_for_device())
+    ready, reason = _kernel.lane_configure(explicit, selector=selector, threads=threads,
+                                           deferred=deferred)
+    if deferred and not ready and NO_DEVICE_EVIDENCE in reason:
+        ready, reason = _measure_once(selector, threads, (ready, reason))
+    log = logging.getLogger("davinci")
+    log.info("%s", _kernel.lane_choice().rstrip())
+    if ready and forced:
+        log.info("device lane eligible; the run asks for the device: every eligible call goes to it")
+    elif ready:
+        log.info("device lane eligible; native measured payback controls opening")
+    elif asks_for_device():
+        # A GPU RUN WITHOUT A USABLE DEVICE still answers every check
+        # (on the host), so it is a warning, said once, not an error
+        log.warning('settings.device = "%s", settings.gpu = "%s" but the OpenCL '
+                    "device lane is off (%s): the C++ route computes on the host",
+                    settings.device, settings.gpu, reason)
+    else:
+        log.debug("the OpenCL device lane is off: %s", reason)
+
+
+def _measure_once(selector, threads, first):
+    """Measure the machine's GPU for this engine build once, in a child process.
+
+    Parameters
+    ----------
+    selector : str or None
+        The lane's device selector; None reads ``DAVINCI_OPENCL_DEVICE``.
+    threads : int
+        The CPU team the device is measured beside.
+    first : tuple
+        ``(ready, reason)`` of the automatic setup before any measurement.
+
+    Returns
+    -------
+    tuple
+        ``(ready, reason)`` of the automatic setup after the measurement, or
+        without one where the machine has no OpenCL GPU, the lane's cache is
+        off (``DAVINCI_OPENCL_CACHE=""``) or this build's measurement failed.
+
+    Notes
+    -----
+    IN A CHILD PROCESS because measuring opens the OpenCL driver, and a
+    process that has opened it cannot pass a working lane to the table
+    workers it forks later: this process stays driver-free and reads the
+    evidence the child cached. UNDER A LOCK in the lane's cache folder, so
+    the workers of one run measure once between them (each reads the
+    evidence again once it holds the lock). A measurement that left no
+    evidence is remembered for this engine build, so a run does not pay
+    for it again in every process.
+    """
+    import fcntl
+    import os
+
+    folder = _lane_cache_folder()
+    marker = os.path.join(folder, "lane-measure-failed-" + _build_identity()) if folder else ""
+    if not folder or os.path.exists(marker) or not _machine_has_gpu():
+        return first
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    with open(os.path.join(folder, "lane-measure.lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ready, reason = _kernel.lane_configure(False, selector=selector, threads=threads, deferred=True)
+        if ready or NO_DEVICE_EVIDENCE not in reason or os.path.exists(marker):
+            return ready, reason
+        _run_measurement(selector, threads)
+        ready, reason = _kernel.lane_configure(False, selector=selector, threads=threads, deferred=True)
+        if NO_DEVICE_EVIDENCE in reason:
+            with open(marker, "w", encoding="utf-8"):
+                pass
+    return ready, reason
+
+
+def _run_measurement(selector, threads):
+    """Run the measuring child; a child that fails or hangs only leaves no evidence.
+
+    Parameters
+    ----------
+    selector : str or None
+        The lane's device selector; None reads ``DAVINCI_OPENCL_DEVICE``.
+    threads : int
+        The CPU team the device is measured beside.
+    """
+    import os
+    import subprocess
+    import sys
+
+    given = os.environ.get("DAVINCI_OPENCL_DEVICE", "") if selector is None else selector
+    try:
+        subprocess.run([sys.executable, "-c", _MEASURE, given, str(threads)],
+                       capture_output=True, timeout=_MEASURE_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _lane_cache_folder():
+    """The lane's cache folder, resolved as the C++ lane resolves it.
+
+    Returns
+    -------
+    str
+        ``DAVINCI_OPENCL_CACHE`` (empty: the cache is off), else
+        ``$XDG_CACHE_HOME/davinci/opencl``, else ``~/.cache/davinci/opencl``
+        (``cache_directory`` in ``src/kernel/checks/lane/driver.cpp``); empty
+        when none can be formed.
     """
     import os
 
-    from davinci import _kernel
+    named = os.environ.get("DAVINCI_OPENCL_CACHE")
+    if named is not None:
+        return named
+    if os.environ.get("XDG_CACHE_HOME"):
+        return os.path.join(os.environ["XDG_CACHE_HOME"], "davinci", "opencl")
+    if os.environ.get("HOME"):
+        return os.path.join(os.environ["HOME"], ".cache", "davinci", "opencl")
+    return ""
 
-    if os.getpid() not in _ASKED:
-        import logging
 
-        from davinci.settings import settings
+def _build_identity():
+    """A short identity of the loaded engine build: its extension's path, size and time.
 
-        _ASKED[:] = [os.getpid()]
-        selector = None
-        if "DAVINCI_OPENCL_DEVICE" not in os.environ and settings.gpu_devices:
-            selector = _lane_selector(settings.gpu_devices)
-        # the device is measured against the CPU team this process's work
-        # runs on (a table worker's share, settings.threads): the choice and
-        # its cache key are that team's
-        from davinci._runcontext import resolve_threads
+    Returns
+    -------
+    str
+        16 hex digits.
+    """
+    import hashlib
+    import os
 
-        ready, reason = _kernel.lane_configure(
-            os.environ.get("DAVINCI_OPENCL_ANY_DEVICE") == "1",
-            selector=selector, threads=resolve_threads(),
-            deferred=os.environ.get("DAVINCI_OPENCL_ANY_DEVICE") != "1"
-            and os.environ.get("DAVINCI_OPENCL_RECALIBRATE") != "1")
-        log = logging.getLogger("davinci")
-        log.info("%s", _kernel.lane_choice().rstrip())
-        if ready:
-            log.info("device lane eligible; native measured payback controls opening")
-        elif settings.device == "gpu":
-            # A GPU RUN WITHOUT A USABLE DEVICE still answers every check
-            # (on the host), so it is a warning, said once, not an error
-            log.warning('settings.device = "gpu" but the OpenCL device lane '
-                        "is off (%s): the C++ route computes on the host", reason)
-        else:
-            log.debug("the OpenCL device lane is off: %s", reason)
-    return _kernel.lane_ready(op)
+    st = os.stat(_kernel.__file__)
+    text = f"{os.path.realpath(_kernel.__file__)}|{st.st_size}|{st.st_mtime_ns}"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _machine_has_gpu():
+    """Whether the machine probe lists a GPU that a device route reaches (OpenCL or CUDA).
+
+    Returns
+    -------
+    bool
+        False also where the probe cannot run.
+    """
+    from davinci import machine
+
+    try:
+        devices = machine.probe(accelerators=True, calibrate=False).devices
+    except Exception:  # pylint: disable=broad-exception-caught  # the probe is information only
+        return False
+    return any(str(d.get("kind", "")) in ("dgpu", "gpu", "igpu")
+               and any(str(view).startswith(("opencl:", "cuda:")) for view in d.get("views", ()))
+               for d in devices)  # loop-ok: the machine's few devices
 
 
 def _lane_selector(devices, resolve=None):
@@ -205,28 +406,8 @@ def _lane_selector(devices, resolve=None):
         ``unresolved:<token>``, which names no device, so the lane reports
         the selector and stays off rather than measuring every device.
     """
-    import re
-
-    resolve = resolve or _probe_keys
-    kept = []
-    for word in devices:
-        token = str(word).strip()
-        lowered = token.lower()
-        if not token:
-            continue
-        if re.fullmatch(r"\d+:\d+", token) or lowered.startswith("pci:"):
-            kept.append(token)
-            continue
-        view = re.fullmatch(r"opencl:(\d+)[.:](\d+)", lowered)
-        if view:
-            kept.append(f"{view.group(1)}:{view.group(2)}")
-            continue
-        if (token.isdigit() and len(token) <= 2) or ":" in lowered:
-            keys = resolve(token)
-            kept.extend(keys if keys else [f"unresolved:{token}"])
-            continue
-        kept.append(token)
-    return ",".join(kept) or None
+    resolver = resolve or _probe_keys
+    return _kernel._device_lane_selector(devices, resolver, resolver is _NATIVE_PROBE_KEYS)
 
 
 def _probe_keys(token):
@@ -244,13 +425,10 @@ def _probe_keys(token):
         budget selects with that token alone; empty when it selects none
         or the probe cannot run.
     """
-    try:
-        from davinci import machine
+    return _kernel._device_probe_keys(token)
 
-        budget = machine.resources(gpu="on", gpu_devices=(token,))
-    except Exception:  # noqa: BLE001 -- an unresolved token keeps the lane off; it never fails the run
-        return []
-    return [str(d["key"]) for d in budget.usable_devices if str(d.get("key", "")).startswith("pci:")]
+
+_NATIVE_PROBE_KEYS = _probe_keys
 
 
 def wants_device(mine, theirs, pool="self"):
@@ -269,11 +447,11 @@ def wants_device(mine, theirs, pool="self"):
     Returns
     -------
     bool
-        True on a run that asks for the gpu, when the operands hold at
-        least ``settings.gpu_distance_min_edges`` edges and either the lane
-        has a device or the check is one it does not take (a two-layer or
-        own-polygon check: :func:`device_pairs` counts it as answered on
-        the host).
+        True on a run that may use the device (:func:`uses_device`), when
+        the operands hold at least ``settings.gpu_distance_min_edges`` edges
+        and either the lane has a device or the check is one it does not
+        take (a two-layer or own-polygon check: :func:`device_pairs` counts
+        it as answered on the host).
 
     Notes
     -----
@@ -287,13 +465,9 @@ def wants_device(mine, theirs, pool="self"):
     from davinci.settings import settings
 
     threshold = settings.gpu_distance_min_edges
-    if threshold is None or settings.device != "gpu":
+    if threshold is None or not uses_device():
         return False
-    if operand_edges(mine, theirs) < threshold:
-        return False
-    if theirs is not None or pool != "self":
-        return True
-    return lane_ready("space")
+    return _POLICY.wants_device(mine, theirs, pool, threshold, lane_ready)
 
 
 def lane_request(edges):
@@ -318,16 +492,16 @@ def lane_request(edges):
     Returns
     -------
     tuple
-        ``(lane_budget, lane_min_edges)``: ``(0, 0)`` on a CPU run, without
-        a threshold, for a pass too small, or without a lane in this
-        process.
+        ``(lane_budget, lane_min_edges)``: ``(0, 0)`` on a run that keeps
+        every command on the host (:func:`uses_device`), without a
+        threshold, for a pass too small, or without a lane in this process.
     """
     from davinci.settings import settings
 
     threshold = settings.gpu_distance_min_edges
-    if threshold is None or settings.device != "gpu" or edges < threshold or not lane_ready("space"):
+    if threshold is None or not uses_device():
         return 0, 0
-    return _budget_bytes(), max(int(threshold), 1)
+    return _POLICY.request(edges, threshold, False, lane_ready, _budget_bytes)
 
 
 def pass_space(hp, call, edges):
@@ -350,16 +524,42 @@ def pass_space(hp, call, edges):
         the others on the host -- the same pairs either way. A call the
         lane answered any problem of is counted (:func:`device_counts`).
     """
-    from davinci import _kernel
+    return _POLICY.pass_space(hp, call, lane_request(edges))
 
-    budget, min_edges = lane_request(edges)
-    if budget == 0:
-        return hp.space(*call)
-    before = _kernel.lane_counters()["calls"]
-    answer = hp.space(*call, lane_budget=budget, lane_min_edges=min_edges)
-    if _kernel.lane_counters()["calls"] > before:
-        _ON_DEVICE["space"] += 1
-    return answer
+
+def pass_enclosed(hp, call, edges):
+    """``enclosed`` on a hierarchical pass, its large problems on the lane.
+
+    Parameters
+    ----------
+    hp : davinci._kernel.HierTwoLayer
+        The pass, built without partners.
+    call : tuple
+        ``HierTwoLayer.enclosed``'s positional arguments.
+    edges : int
+        The pass's stored edges, both layers' (:func:`lane_request`).
+
+    Returns
+    -------
+    tuple
+        ``HierTwoLayer.enclosed``'s answer: on a GPU run with a threshold
+        the problems of at least that many edges answered on the device
+        lane as two-layer checks, the others on the host -- the same pairs
+        either way. A call the lane answered any problem of is counted
+        (:func:`device_counts`).
+    """
+    return _POLICY.pass_enclosed(hp, call, lane_request(edges))
+
+
+def _call_arguments(method, args, kwargs):
+    """Expand a foreign positional iterable with the interpreter's call diagnostics.
+
+    Parameters
+    ----------
+    method, args, kwargs : object
+        The bound command, its positional iterable, and its keyword mapping.
+    """
+    return method(*args, **kwargs)
 
 
 #: Optional user restriction; native measured payback decides the default crossover.
@@ -404,18 +604,45 @@ def nets_request(rings):
     -------
     tuple
         ``(lane_budget, lane_min_rings)`` for ``_kernel.net_components``:
-        on a GPU run, from :func:`nets_min_rings` rings up and with a lane
-        in this process; ``(0, 0)`` otherwise -- a CPU run never opens the
-        device, nor does a GPU run whose extractions are all small.
+        on a run that may use the device (:func:`uses_device`), from
+        :func:`nets_min_rings` rings up and with a lane in this process;
+        ``(0, 0)`` otherwise -- a CPU run never opens the device, nor does
+        a run whose extractions are all small.
     """
-    from davinci.settings import settings
+    if not uses_device():
+        return 0, 0
+    return _POLICY.request(rings, nets_min_rings(), True, lane_ready, _budget_bytes)
 
-    if settings.device != "gpu":
+
+#: The fewest rings (receiver and argument together) a relation offers the
+#: device: the nets' smallest device join (``NetLaneOptions::min_join_rings``,
+#: ``Region.interacting_device``'s ``min_join``).
+RELATIONS_MIN_JOIN_RINGS = 16384
+
+
+def relations_request(rings):
+    """The lane options of one ``interacting`` selection, or zeros.
+
+    Parameters
+    ----------
+    rings : int
+        The rings of the receiver and the argument together.
+
+    Returns
+    -------
+    tuple
+        ``(lane_budget, lane_min_rings)`` for ``Region.interacting_device``:
+        the selection's polygon pairs are the nets' device join, so it is
+        offered as a net extraction of that many rings is
+        (:func:`nets_request`); the native side then also asks
+        ``checks::lane::relations_taken`` and the lane's admission.
+        ``(0, 0)`` below :data:`RELATIONS_MIN_JOIN_RINGS`, before the lane
+        is asked at all: a join that small never runs on the device, so it
+        sets no lane up in the process.
+    """
+    if rings < RELATIONS_MIN_JOIN_RINGS:
         return 0, 0
-    threshold = nets_min_rings()
-    if threshold is None or rings < threshold or rings == 0 or not lane_ready("nets"):
-        return 0, 0
-    return _budget_bytes(), max(int(threshold), 1)
+    return nets_request(rings)
 
 
 def note_nets(stats):
@@ -426,8 +653,7 @@ def note_nets(stats):
     stats : dict
         ``_kernel.net_components``'s statistics.
     """
-    if stats.get("device_joins", 0):
-        _ON_DEVICE["nets"] += 1
+    _POLICY.note_nets(stats)
 
 
 def _budget_bytes():
@@ -441,7 +667,11 @@ def _budget_bytes():
         transfer buffers of 16 MiB in host memory, whatever the check's
         size (the C++ side refuses a budget below their 32 MiB). Its
         device memory is bounded on the C++ side by three quarters of the
-        device's own.
+        device's own, shared by the processes holding the card, and by
+        ``settings.max_gpu_memory_gb`` when set (handed to the lane here,
+        at each request -- as is whether the run ASKS for the device,
+        :func:`asks_for_device`: then the lane takes every eligible call
+        whatever its measured costs predict, ``_kernel.lane_forced_device``).
 
     Notes
     -----
@@ -450,8 +680,12 @@ def _budget_bytes():
     importing one.
     """
     from davinci.host import host_free_bytes
+    from davinci.settings import settings
 
-    return max(1 << 26, int(host_free_bytes()) // 2)
+    ceiling = settings.max_gpu_memory_gb
+    _kernel.lane_device_budget(0 if ceiling is None else int(ceiling * (1 << 30)))
+    _kernel.lane_forced_device(asks_for_device())
+    return _kernel._lane_budget_bytes(host_free_bytes())
 
 
 def device_pairs(where, plan, mine, theirs, wide):
@@ -493,20 +727,53 @@ def device_pairs(where, plan, mine, theirs, wide):
     rectangle mask filters the combined lane and CPU rows before output
     assembly.
     """
-    from davinci import _kernel
+    return _POLICY.device_pairs(where, plan, mine, theirs, wide, lane_ready, _budget_bytes, False)
 
-    if theirs is not None or plan.pool != "self" or not lane_ready("space"):
-        _FELL_BACK[where] += 1
-        return None
-    before = _kernel.lane_counters()["calls"]
-    columns = mine.distance_pairs(
-        None, plan.subject_faces, plan.partner_faces, plan.pool, plan.d,
-        False, plan.different_polygons, plan.metric, plan.angle,
-        plan.zero_distance, plan.min_projection, plan.max_projection,
-        plan.shielded, plan.whole_edges, wide,
-        lane_budget=_budget_bytes(), rect_modes=plan.rect_modes)
-    if _kernel.lane_counters()["calls"] > before:
-        _ON_DEVICE[where] += 1
-    else:
-        _FELL_BACK[where] += 1
-    return columns
+
+def _route_device_pairs(where, plan, mine, theirs, wide):
+    """Offer the flat route's check and transfer its native marker allocation.
+
+    Returns
+    -------
+    davinci._kernel.PairRows or None
+        The owned result for layer registration, or None on host fallback.
+    """
+    return _POLICY.device_pairs(where, plan, mine, theirs, wide, lane_ready, _budget_bytes, True)
+
+
+def net_check_budget(mine, theirs, plan):
+    """The host bytes a net-constrained check offers the device lane, or 0.
+
+    Parameters
+    ----------
+    mine, theirs : davinci._kernel.Region
+        The merged receiver and the merged other layer of a two-layer
+        check (None for one layer), each polygon with its net.
+    plan : davinci._cppchecks.DistancePlan
+        The route's reading of the call, its ``net_match`` set.
+
+    Returns
+    -------
+    int
+        The lane's budget (:func:`lane_request`'s) on a run that may use the
+        device, for a positive check of at least
+        ``settings.gpu_distance_min_edges`` edges whose kind the lane takes
+        in this process (``_kernel.lane_net_checks_taken``) on a lane that
+        is ready; else 0, and the C++ kernels answer alone.
+
+    Notes
+    -----
+    NOTHING OPENS THE DEVICE FOR A CHECK IT WILL NOT TAKE: the taken
+    question comes before the lane is set up, so a run that keeps these
+    checks on the CPU pays no device context for them.
+    """
+    from davinci.settings import settings
+
+    threshold = settings.gpu_distance_min_edges
+    if threshold is None or plan.negative or not uses_device():
+        return 0
+    if not _kernel.lane_net_checks_taken(theirs is not None):
+        return 0
+    if _POLICY.operand_edges(mine, theirs) < threshold or not lane_ready("space"):
+        return 0
+    return _budget_bytes()

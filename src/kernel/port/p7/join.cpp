@@ -48,7 +48,7 @@ NearJoin::NearJoin(hier::MergeAudit& audit, const u8* keep, i64 nk, i64 images,
     : audit_(audit), partner_(partner), key_(key), reach_(reach), sloped_reach_(sloped_reach),
       grid_(zone_grid), every_(images) {
     if (reach < 0 || sloped_reach < 0 || images < 0 || nk < 0 ||
-        nk != static_cast<i64>(audit.row_boxes().size()))
+        nk != static_cast<i64>(audit.box_span().size()))
         throw std::invalid_argument("join: invalid reach, count or keep column");
     if (nk) keep_.assign(keep, keep+nk);
     bridge::RingStream rings;

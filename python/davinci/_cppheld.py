@@ -66,6 +66,27 @@ read from then on. Never released:
   region until the owner's id is first resolved -- never, for a selection
   that only counts and filters rows (``_owner_chain_references``).
 
+THE BUDGET IS A SHARE OF THE PROCESS'S MEMORY BOX, read when a region is
+built: the tightest of the machine's physical memory, the cgroup's limit and
+the run's own ceiling (a deck's table worker runs under the room its runner
+gave it), over :data:`READ_REGION_SHARE`. It was a fixed 2 GiB, chosen above
+basilisk's Metal1 (97.7 M vertices, about 2.2 GB): that one region was over
+the budget by itself, so it went as soon as the next read's region was
+recorded and was merged again by the next command that needed it -- 26 s and
+a transient of twice its size, in every table worker that read Metal1. A
+fixed size is right for one machine; the box is what this process has.
+:data:`READ_REGION_BUDGET` overrides the share with a byte count (A/B runs
+and tests); None, the default, is the share.
+
+A REGION INHERITED FROM THE PARENT PROCESS IS NEVER RELEASED HERE. A deck's
+table workers are forked after the shared setup, and a read's region the
+parent built before the fork is theirs copy-on-write: dropping it in a worker
+frees nothing (the parent still maps every page) and the worker's next
+command merges the same rows again, into pages of its own. Each record keeps
+the pid that built it; a worker's release walks skip the records of another
+pid, neither counting them against the budget nor dropping them, and a
+``forget()`` leaves them too. The parent's own records are unchanged.
+
 A READ'S REGION BUILT FOR AN ARGUMENT READER (an audited read that answers
 its own commands from its stored rows, ``davinci._cppmeets.
 unkept_read_region``) is not the read's: the read stays without one. It is
@@ -85,12 +106,10 @@ read still held.
 """
 from __future__ import annotations
 
-import collections
-import sys
-import weakref
+from davinci import _kernel
 
-__all__ = ["HIER_MERGE_MEMO_BUDGET", "INDEX_BUDGET", "READ_REGION_BUDGET", "held_bytes", "index_used",
-           "lend_region", "lent_region", "read_forgotten", "region_built",
+__all__ = ["HIER_MERGE_MEMO_BUDGET", "INDEX_BUDGET", "READ_REGION_BUDGET", "READ_REGION_SHARE", "held_bytes",
+           "index_used", "lend_region", "lent_region", "read_forgotten", "read_region_budget", "region_built",
            "region_bytes", "region_read", "release_forgotten",
            "release_lent_regions", "set_index_release_enabled",
            "set_region_lending_enabled", "set_region_release_enabled",
@@ -104,15 +123,17 @@ INDEX_BUDGET = 1 << 30
 #: index for its read's life -- the A/B switch).
 _RELEASE_INDEXES = [True]
 
-#: id(audit) -> a weak reference to it, for every audit whose index is
-#: built: the least recently used first.
-_BUILT_INDEXES = collections.OrderedDict()
+#: The process's memory box over this is the bytes of read regions kept
+#: beside the newest one, which always stays (:func:`read_region_budget`).
+#: An eighth: a worker given 16 GiB of room keeps 2 GiB of regions beside
+#: the one it reads, as the fixed budget did; one given 100 GiB keeps the
+#: regions of a large chip's every drawn layer rather than merge them again.
+READ_REGION_SHARE = 8
 
-#: Bytes of read regions kept beside the newest one, which always stays.
-#: Above the largest single read of a large digital chip (basilisk's Metal1:
-#: 97.7 M vertices, about 1.6 GB), so a command between two such reads does
-#: not release the one it read just before.
-READ_REGION_BUDGET = 2 << 30
+#: Bytes of read regions kept beside the newest one, when given: None (the
+#: default) sizes the budget from the process's memory box through
+#: :data:`READ_REGION_SHARE`; a byte count overrides it (A/B runs and tests).
+READ_REGION_BUDGET = None
 
 #: Bytes the hierarchical read merge's search memos may hold while a merge
 #: is built (the constellations searched and the descents under a window;
@@ -128,62 +149,18 @@ _RELEASE_REGIONS = [True]
 #: each reader builds its own and drops it -- the A/B switch).
 _LEND_REGIONS = [True]
 
-#: id(read) -> (a weak reference to the read, its region's bytes, the lent
-#: region or None), least recently used first. None: the region is the
-#: read's own ``_handle``.
-_HELD_REGIONS = collections.OrderedDict()
-
-#: The keys of :data:`_HELD_REGIONS` whose read was forgotten and whose
-#: region something else still held then: released at the first chance
-#: (:func:`release_forgotten`).
-_FORGOTTEN = set()
-
 #: Release a forgotten read's region at once (False: it waits for the
 #: budget like any other -- the A/B switch).
 _RELEASE_FORGOTTEN = [True]
 
-
-class _SlotHolder:
-    """One slot, held by nothing else: the baseline of :func:`_slot_references`."""
-
-    __slots__ = ("value",)
-
-    def __init__(self):
-        """Hold a fresh object no one else refers to.
-
-        Returns
-        -------
-        None
-            Nothing; ``value`` is the object.
-        """
-        self.value = object()
-
-
-def _slot_references(owner, name):
-    """How many references the interpreter counts to a slot's value.
-
-    Parameters
-    ----------
-    owner : object
-        The object holding the slot.
-    name : str
-        The slot.
-
-    Returns
-    -------
-    int
-        ``sys.getrefcount`` of the value, read through a local name. The
-        count a value held by its slot alone gives depends on the
-        interpreter (3.14 borrows some references it used to count), so it
-        is measured once, through this same function, on a
-        :class:`_SlotHolder`.
-    """
-    value = object.__getattribute__(owner, name)
-    return sys.getrefcount(value)
-
-
-#: The count :func:`_slot_references` gives a value its slot alone holds.
-_SOLE_REFERENCES = _slot_references(_SlotHolder(), "value")
+#: The native books of the audits whose index is built (id(audit) -> a weak
+#: reference, least recently used first) and of the recorded reads (id(read)
+#: -> a weak reference to the read, its region's bytes, the lent region or
+#: None -- None: the region is the read's own ``_handle``), with the keys of
+#: the forgotten reads whose region something else still held then: released
+#: at the first chance (:func:`release_forgotten`). The limits and switches
+#: above are read from this module at each question.
+_CACHE = _kernel._ReadCache(globals())
 
 
 def set_index_release_enabled(flag):
@@ -226,23 +203,25 @@ def index_used(audit):
     another thread still reads is not freed (the audit says so) and keeps
     its place.
     """
-    key = id(audit)
-    _BUILT_INDEXES.pop(key, None)
-    if not _RELEASE_INDEXES[0]:
-        _BUILT_INDEXES[key] = weakref.ref(audit)
-        return
-    held = 0
-    for other_key, ref in reversed(list(_BUILT_INDEXES.items())):  # loop-ok: audits, newest first
-        other = ref()
-        if other is None or not other._impl.index_held:
-            del _BUILT_INDEXES[other_key]
-            continue
-        size = other._impl.index_bytes()
-        if held + size > INDEX_BUDGET and other._impl.release_index():
-            del _BUILT_INDEXES[other_key]
-            continue
-        held += size
-    _BUILT_INDEXES[key] = weakref.ref(audit)
+    _CACHE.index_used(audit)
+
+
+def read_region_budget():
+    """The bytes of read regions kept beside the newest one, read now.
+
+    Returns
+    -------
+    int
+        :data:`READ_REGION_BUDGET` when it is a number; else the process's
+        memory box -- the tightest of the machine's physical memory, the
+        cgroup's limit and the run's own ceiling (``settings.max_memory_gb``,
+        which a deck's table runner sets to a worker's room) -- over
+        :data:`READ_REGION_SHARE`. Read at each release walk, so a ceiling
+        set later is in force at the next build.
+    """
+    if READ_REGION_BUDGET is not None:
+        return READ_REGION_BUDGET
+    return _kernel._cache_memory_share(READ_REGION_SHARE)
 
 
 def set_region_release_enabled(flag):
@@ -278,7 +257,7 @@ def region_bytes(region):
         16 B a vertex (two int64 coordinates) and 64 B a polygon (its path's
         header, its heap block and the per-path index columns). O(polygons).
     """
-    return 16 * int(region.vertex_count()) + 64 * int(region.count())
+    return _kernel._cache_region_bytes(region)
 
 
 def held_bytes():
@@ -289,7 +268,7 @@ def held_bytes():
     int
         The sum over the live entries, the newest included.
     """
-    return sum(entry[1] for entry in _HELD_REGIONS.values() if entry[0]() is not None)  # loop-ok: reads
+    return _CACHE.held_bytes()
 
 
 def region_read(layer):
@@ -301,10 +280,7 @@ def region_read(layer):
         Any route layer whose region a command just read; only a recorded
         read moves. O(1).
     """
-    entry = _HELD_REGIONS.get(id(layer))
-    if entry is not None and entry[0]() is layer:
-        _HELD_REGIONS.move_to_end(id(layer))
-        _FORGOTTEN.discard(id(layer))  # read again: a live read
+    _CACHE.region_read(layer)
 
 
 def read_forgotten(layer):
@@ -320,12 +296,10 @@ def read_forgotten(layer):
     -----
     The read stays usable (``forget()`` keeps an adopted read): a command
     that reads it again builds the region again, as after a budget release.
+    A region another process built (the parent, before a fork) stays: its
+    release would free nothing here.
     """
-    key = id(layer)
-    entry = _HELD_REGIONS.get(key)
-    if entry is not None and entry[0]() is layer and _RELEASE_FORGOTTEN[0]:
-        _FORGOTTEN.add(key)
-    release_forgotten()
+    _CACHE.read_forgotten(layer)
 
 
 def release_forgotten():
@@ -338,19 +312,7 @@ def release_forgotten():
         entry. One it refuses (held or named elsewhere) is asked again at the
         next call. O(forgotten reads held), nothing when there are none.
     """
-    if not _FORGOTTEN or not _RELEASE_REGIONS[0]:
-        return
-    for key in list(_FORGOTTEN):  # loop-ok: forgotten reads
-        entry = _HELD_REGIONS.get(key)
-        layer = None if entry is None else entry[0]()
-        if layer is None:
-            _FORGOTTEN.discard(key)
-            if entry is not None:
-                del _HELD_REGIONS[key]
-            continue
-        if _release_region(layer):
-            _FORGOTTEN.discard(key)
-            del _HELD_REGIONS[key]
+    _CACHE.release_forgotten()
 
 
 def region_built(layer):
@@ -366,13 +328,10 @@ def region_built(layer):
     -----
     O(recorded reads): one size each, taken once at the build. The release
     goes least recently used first, skipping what :func:`_release_region`
-    refuses; the region just built is never released.
+    refuses; the region just built is never released. The record keeps this
+    process's pid: a process forked later never releases it.
     """
-    key = id(layer)
-    _HELD_REGIONS.pop(key, None)
-    _FORGOTTEN.discard(key)  # built again: a live read
-    _release_past_budget()
-    _HELD_REGIONS[key] = (weakref.ref(layer), region_bytes(object.__getattribute__(layer, "_handle")), None)
+    _CACHE.region_built(layer)
 
 
 def _release_past_budget():
@@ -382,23 +341,14 @@ def _release_past_budget():
     -------
     None
         Nothing; walking newest first, a region that would take the total
-        past :data:`READ_REGION_BUDGET` is released -- a lent one by
+        past :func:`read_region_budget` is released -- a lent one by
         dropping it, a read's own through :func:`_release_region`, which
-        may refuse (it then counts). Entries of dead reads go. Run BEFORE
-        the newest is recorded, which so always stays. O(recorded reads).
+        may refuse (it then counts). Entries of dead reads go; records
+        another process built (the parent, before a fork) are passed over,
+        neither counted nor released. Run BEFORE the newest is recorded,
+        which so always stays. O(recorded reads).
     """
-    if not _RELEASE_REGIONS[0]:
-        return
-    held = 0
-    for other_key, (ref, other_size, lent) in reversed(list(_HELD_REGIONS.items())):  # loop-ok: reads, newest first
-        other = ref()
-        if other is None:
-            del _HELD_REGIONS[other_key]
-            continue
-        if held + other_size > READ_REGION_BUDGET and (lent is not None or _release_region(other)):
-            del _HELD_REGIONS[other_key]
-            continue
-        held += other_size
+    _CACHE.release_past_budget()
 
 
 def set_region_lending_enabled(flag):
@@ -429,7 +379,7 @@ def _forget_dead(key):
     Parameters
     ----------
     key : int
-        The read's id, its key in :data:`_HELD_REGIONS`.
+        The read's id, its key in the recorded reads.
 
     Returns
     -------
@@ -438,24 +388,7 @@ def _forget_dead(key):
         (an id is reused once its object is gone, so a newer read's entry
         under the same key stays).
     """
-    def callback(ref):
-        """Drop the entry under ``key`` when ``ref`` is still its reference.
-
-        Parameters
-        ----------
-        ref : weakref.ref
-            The dead read's reference.
-
-        Returns
-        -------
-        None
-            Nothing. O(1).
-        """
-        entry = _HELD_REGIONS.get(key)
-        if entry is not None and entry[0] is ref:
-            del _HELD_REGIONS[key]
-
-    return callback
+    return _CACHE.forget_dead(key)
 
 
 def lend_region(layer, region):
@@ -475,13 +408,7 @@ def lend_region(layer, region):
         are released past the budget. With lending off, nothing is kept.
         O(recorded reads).
     """
-    if not _LEND_REGIONS[0]:
-        return
-    key = id(layer)
-    _HELD_REGIONS.pop(key, None)
-    _FORGOTTEN.discard(key)  # read again: a live read
-    _release_past_budget()
-    _HELD_REGIONS[key] = (weakref.ref(layer, _forget_dead(key)), region_bytes(region), region)
+    _CACHE.lend_region(layer, region)
 
 
 def lent_region(layer, touch=True):
@@ -500,12 +427,7 @@ def lent_region(layer, touch=True):
         The same region object an earlier reader of ``layer`` was handed,
         while it is lent. O(1).
     """
-    entry = _HELD_REGIONS.get(id(layer))
-    if entry is None or entry[2] is None or entry[0]() is not layer:
-        return None
-    if touch:
-        _HELD_REGIONS.move_to_end(id(layer))
-    return entry[2]
+    return _CACHE.lent_region(layer, touch)
 
 
 def take_lent_region(layer):
@@ -524,10 +446,7 @@ def take_lent_region(layer):
         so the read holds the one region its readers had (never a second
         merge of the same rows). O(1).
     """
-    region = lent_region(layer, touch=False)
-    if region is not None:
-        del _HELD_REGIONS[id(layer)]
-    return region
+    return _CACHE.take_lent_region(layer)
 
 
 def release_lent_regions():
@@ -540,12 +459,7 @@ def release_lent_regions():
         :func:`region_bytes`); a region an answer still holds stays with
         that answer. O(recorded reads).
     """
-    released = 0
-    for key, (_ref, size, lent) in list(_HELD_REGIONS.items()):  # loop-ok: reads
-        if lent is not None:
-            del _HELD_REGIONS[key]
-            released += size
-    return released
+    return _CACHE.release_lent_regions()
 
 
 def _release_region(layer):
@@ -562,24 +476,7 @@ def _release_region(layer):
         True when the region was dropped (or is gone already); False when
         something else holds it or names its rows (see the module notes).
     """
-    get = object.__getattribute__
-    if not get(layer, "_valid"):
-        return True
-    if get(layer, "_handle") is None:
-        return True
-    if get(layer, "_mhandle") is not None or not _owner_unnamed(layer):
-        return False
-    chain = _owner_chain_references(layer, get(layer, "_handle"))
-    if chain is None:
-        return False  # someone holds an owner itself
-    if _slot_references(layer, "_handle") > _SOLE_REFERENCES + chain:
-        return False
-    # the owner goes first: its finaliser hands its claim back to the store,
-    # and with the id's last claim the store drops the builder
-    object.__setattr__(layer, "_mview", None)
-    object.__setattr__(layer, "_handle", None)
-    object.__setattr__(layer, "_rings", None)
-    return True
+    return _kernel._cache_release_region(layer)
 
 
 def _owner_unnamed(layer):
@@ -600,17 +497,7 @@ def _owner_unnamed(layer):
         those rows is gone, so a rebuilt region's owner names nothing older.
         Whether anything holds the owner OBJECT is the caller's refcount.
     """
-    from davinci.cpproute import CppLayer, _set_slot
-
-    owner = _set_slot(layer, "_mview")
-    if owner is None:
-        return True
-    if not isinstance(owner, CppLayer):
-        return False
-    lay_id = _set_slot(owner, "_lay_id")
-    if lay_id is not None and owner._layout.store.claims(lay_id) > 1:
-        return False
-    return owner is layer or _owner_unnamed(owner)
+    return _kernel._cache_owner_unnamed(layer)
 
 
 def _owner_chain_references(layer, region):
@@ -645,18 +532,4 @@ def _owner_chain_references(layer, region):
     Each owner's holders are counted BEFORE a local name here refers to it:
     a local is one more reference, which the count would read as a holder.
     """
-    from davinci.cpproute import _set_slot
-
-    count = 0
-    link = layer
-    while _set_slot(link, "_mview") is not None and _set_slot(link, "_mview") is not link \
-            and _set_slot(link, "_mview") is not layer:
-        if _slot_references(link, "_mview") > _SOLE_REFERENCES:
-            return None
-        link = _set_slot(link, "_mview")
-        count += int(_set_slot(link, "_handle") is region) + int(_set_slot(link, "_mhandle") is region)
-        lay_id = _set_slot(link, "_lay_id")
-        if lay_id is not None and _set_slot(link, "_handle") is region \
-                and object.__getattribute__(link, "_layout").store.is_reserved(lay_id):
-            count += 1
-    return count
+    return _kernel._cache_owner_chain_references(layer, region)

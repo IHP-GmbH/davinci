@@ -16,9 +16,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p5/expression.hpp"
+#include "port/p8/payload_columns.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <omp.h>
 
@@ -177,6 +180,65 @@ ExpressionResult evaluate_nets(const Expr& program, ColumnView net, ColumnView a
     }
     eval(program, ctx); return ctx.out;
 }
+void property_text(const std::vector<std::string>& values, ColumnView mask, ColumnView ids,
+                   std::vector<std::string>& text, std::vector<uint8_t>& present) {
+    text.resize(ids.size());
+    present.resize(ids.size());
+    std::transform(ids.begin(), ids.end(), present.begin(), [&](int64_t row) { return mask[row] != 0; });
+    std::transform(ids.begin(), ids.end(), present.begin(), text.begin(), [&](int64_t row, uint8_t valid) {
+        return valid ? values[row] : std::string{};
+    });
+}
+
+void check_property_rows(ColumnView ids, size_t count) {
+    if (std::any_of(ids.begin(), ids.end(), [count](int64_t row) {
+            return row < 0 || static_cast<uint64_t>(row) >= count;
+        }))
+        throw std::invalid_argument("property: row index outside value column");
+}
+
+void property_numbers(const double* values, ColumnView mask, ColumnView ids, double* out) {
+    std::transform(ids.begin(), ids.end(), out, [&](int64_t row) {
+        if (!mask[row]) return std::numeric_limits<double>::quiet_NaN();
+        double value;
+        std::memcpy(&value, reinterpret_cast<const unsigned char*>(values) + row * sizeof(value), sizeof(value));
+        return value;
+    });
+}
+
+// NumPy normalizes all nonzero bool bytes when casting a value to double.
+void import_variable(p8::Column input, Value& out) {
+    out.numbers.resize(input.size);
+    if (input.type != p8::Bool) {
+        p8::import_numbers(input, out.numbers);
+        return;
+    }
+    const auto rows = std::views::iota(int64_t{0}, input.size);
+    std::ranges::transform(rows, out.numbers.begin(), [&](int64_t row) { return input.integer(row) != 0; });
+}
+
+void gather_property_numbers(p8::Column input, ColumnView mask, ColumnView ids, double* out) {
+    std::transform(ids.begin(), ids.end(), out, [&](int64_t row) {
+        if (!mask[row]) return std::numeric_limits<double>::quiet_NaN();
+        return input.type == p8::Bool ? static_cast<double>(input.integer(row) != 0) : input.real(row);
+    });
+}
+
+bool prepare_written(const Value& value, std::vector<double>& numbers, std::vector<std::string>& text,
+                     std::vector<uint8_t>& present) {
+    // An object column is admitted as text by the property store, including
+    // an empty object column. A numeric element would fail its string encoder.
+    if (value.object_kind && std::find(value.string_mask.begin(), value.string_mask.end(), 0)
+                             != value.string_mask.end()) return false;
+    if (value.textual || value.object_kind) {
+        text = value.strings;
+        present.assign(text.size(), 1);
+    } else {
+        numbers = value.numbers;
+    }
+    return true;
+}
+
 Column lookup_keys(ColumnView keys, ColumnView ids) {
     if (!std::is_sorted(keys.begin(), keys.end())) throw std::invalid_argument("properties: keys must be sorted");
     Column out(ids.size());

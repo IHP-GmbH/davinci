@@ -27,6 +27,7 @@ import pytest
 import davinci
 from davinci import _cpphier, _cpphier_cover, _kernel, _flatlog, cpproute
 from davinci.settings import settings
+from _deliberate import forking
 
 pytestmark = pytest.mark.host
 
@@ -109,6 +110,52 @@ def test_abutting_admission_reason_survives_cached_audit(tmp_path, capfd):
     assert "flat_rows=1" in lines[0]
 
 
+def test_resolve_line_counts_the_copies_and_is_silent_without_them(tmp_path, capfd):
+    """A resolve that copied rows logs the build line with its halo map's facts; one copy a row logs nothing."""
+    _layout_owner, layer = _layout(tmp_path, copies=2, step=1000)
+    _lines(capfd)
+    why = "resolve at halo 0: rows copied into their groups' frames"
+    xy, sizes = np.zeros(12, dtype=np.int64), np.full(3, 4, dtype=np.int64)
+    pairs = (np.zeros(2, dtype=np.int64), np.zeros(2, dtype=np.int64), np.zeros((1, 3), dtype=np.int64))
+    events = _flatlog.totals()[0]
+    ticket = _flatlog.start(layer, why, force_reason=True)
+    _flatlog.finish_resolve(ticket, (xy, xy, sizes, np.zeros(3, dtype=np.int64), np.zeros(3, dtype=np.int64)),
+                            pairs, 8, 0)
+    lines = _lines(capfd)
+    assert len(lines) == 1, lines
+    assert _flatlog.totals()[0] == events          # a line, not a build event: the deep answer built no region
+    assert f"layer=1/0 cmd=unknown why={why} stored_rows=1 cells=2 flat_rows=3 flat_points=12 bytes=" in lines[0]
+    assert re.search(r"seconds=[0-9.]+ rss_mib=-?[0-9.]+->-?[0-9.]+ resolve_halo=0 resolve_pairs=2 "
+                     r"resolve_lattice=1 pid=\d+$", lines[0]), lines[0]
+    # a native lattice column is flat (three words a row): the same count
+    _flatlog.finish_resolve(_flatlog.start(layer, why, force_reason=True),
+                            (xy, xy, sizes, np.zeros(3, dtype=np.int64), np.zeros(3, dtype=np.int64)),
+                            (pairs[0], pairs[1], np.zeros(6, dtype=np.int64)), 4, 3)
+    assert "resolve_halo=3 resolve_pairs=2 resolve_lattice=2 " in _lines(capfd)[0]
+    # one copy a stored row: nothing left its cell, nothing is logged
+    one = (xy[:4], xy[:4], sizes[:1], np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64))
+    _flatlog.finish_resolve(_flatlog.start(layer, why, force_reason=True), one,
+                            (np.zeros(0, dtype=np.int64),) * 2 + (np.zeros((0, 3), dtype=np.int64),), 8, 0)
+    assert _lines(capfd) == []
+
+
+def test_the_deep_resolve_logs_its_copies(tmp_path, capfd):
+    """Twenty abutting placed squares resolve into one frame: the line says 1 stored row in, 20 copies out."""
+    from davinci import _cppresolve
+
+    _layout_owner, layer = _layout(tmp_path, copies=20, step=200)
+    _lines(capfd)
+    got = _cppresolve.resolved(layer, 0)
+    assert got is not None and len(got[2]) == 20
+    lines = _lines(capfd)
+    assert len(lines) == 1, lines
+    assert "layer=1/0 cmd=unknown why=resolve at halo 0: rows copied into their groups' frames " in lines[0]
+    assert "stored_rows=1 cells=2 flat_rows=20 flat_points=80 " in lines[0]
+    assert re.search(r"resolve_halo=0 resolve_pairs=\d+ resolve_lattice=\d+ pid=\d+$", lines[0]), lines[0]
+    assert int(re.search(r"resolve_pairs=(\d+)", lines[0]).group(1)) \
+        + int(re.search(r"resolve_lattice=(\d+)", lines[0]).group(1)) >= 1
+
+
 def test_switch_silences_build_measurements(tmp_path, capfd, monkeypatch):
     """Disabled logging neither emits nor measures an actual build."""
     _layout_owner, layer = _layout(tmp_path)
@@ -116,6 +163,52 @@ def test_switch_silences_build_measurements(tmp_path, capfd, monkeypatch):
     monkeypatch.setattr(_flatlog, "_rss_mib", lambda: pytest.fail("disabled measurement"))
     layer.sized(0.01)
     assert _lines(capfd) == []
+
+
+def test_command_profile_lines_name_each_outermost_command(tmp_path, capfd, monkeypatch):
+    """With the profile switch on, each outermost command logs one [CMD] line: name, seconds, lane counters.
+
+    The gpu switch is off (a CPU-path test), so every lane counter the line reports stays 0;
+    a command's own nested commands add no line of their own.
+    """
+    _layout_owner, layer = _layout(tmp_path)
+    monkeypatch.setattr(_flatlog, "_PROFILE", True)
+    monkeypatch.setattr(settings, "gpu", "off")
+    layer.sized(0.01).space(0.05)
+    lines = _lines(capfd, "CMD")
+    assert [re.search(r"cmd=(\S+)", line).group(1) for line in lines] == ["sized", "space"], lines
+    for line in lines:  # loop-ok: the two lines
+        assert re.search(r"seconds=\d+\.\d{6} lane_calls=0 lane_markers=0 net_joins=0 relation_calls=0 "
+                         r"merge_clusters=0 lane_declined=0 lane_startup=0\.000000 "
+                         rf"rss_mib=-?\d+\.\d{{3}}->-?\d+\.\d{{3}} hwm_mib=-?\d+\.\d{{3}} pid={os.getpid()}$", line), line
+    # the memory fields read the process: resident before and after, and a high-water mark at least the after
+    found = re.search(r"rss_mib=(-?[0-9.]+)->(-?[0-9.]+) hwm_mib=(-?[0-9.]+)", lines[0])
+    assert float(found.group(3)) >= float(found.group(2)) > 0
+
+
+def test_command_profile_is_off_by_default(tmp_path, capfd):
+    """Without the switch no command is timed and no [CMD] line is written."""
+    _layout_owner, layer = _layout(tmp_path)
+    assert not _flatlog._PROFILE
+    layer.space(0.05)
+    assert _lines(capfd, "CMD") == []
+
+
+def test_command_profile_switch_is_read_at_import(tmp_path):
+    """A new process with DAVINCI_COMMAND_PROFILE=1 profiles its commands from the first one."""
+    code = ("import os, sys; from davinci import _flatlog; assert _flatlog._PROFILE; "
+            "import davinci; from davinci.settings import settings; settings.gpu = 'off'; "
+            "davinci.Layout(sys.argv[1]).read_layer(1, 0).space(0.05)")
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    layout.create_cell("TOP").shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 200, 200))
+    path = str(tmp_path / "one.gds")
+    layout.write(path)
+    result = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True,
+                            env=dict(os.environ, DAVINCI_COMMAND_PROFILE="1", DAVINCI_DEVICE="cpu",
+                                     OMP_NUM_THREADS="1"))
+    assert result.returncode == 0, result.stderr
+    assert re.search(r"\[CMD\] cmd=space seconds=\d+\.\d{6} lane_calls=0 ", result.stderr), result.stderr
 
 
 def test_switch_is_read_at_import():
@@ -220,7 +313,8 @@ def test_forked_worker_summary_excludes_parent_events(tmp_path, capfd):
     _layout_owner, layer = _layout(tmp_path)
     layer.sized(0.01)
     _lines(capfd)
-    pid = os.fork()
+    with forking():
+        pid = os.fork()
     if pid == 0:
         try:
             assert _flatlog.totals() == (0, 0, 0.0)

@@ -88,11 +88,12 @@ import weakref
 import numpy as np
 
 from davinci._cppboxes import _box_rings, _cover_boxes, _ring_boxes
-from davinci import _cpphier_route as _route, _flatlog
+from davinci import _cpphier_route as _route, _flatlog, _kernel
 from davinci._cpphier_route import (F_SMALL, MIN_REUSE, MAX_FLAT_SHARE,
                                     _ANSWERED, _REFUSED, _ROUTE_MODE, _ROUTE_TREES, _refuse)
 from davinci._cppheld import index_used
-from davinci._cpphier_parts import PendingPart, _projected_region, _projected_rings, _view_region
+from davinci._cpphier_parts import PendingPart, _projected_region, _view_region
+from davinci._cpphier_parts import _projected_rings  # noqa: F401 - imported by the join driver
 from davinci.cpproute import CppLayer, JoinedRows
 
 __all__ = ["F_SMALL", "MIN_REUSE", "HierCppEdges", "HierCppLayer", "hier_boolean",
@@ -141,7 +142,7 @@ def _set_route_mode(value):
 #: id(read) -> (a weak reference to the read, its audit or None when
 #: refused). Weak, so an audit goes with its read: the entry is dropped when
 #: the read is collected.
-_AUDITS = {}
+_AUDITS = _kernel.HierReadLinks()
 
 #: Partial booleans in a row that would send most of a read's images flat,
 #: after which that read's overlapping booleans take the flat route without
@@ -331,29 +332,13 @@ def audit_entry(read, keep_abutting=True):
         (``abutting`` True): the cover route's booleans
         (``davinci._cpphier_cover``) relate its rows all the same.
     """
-    key = id(read)
-    entry = _AUDITS.get(key)
-    if entry is not None and entry[0]() is read and not (keep_abutting and entry[1] is _ABUTTING):
+    entry = _AUDITS.entry(read, keep_abutting)
+    if entry is not None:
         return entry[1]
     audit = _new_audit(read)
     if audit is not None and audit.abutting and not keep_abutting:
         audit = _ABUTTING
-
-    def forget(ref, key=key):
-        """Drop the entry of a read that is gone.
-
-        Parameters
-        ----------
-        ref : weakref.ref
-            The dead reference; the entry goes only when it is still this
-            one's (the id may name a newer read by now).
-        key : int
-            The read's id.
-        """
-        if _AUDITS.get(key, (None,))[0] is ref:
-            del _AUDITS[key]
-
-    _AUDITS[key] = (weakref.ref(read, forget), audit)
+    _AUDITS.remember(read, audit, verdict_only=audit is _ABUTTING)
     return audit
 
 
@@ -377,19 +362,7 @@ def _deep_polygon_read(read):
         placed (a density scan's 45 sloped activ rings, read as rows of a
         cell placed 21,504 times, kept the audit searching for minutes).
     """
-    from davinci._cppops import _raw
-
-    get = object.__getattribute__
-    if get(read, "_lay_type") != "polygon" or _raw(read) \
-            or get(read, "_layout") is None or not get(read, "_valid"):
-        return False
-    try:
-        if get(read, "_polygon_array") is None:
-            return False
-        lay_id = get(read, "_lay_id")
-    except AttributeError:
-        return False
-    return lay_id is not None and bool(get(read, "_layout").store.is_read(lay_id))
+    return _kernel.hier_read_admitted(read)
 
 
 def _select_read_route(read, stored, flat):
@@ -419,20 +392,21 @@ def _new_audit(read):
         return None
     core = read._layout
     try:
-        codes = _cpphier_tables.variant_codes(core)
-        hier = _cpphier_tables.placement_columns(core, codes)
+        codes = _kernel.frame_codes(core)
+        hier = _cpphier_tables.placement_columns(core, codes, owned=True)
     except (AttributeError, TypeError, ValueError):
         # a layout without placement columns (a stand-in registry)
         hier = None
-    if hier is None or len(hier["tops"]) != 1:
+    top = _kernel.frame_top(hier)
+    if top is None:
         _refuse(read, 'placements not taken', remember=True)
         return None
-    rows = _cpphier_tables.driver_rows(read, "deep", codes, int(hier["tops"][0]))
+    rows = _kernel.frame_driver_rows(read, codes, top)
     if rows is None:
         _refuse(read, 'rows not taken', remember=True)
         return None
-    stored, flat = _route._row_counts(core, rows)
-    if _route._take_flat(read, stored, flat, globals()):
+    stored, flat = _kernel.hier_read_counts(core, rows)
+    if _kernel.hier_take_flat(read, stored, flat, globals()):
         _REFUSED["reuse too small"] += 1
         return None
     threads = int(settings.threads) if settings.threads is not None else 0
@@ -446,7 +420,7 @@ def _new_audit(read):
     if audit.refused:
         _refuse(read, 'audit refused', remember=True)
         return None
-    abutting = audit.stats()["dirty_flat_rows"] > MAX_FLAT_SHARE * flat
+    abutting = _kernel.hier_read_abutting(audit, flat, MAX_FLAT_SHARE)
     if abutting:
         # KEPT FOR THE COVER ROUTE, refused here: its rows abut, so they are
         # not each a merged polygon, but a boolean does not need them to be
@@ -456,7 +430,7 @@ def _new_audit(read):
     return _Audit(audit, rows["cell"], abutting)
 
 
-class _Audit:
+class _Audit(_kernel.HierReadAudit):
     """An isolated read's audit and the per-row columns its answers read.
 
     Parameters
@@ -479,43 +453,16 @@ class _Audit:
     budget (``davinci._cppheld``); a released one is rebuilt on demand.
     """
 
-    __slots__ = ("_impl", "boxes", "cells", "kinds", "area2", "axes", "dirty",
-                 "clean", "groups", "mult", "flat_partials", "abutting", "native",
-                 "part_region", "__weakref__")
+    __slots__ = ()
 
     def __init__(self, impl, cells, abutting=False):
-        """Keep the audit and views of its per-row columns.
+        """Register the newly built index with the index budget.
 
         Parameters
         ----------
-        impl : davinci._kernel.HierMergeAudit
-            The audit.
-        cells : numpy.ndarray
-            int64, the cell of every stored row.
-        abutting : bool, optional
-            True when too many rows go flat for the read to be kept stored
-            (:data:`MAX_FLAT_SHARE`): only the cover route reads it then.
+        impl, cells, abutting
+            Inputs bound by the native read owner at construction.
         """
-        self.abutting = bool(abutting)
-        self._impl = impl
-        self.boxes = impl.row_boxes()
-        self.cells = cells
-        self.kinds = impl.row_kinds()
-        self.area2 = impl.row_area2()
-        self.axes = impl.axis_classes()
-        self.dirty = impl.row_dirty()
-        from davinci import _kernel
-
-        self.native = _kernel.P7Rows(impl, cells)
-        self.clean = self.native.clean()
-        self.groups = impl.twin_groups()
-        self.mult = impl.multiplicity()
-        # partial booleans in a row that came back mostly flat
-        self.flat_partials = 0
-        # the merged region of the rows that go flat, kept for every view of
-        # the read once one has built it (davinci._cpphier_parts, ONE MERGE
-        # PER READ); released past that module's share of the memory box
-        self.part_region = None
         index_used(self)
 
     @property
@@ -530,16 +477,6 @@ class _Audit:
         """
         index_used(self)
         return self._impl
-
-    def images(self):
-        """The clean rows' placed images, counted.
-
-        Returns
-        -------
-        int
-            Sum over the clean rows of their cells' occurrences. O(rows).
-        """
-        return self.native.images(self.clean)
 
 
 def hier_view(layer):
@@ -556,31 +493,22 @@ def hier_view(layer):
         ``layer`` itself when it already is one; a view over every row
         when it is an adopted deep read the router takes; None otherwise.
     """
-    if not _ENABLED[0]:
-        _flatlog.note(layer, "route switched off")
-        return None
-    if isinstance(layer, HierCppLayer):
-        return layer if layer._hbase is not None else None
-    if type(layer) is not CppLayer:
-        return None
-    get = object.__getattribute__
-    source = get(layer, "_source")
-    if source is None or not get(layer, "_valid"):
-        _flatlog.note(layer, "derived / flat result")
-        return None
-    audit = _audit_of(source)
+    source, audit = _kernel.hier_read_operand(layer, _ENABLED[0], HierCppLayer, CppLayer, False)
+    if source is None:
+        return audit
     if audit is None:
         return None
     part = None
-    if audit.clean.shape[0] < audit.dirty.shape[0]:
+    if audit.has_dirty:
         # THE ROWS THAT GO FLAT, projected and merged once -- the flat route's
         # own layer, on which every command runs as it always did -- when a
         # command first reads them: a boolean with an empty partner, or a
         # select answered in the cells, never does
-        part = PendingPart(layer, source, audit.native.clean(dirty=True), audit)
+        part = PendingPart(layer, source, audit.dirty_rows(), audit)
     return HierCppLayer.over(layer, source, None, audit, whole=layer, part=part)
 
 
+# Interface: routes on the check name, the route switches and the layer object's kind; the answers are other bodies.
 def hier_distance(layer, name, other, args, kwargs):
     """``space`` / ``enclosed`` / ``separation`` of a plain route layer, hierarchically, or None.
 
@@ -623,7 +551,7 @@ def hier_distance(layer, name, other, args, kwargs):
 #: whose occurrences, merged, ARE that part): a join streams those rows as
 #: the read stored them (:func:`_exact_stream`) instead of the part's ring
 #: export. The entry goes with the part.
-_PROJECTED_PARTS = {}
+_PROJECTED_PARTS = _kernel.HierReadLinks()
 
 
 def _note_projection(part, base, rows):
@@ -643,22 +571,7 @@ def _note_projection(part, base, rows):
     CppLayer
         ``part`` itself.
     """
-    key = id(part)
-
-    def forget(ref, key=key):
-        """Drop the entry of a part that is gone (only while it is still this one's).
-
-        Parameters
-        ----------
-        ref : weakref.ref
-            The dead reference.
-        key : int
-            The part's id.
-        """
-        if _PROJECTED_PARTS.get(key, (None,))[0] is ref:
-            del _PROJECTED_PARTS[key]
-
-    _PROJECTED_PARTS[key] = (weakref.ref(part, forget), base, rows)
+    _PROJECTED_PARTS.remember(part, base, _kernel.hier_projection_rows(rows))
     return part
 
 
@@ -676,10 +589,10 @@ def _projection_of(part):
         ``(base, rows)`` as :func:`_note_projection` recorded them; None
         for any other layer, and for a part forgotten since.
     """
-    entry = _PROJECTED_PARTS.get(id(part))
-    if entry is None or entry[0]() is not part or not _still_valid(part):
+    entry = _PROJECTED_PARTS.entry(part)
+    if entry is None or not _still_valid(part):
         return None
-    return entry[1], entry[2]
+    return _kernel.hier_projection_source(entry)
 
 
 def _exact_stream(layer):
@@ -719,12 +632,11 @@ def _exact_stream(layer):
         if layer._hpart is None or (part is not None and part[0] is layer._hbase):
             rows = layer._hier_rows()
             if part is not None:
-                rows = _kernel.p7_concat((rows, part[1]))
+                rows = _kernel.p7_concat((rows, part[1]), _native=True)
             source = layer._hbase, rows
     if source is None:
         return CppLayer.adopt(layer)._cpp_stream()
-    sizes, x, y = _projected_rings(*source)
-    return x, y, np.asarray(sizes, dtype=np.int64)
+    return _kernel.hier_project_stream(*source)
 
 
 def hier_boolean(layer, other, op, lift=None):
@@ -763,18 +675,7 @@ def hier_boolean(layer, other, op, lift=None):
         # read would keep its verdict alone and be audited twice)
         audit_entry(object.__getattribute__(layer, "_source"))
     view = hier_view(layer)
-    if view is not None:
-        answer = _stored_boolean(layer, view, other, op)
-        return answer if answer is not None or lift is None else lift()
-    if lift is not None:
-        answer = lift()
-        if answer is not None:
-            return answer
-    # AN ABUTTING READ, or a boolean's answer on one: its rows are a
-    # cover of the layer, which a boolean reads as well as a merge
-    from davinci._cpphier_cover import cover_boolean
-
-    return cover_boolean(layer, other, op)
+    return _kernel.hier_boolean_answer(layer, view, other, op, lift)
 
 
 def _stored_boolean(layer, view, other, op):
@@ -822,27 +723,7 @@ def _stored_boolean(layer, view, other, op):
         _refuse(view, 'boolean operands overlap')
         return None
     disjoint = view._hier_disjoint(theirs)
-    if disjoint is None:
-        answer = view._hier_partial(other, op, theirs) if _PARTIAL[0] else None
-        if answer is None:
-            _refuse(view, 'boolean operands overlap')
-        return answer
-    if op == "not":
-        _ANSWERED["__sub__"] += 1
-        if disjoint == "empty":
-            # NOTHING CHANGES: the same rows and flat part (still unbuilt when
-            # nothing read it), and over every row the read's own flat
-            # region -- a check on the answer and one on the read share one merge
-            return HierCppLayer.over(view, view._hbase, view._hrows, view._haudit,
-                                     whole=view._hwhole, part=object.__getattribute__(view, "_hpart_held"))
-        # THE FLAT PART takes the boolean the flat route's way
-        part = None if view._hpart is None else view._hpart - other
-        return view._hier_subset(view._hier_rows(), part)
-    _ANSWERED["__and__"] += 1
-    part = None if view._hpart is None else view._hpart & other
-    from davinci import _kernel
-
-    return view._hier_subset(_kernel.p7_constant(0, 0), part)
+    return _kernel.hier_stored_answer(view, other, op, theirs, disjoint, _PARTIAL, _ANSWERED, _refuse)
 
 
 def hier_join(layer, other):
@@ -893,7 +774,7 @@ def hier_join(layer, other):
 #: goes with the answer. Weak, and leaves only: holding each answer's two
 #: operands kept every intermediate answer of a chain alive (a chain of K
 #: joins held K^2 / 2 layers' rows instead of K).
-_JOIN_OPERANDS = {}
+_JOIN_OPERANDS = _kernel.HierReadLinks()
 
 
 def note_join(answer, first, second):
@@ -913,23 +794,7 @@ def note_join(answer, first, second):
         leaves = tuple(weakref.ref(leaf) for leaf in _join_pieces(first) + _join_pieces(second))  # loop-ok: leaves
     except TypeError:
         return  # a leaf that cannot be referenced weakly: relate the union
-    key = id(answer)
-
-    def forget(ref, key=key):
-        """Drop the entry of an answer that is gone.
-
-        Parameters
-        ----------
-        ref : weakref.ref
-            The dead reference; the entry goes only when it is still this
-            one's.
-        key : int
-            The answer's id.
-        """
-        if _JOIN_OPERANDS.get(key, (None,))[0] is ref:
-            del _JOIN_OPERANDS[key]
-
-    _JOIN_OPERANDS[key] = (weakref.ref(answer, forget), leaves)
+    _JOIN_OPERANDS.remember(answer, leaves)
 
 
 def _join_pieces(layer):
@@ -1125,21 +990,10 @@ def _audit_for_view(layer):
         A usable :class:`HierCppLayer`'s audit, or an adopted deep read's
         when the router takes it; None otherwise (nothing is projected).
     """
-    if not _ENABLED[0]:
-        _flatlog.note(layer, "route switched off")
-        return None
-    if isinstance(layer, HierCppLayer):
-        return layer._haudit if layer._hier_usable() else None
-    if type(layer) is not CppLayer:
-        return None
-    get = object.__getattribute__
-    source = get(layer, "_source")
-    if source is None or not get(layer, "_valid"):
-        return None
-    return _audit_of(source)
+    return _kernel.hier_read_operand(layer, _ENABLED[0], HierCppLayer, CppLayer, True)[1]
 
 
-def _reached_cells(boxes, tile, halo, grow):
+def _reached_cells(boxes, tile, halo, grow, *, _native=False):
     """The query boxes of a tile's gathering: the grid cells its partners reach.
 
     Parameters
@@ -1184,10 +1038,10 @@ def _reached_cells(boxes, tile, halo, grow):
     """
     from davinci import _kernel
 
-    return _kernel.p7_reached_cells(boxes, tile, halo, grow, CELL_HALOS, CELL_GRID_SIDE)
+    return _kernel.p7_reached_cells(boxes, tile, halo, grow, CELL_HALOS, CELL_GRID_SIDE, _native=_native)
 
 
-def _loose_ring_boxes(x, y, sizes):
+def _loose_ring_boxes(x, y, sizes, *, _native=False):
     """The boxes of the rings that are large or do not fill their box.
 
     Parameters
@@ -1206,10 +1060,10 @@ def _loose_ring_boxes(x, y, sizes):
     """
     from davinci import _kernel
 
-    return _kernel.p7_classified_boxes(x, y, sizes, vertices=PART_VERTICES, hollow=PART_HOLLOW)
+    return _kernel.p7_classified_boxes(x, y, sizes, vertices=PART_VERTICES, hollow=PART_HOLLOW, _native=_native)
 
 
-def _pair_columns(layer):
+def _pair_columns(layer, *, _native=False):
     """An edge-pair layer's two edges per pair.
 
     Parameters
@@ -1222,14 +1076,7 @@ def _pair_columns(layer):
     tuple of numpy.ndarray
         ``(first, second)``, ``(n, 4)`` int64 each: x1, y1, x2, y2.
     """
-    a = layer.edge_pair_array
-    from davinci import _kernel
-    from davinci.cpproute import _host
-
-    first, second = [_kernel.p7_pack_columns(tuple(_host(c) for c in side))  # loop-ok: schema
-                     for side in ((a.a_x1, a.a_y1, a.a_x2, a.a_y2),  # loop-ok: two sides
-                                  (a.b_x1, a.b_y1, a.b_x2, a.b_y2))]
-    return first, second
+    return _kernel.hier_pair_columns(layer.edge_pair_array, _native)
 
 
 def _with_pairs(first, second, layer):
@@ -1249,9 +1096,7 @@ def _with_pairs(first, second, layer):
     """
     from davinci import _kernel
 
-    theirs = _pair_columns(layer)
-    return (_kernel.p7_concat((first, theirs[0]), width=4),
-            _kernel.p7_concat((second, theirs[1]), width=4))
+    return _kernel.distance_appended_pairs(first, second, layer.edge_pair_array)
 
 
 def _untied(hier):
@@ -1278,21 +1123,10 @@ def _untied(hier):
     key every member on its own instead of one per lattice class -- on an
     IHP test chip 5.0 of the 5.1 million via array members of each via layer.
     """
-    from davinci import _kernel
-
-    out = dict(hier)
-    for prefix, names in (("s_", ("parent", "child", "code", "x", "y")),  # loop-ok: two tables
-                          ("a_", ("parent", "child", "code", "x", "y", "cols", "rows",
-                                  "cx", "cy", "rx", "ry"))):
-        columns = tuple(hier[prefix + name] for name in names)  # loop-ok: column schema
-        keep = np.asarray(_kernel.p7_unique_records(columns))
-        if keep.size != len(columns[0]):
-            for name in names:  # loop-ok: column schema
-                out[prefix + name] = _kernel.p7_take(hier[prefix + name], keep)
-    return out
+    return _kernel.hier_untied(hier)
 
 
-def _run_pass(name, hier, rows, intruder, plan):
+def _run_pass(name, hier, rows, intruder, plan, *, _native=False):
     """Build the context pass and answer one check on it.
 
     Parameters
@@ -1303,6 +1137,8 @@ def _run_pass(name, hier, rows, intruder, plan):
         The placement columns and the two layers' row columns.
     plan : davinci._cppchecks._Plan
         The call, read.
+    _native : bool, optional
+        Return both edge tables as flat native int64 buffers for the pair builder.
 
     Returns
     -------
@@ -1320,7 +1156,7 @@ def _run_pass(name, hier, rows, intruder, plan):
     try:
         hp = _kernel.HierTwoLayer(hier, rows, intruder, plan.d + 1, threads=threads,
                                   partners=name == "space", cut_partners=not whole,
-                                  share_lattices=_SHARE_LATTICES[0])
+                                  share_lattices=_SHARE_LATTICES[0], _native=_native)
         if not hp.exact:
             _refuse(None, f'{name}: a crossing')
             return None
@@ -1328,6 +1164,8 @@ def _run_pass(name, hier, rows, intruder, plan):
                 plan.shielded, plan.whole_edges, plan.min_projection, plan.max_projection)
         if name == "space" and not (plan.rect_modes or plan.negative):
             return _cppgpu.pass_space(hp, call, len(rows["x"]))
+        if name == "enclosed" and not (plan.rect_modes or plan.negative):
+            return _cppgpu.pass_enclosed(hp, call, len(rows["x"]) + len(intruder["x"]))
         return getattr(hp, name)(*call, rect_modes=plan.rect_modes, negative=plan.negative)
     except Exception:  # every refusal of the pass keeps the flat route
         _refuse(None, f'{name}: pass refused')
@@ -1381,7 +1219,7 @@ def _unmerged_union(like, streams):
     from davinci import _kernel
     from davinci.cpproute import _key
 
-    stream = [_kernel.p7_concat(cols) for cols in zip(*streams)]  # loop-ok: column schema
+    stream = [_kernel.p7_concat(cols, _native=True) for cols in zip(*streams)]  # loop-ok: column schema
     return _ReachedRows.born("polygon", like, _kernel.Region.from_rings(_key(like), *stream, merge=False),
                              False)
 
@@ -1426,18 +1264,10 @@ def _gather_rows(base, rows, cells):
         ``x``, ``y`` (the read's width), ``sizes`` and ``cell`` per row:
         a copy of those rows' vertices only (stored size, never flat).
     """
-    from davinci import _kernel
-    from davinci.cpproute import _host
-
-    get = object.__getattribute__
-    table = {"x": _host(get(base, "_x")), "y": _host(get(base, "_y")),
-             "starts": _host(get(base, "_offsets"))[:-1], "sizes": _host(get(base, "_sizes")),
-             "cell": _host(get(base, "_polygon_array").cell_trans_id),
-             "owner": _host(get(base, "_polygon_array").cell_trans_id)}
-    got = _kernel.p7_gather(table, rows)
-    return {"x": got["x"], "y": got["y"], "sizes": got["sizes"], "cell": cells}
+    return _kernel.hier_gather_rows(base, rows, cells)
 
 
+@_kernel.hier_row_storage
 class HierCppLayer(CppLayer):
     """A route layer that is a subset of an audited deep read's stored rows.
 
@@ -1734,7 +1564,7 @@ class HierCppLayer(CppLayer):
         rows; a zero-area row is not in the merged layer, so no selection
         keeps it.
         """
-        return self._haudit.native.present(self._hier_rows())
+        return _kernel.hier_present(self._haudit.native, self._hier_rows())
 
     def _hier_select(self, name, keep, rows, args=()):
         """The layer over ``rows[keep]`` and the command's flat-part answer, counted.
@@ -1757,7 +1587,7 @@ class HierCppLayer(CppLayer):
         """
         from davinci import _kernel
         _ANSWERED[name] += 1
-        return self._hier_subset(_kernel.p7_choose(rows, keep), self._hier_part(name, *args))
+        return self._hier_subset(_kernel.hier_choose(rows, keep), self._hier_part(name, *args))
 
     def _hier_usable(self):
         """Whether this layer still answers hierarchically.
@@ -2010,14 +1840,7 @@ class HierCppLayer(CppLayer):
         if window is None:
             return CppLayer._cpp_holes(self, name, bounds, negate)
         lo, hi, empty, whole = window
-        rows = self._hier_present()
-        if empty or whole:
-            kept = bool(whole)
-        else:
-            zero_in = (lo is None or lo <= 0) and (hi is None or hi >= 0)
-            kept = zero_in != bool(negate)
-        from davinci import _kernel
-        selected = rows if kept else _kernel.port_p3_constant(0, 0)
+        selected = _kernel.hier_hole_rows(self._hier_present(), lo, hi, empty, whole, negate)
         _ANSWERED[name] += 1
         return self._hier_subset(selected, self._hier_part(name, *bounds))
 
@@ -2099,13 +1922,11 @@ class HierCppLayer(CppLayer):
             return CppLayer.sized(self, *args)
         dx, dy, _mode = parsed
         rows = self._hier_present()
-        survivors = rows
-        if rows.size and dx < 0 and dy < 0:
-            survivors = self._haudit.native.shrink_survivors(rows, dx, dy)
-        if survivors.size == 0:
+        survivors = _kernel.hier_size_rows(self._haudit.native, rows, dx, dy)
+        if survivors is not None and not len(survivors):
             _ANSWERED["sized"] += 1
             return self._hier_subset(survivors, self._hier_part("sized", *args))
-        if survivors.size == rows.size or dx > 0 or dy > 0:
+        if survivors is None:
             _refuse(self, 'sized: kept rows survive')
             return CppLayer.sized(self, *args)
         _ANSWERED["sized: survivors on the route"] += 1
@@ -2208,8 +2029,7 @@ class HierCppLayer(CppLayer):
             # NO SHARE LIMIT, unlike a partial boolean: the route's join
             # exports every image, so projecting only the flat ones never
             # costs more
-            flat_rows = _kernel.p7_choose(rows, flat)
-            rows = _kernel.p7_choose(rows, stored)
+            flat_rows, rows = _kernel.hier_split_join(rows, flat, stored)
         else:
             flat_rows = rows
         part = _cpphier_join.join_part(self, (other,), flat_rows, self._hpart)
@@ -2258,7 +2078,7 @@ class HierCppLayer(CppLayer):
             bits = self._hier_relate_piece(piece, rows)
             if bits is not None:
                 relations.append(bits)
-        return audit.native.join_flags(rows, relations)
+        return _kernel.hier_join_flags(audit.native, rows, relations)
 
     def _hier_relate_piece(self, piece, rows):
         """``relate_images`` of kept rows against one operand, touching counted.
@@ -2272,15 +2092,15 @@ class HierCppLayer(CppLayer):
 
         Returns
         -------
-        numpy.ndarray or None
-            uint8 bits per row; None when the operand is empty. A merged
+        buffer or None
+            int64 relation bits per selected row, or None for an empty operand. A merged
             region made here only to relate is not kept by the operand.
         """
         from davinci import _kernel
         from davinci.cpproute import region_of
         from davinci.settings import settings
 
-        keep = self._haudit.native.mask(rows)
+        keep = _kernel.hier_mask(self._haudit.native, rows)
         threads = int(settings.threads) if settings.threads is not None else 0
         # a deferred join's rows, too, go back to unbuilt (its operands stay)
         plain = type(piece) in (CppLayer, JoinedRows)
@@ -2292,9 +2112,7 @@ class HierCppLayer(CppLayer):
             # its hulls and holes as rings of their own, as the partial
             # boolean reads them: no keyhole cut whose landing on a sloped
             # edge is rounded enters the relation
-            bits = self._haudit.impl.relate_images(*theirs.hull_and_hole_rings(), keep,
-                                                   threads=threads, touching=True, wound=True)
-            return _kernel.p7_take(bits, rows)
+            return _kernel.hier_related_rows(self._haudit.impl, theirs, keep, rows, threads, touching=True)
         finally:
             if plain and piece._valid:
                 piece._handle, piece._mhandle = held
@@ -2429,21 +2247,19 @@ class HierCppLayer(CppLayer):
             return None
         rows = self._hier_rows()
         if bits is not None:
-            bits = _kernel.p7_take(bits, rows)
+            bits = _kernel.hier_relation_rows(bits, rows)
         else:
-            keep = audit.native.mask(rows)
+            keep = _kernel.hier_mask(audit.native, rows)
             threads = int(settings.threads) if settings.threads is not None else 0
             try:
                 # its hulls and holes as rings of their own: a keyhole cut's
                 # landing on a sloped edge is rounded, and an image could be
                 # related to that bend instead of to the edge
-                bits = audit.impl.relate_images(*theirs.hull_and_hole_rings(), keep,
-                                                threads=threads, wound=True)
-                bits = _kernel.p7_take(bits, rows)
+                bits = _kernel.hier_related_rows(audit.impl, theirs, keep, rows, threads)
             except ValueError:
                 _refuse(self, 'partial boolean: other not related')
                 return None
-        kept, flat, refused = audit.native.decide(rows, bits, negate=op == "not", share=MAX_FLAT_SHARE)
+        kept, flat, refused = _kernel.hier_decide(audit.native, rows, bits, op == "not", MAX_FLAT_SHARE)
         if refused:
             _refuse(self, "partial boolean: most goes flat")
             if theirs is not None:
@@ -2502,7 +2318,7 @@ class HierCppLayer(CppLayer):
         """
         from davinci import _kernel
 
-        return _kernel.P7TileCursor(self._haudit.impl, self._haudit.native.mask(rows),
+        return _kernel.P7TileCursor(self._haudit.impl, _kernel.hier_mask(self._haudit.native, rows),
                                     self._haudit.native.images(rows), halo, partners,
                                     grow if _TILE_CELLS[0] else None, cap=TILE_IMAGES,
                                     cell_halos=CELL_HALOS, grid_side=CELL_GRID_SIDE)
@@ -2548,8 +2364,6 @@ class HierCppLayer(CppLayer):
         contacts, 5.2 GB above the run for one ``enclosed``); here one
         tile's at a time (:data:`TILE_IMAGES`).
         """
-        import math
-
         from davinci import _kernel
         from davinci._cppchecks import _FEW_PARTNERS, _pair_layer, plan_distance_check
         from davinci.cpproute import _answer_width, _key, _sync_threads, _width, count_route, region_of
@@ -2564,18 +2378,17 @@ class HierCppLayer(CppLayer):
             _refuse(self, f'{name} tiled: options')
             return None
         rows = self._hier_present()
-        if not self._haudit.native.rectangles(rows):
+        # the square metric reaches d * sqrt(2) along an axis
+        reaches = _kernel.hier_tile_plan(self._haudit.native, rows, plan.d, plan.metric == "square")
+        if reaches is None:
             _refuse(self, f"{name} tiled: a row not a rectangle")
             return None
-        # the square metric reaches d * sqrt(2) along an axis
-        reach = 2 * plan.d if plan.metric == "square" else plan.d
-        halo = reach + 1 + self._haudit.native.max_span(rows)
+        reach, halo, sloped = reaches
         region = region_of(other)
         partner_boxes = None if plan.negative else _ring_boxes(*region.rings())
         by_rows = not plan.negative and _TILE_PARTNERS[0] and partner_boxes.shape[0] == region.count()
         _sync_threads()
         cursor = self._hier_tiles(rows, halo, partner_boxes, grow=reach + 2)
-        sloped = math.isqrt(2 * plan.d * plan.d) + 2 if plan.metric == "square" else plan.d + 1
         part = region_of(self._hpart) if plan.negative and self._hpart is not None else None
         first, second, tiles = cursor.check(region, _key(self), plan, by_rows, plan.d + 1,
                                             sloped, _FEW_PARTNERS, _width(self._layout) == np.int64, part)
@@ -2591,6 +2404,8 @@ class HierCppLayer(CppLayer):
         count_route(name)
         return _pair_layer(self, columns, plan.symmetric)
 
+    # Interface: wraps the tile's image boxes in the unmerged carrier layer and runs the route's check on it; the
+    # tile's owned pairs are one native call (``distance_owned_pairs``) over the answer's columns.
     def _hier_tile_pairs(self, name, other, args, kwargs, tile, found):
         """One tile's pairs of a two-layer check: those whose subject edge's midpoint it holds.
 
@@ -2624,8 +2439,8 @@ class HierCppLayer(CppLayer):
 
         carrier = _kernel.Region.from_rings(_key(self), *_box_rings(found), merge=False)
         layer = _ReachedRows.born("polygon", self, carrier, merged=False)
-        first, second = _pair_columns(getattr(CppLayer, name)(layer, other, *args, **kwargs))
-        return _kernel.p7_owned_pairs(first, second, tile)
+        answer = getattr(CppLayer, name)(layer, other, *args, **kwargs)
+        return _kernel.distance_owned_pairs(answer.edge_pair_array, tile)
 
     @property
     def sizes(self):
@@ -2668,9 +2483,9 @@ class HierCppLayer(CppLayer):
         """
         rows = self._hier_present()
         audit = self._haudit
-        stats = audit.impl.stats()
-        if stats["twins"] == 0 and stats["ties"] == 0:
-            return audit.native.images(rows)
+        images = _kernel.hier_count_plan(audit.impl, audit.native, rows)
+        if images is not None:
+            return images
         return self._hier_tiles(rows, 0).count()
 
     @property
@@ -2752,7 +2567,7 @@ class HierCppLayer(CppLayer):
             return None
         hier = _untied(hier)
         rows = self._hier_present()
-        got = _gather_rows(self._hbase, rows, _kernel.p7_take(self._haudit.cells, rows))
+        got = _gather_rows(self._hbase, rows, _kernel.hier_take_words(self._haudit.cells, rows))
         part = None if self._hpart is None or not with_part else region_of(self._hpart)
         if part is not None and not part.is_empty():
             # ONE RING A POLYGON, merged back where the pass reads it: the
@@ -2764,10 +2579,8 @@ class HierCppLayer(CppLayer):
             x, y, sizes = exported
             loose = _loose_ring_boxes(x, y, sizes)
             if loose.shape[0]:
-                keep = self._haudit.native.mask(rows)
-                grown = _kernel.p7_grown_boxes(loose, reach)
-                found = self._haudit.impl.placed_rows_touching(grown, keep, cap=TOUCH_BUDGET)
-                if found.shape[0] > TOUCH_BUDGET:
+                if _kernel.hier_touch_exceeds(self._haudit.impl, self._haudit.native, rows, loose, reach,
+                                              TOUCH_BUDGET):
                     _refuse(self, 'a flat-part polygon reaching too far')
                     return None
             # THE FLAT PART IS THE TOP CELL'S OWN: its polygons are merged
@@ -2830,7 +2643,7 @@ class HierCppLayer(CppLayer):
              "cell": _kernel.p7_constant(0, 0)}
         if intruder is None:
             return None
-        answer = _run_pass(name, hier, rows, intruder, plan)
+        answer = _run_pass(name, hier, rows, intruder, plan, _native=True)
         if answer is None:
             return None
         first, second = answer
@@ -2903,7 +2716,8 @@ class HierCppLayer(CppLayer):
             _refuse(self, 'enclosed: derived other too large')
             return None
         x, y, sizes = exported
-        return {"x": x, "y": y, "sizes": sizes.astype(np.int64),
+        # the exported sizes are int64 already: handed on as they are (no copy)
+        return {"x": x, "y": y, "sizes": _kernel.port_netstack_int64(sizes, name="sizes"),
                 "cell": _kernel.p7_constant(sizes.shape[0], top)}
 
     def space(self, *args, **kwargs):
@@ -3122,11 +2936,9 @@ class HierCppEdges(CppLayer):
         source = self._esrc
         if source is None or not source._hier_usable():
             return CppLayer._cpp_angle(self, name, args, negate)
-        selector = edge_angle(args)
-        if selector is None or not (selector[2] and selector[3]) or selector[0] not in (0.0, 90.0):
+        axes = _kernel.hier_edge_axes(self._eaxes, edge_angle(args), negate)
+        if axes is None:
             return CppLayer._cpp_angle(self, name, args, negate)
-        axis = frozenset("h" if selector[0] == 0.0 else "v")
-        axes = self._eaxes - axis if negate else self._eaxes & axis
         _ANSWERED[name] += 1
         return HierCppEdges.over(source, self._esteps + ((name, args),), axes)
 

@@ -7,12 +7,14 @@
 # (at your option) any later version.
 """Adaptive LYRDB formatter calibration and its failure boundaries."""
 import errno
+import os
+from functools import partial
 import tempfile
 
 import numpy as np
 import pytest
 
-from davinci import _core
+from davinci import _core, _kernel
 from davinci.writer import lyrdb_calibration as cal
 
 
@@ -53,11 +55,17 @@ def test_orders_balance_forward_and_reverse_positions():
 
 
 def test_process_availability_takes_the_smallest_limit(monkeypatch):
-    monkeypatch.setattr(cal.os, "cpu_count", lambda: 24)
-    monkeypatch.setattr(cal.os, "process_cpu_count", lambda: 12,
-                        raising=False)
-    monkeypatch.setattr(cal.os, "sched_getaffinity", lambda _pid: set(range(6)))
-    assert cal.process_cpu_availability() == 6
+    original = os.sched_getaffinity(0)
+    limited = set(sorted(original)[:6])
+    monkeypatch.setattr(os, "cpu_count", lambda: 24)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 12, raising=False)
+    try:
+        os.sched_setaffinity(0, limited)
+        assert cal.process_cpu_availability() == len(limited)
+        monkeypatch.setattr(os, "process_cpu_count", lambda: 1, raising=False)
+        assert cal.process_cpu_availability() == 1
+    finally:
+        os.sched_setaffinity(0, original)
 
 
 def test_selection_uses_smallest_width_inside_tolerance():
@@ -72,18 +80,15 @@ def test_storage_binding_can_make_the_smallest_width_best_enough():
 
 
 def test_cache_key_invalidates_runtime_device_and_build(monkeypatch, tmp_path):
-    state = {"device": 7, "build": 1}
-    monkeypatch.setattr(cal, "_parent_device",
-                        lambda _path: (str(tmp_path), state["device"]))
-    monkeypatch.setattr(cal, "_file_identity",
-                        lambda path: (path, state["build"], 0))
-    monkeypatch.setattr(cal, "process_cpu_availability", lambda: 8)
-    first = cal.calibration_cache_key(str(tmp_path / "a"), 4, 8)
-    assert first != cal.calibration_cache_key(str(tmp_path / "a"), 4, 4)
-    state["device"] = 8
-    assert first != cal.calibration_cache_key(str(tmp_path / "a"), 4, 8)
-    state["device"], state["build"] = 7, 2
-    assert first != cal.calibration_cache_key(str(tmp_path / "a"), 4, 8)
+    artifact = tmp_path / "calibration.py"
+    artifact.touch()
+    monkeypatch.setattr(cal, "__file__", str(artifact))
+    first = cal.calibration_cache_key(tmp_path / "a", 4, 8)
+    assert first != cal.calibration_cache_key(tmp_path / "a", 4, 4)
+    assert os.stat("/proc/self").st_dev != first[-2]
+    assert first != cal.calibration_cache_key("/proc/self/status", 4, 8)
+    artifact.write_text("rebuilt")
+    assert first != cal.calibration_cache_key(tmp_path / "a", 4, 8)
 
 
 def test_destination_probe_is_durable_and_cleans_up(tmp_path):
@@ -94,20 +99,17 @@ def test_destination_probe_is_durable_and_cleans_up(tmp_path):
     assert not list(tmp_path.glob(".davinci-lyrdb-probe-*"))
 
 
-def test_low_space_skips_the_probe_without_creating_a_file(monkeypatch,
-                                                           tmp_path):
-    monkeypatch.setattr(cal, "_free_bytes", lambda _parent: 0)
-    result = cal.measure_destination(str(tmp_path / "out.lyrdb"), 4096, 0)
+def test_low_space_skips_the_probe_without_creating_a_file(tmp_path):
+    result = cal.measure_destination(str(tmp_path / "out.lyrdb"), 4096, 2**128)
     assert result["reason"] == "low_space"
     assert not list(tmp_path.glob(".davinci-lyrdb-probe-*"))
 
 
-def test_probe_failure_still_cleans_up(monkeypatch, tmp_path):
+def test_probe_failure_still_cleans_up(tmp_path):
     def fail_sync(_fd):
         raise OSError(errno.EIO, "injected")
 
-    monkeypatch.setattr(cal.os, "fdatasync", fail_sync)
-    result = cal.measure_destination(str(tmp_path / "out.lyrdb"), 4096, 0)
+    result = cal.measure_destination(str(tmp_path / "out.lyrdb"), 4096, 0, _sync=fail_sync)
     assert result["reason"] == f"io_error:{errno.EIO}"
     assert not list(tmp_path.glob(".davinci-lyrdb-probe-*"))
 
@@ -129,20 +131,16 @@ def _fake_measurements(monkeypatch):
     """Install deterministic formatter and storage measurements."""
     calls = {"format": 0, "storage": 0}
 
-    def formatted(widths, items):
-        calls["format"] += 1
-        return {"items": items, "bytes": items * 256,
-                "median_ns": {width: 1_000_000 // width for width in widths},
-                "samples_ns": {width: [1_000_000 // width] * 4
-                               for width in widths}}
+    def formatted(width, items):
+        calls["format"] += int(items == 1024)
+        return 1_000_000 // width, items * 256
 
-    def storage(path):
+    def storage(fd):
         calls["storage"] += 1
-        return {"ok": False, "reason": "low_space", "device": 1}
+        raise OSError(errno.EIO, "injected")
 
-    monkeypatch.setattr(cal, "measure_formatter", formatted)
-    monkeypatch.setattr(cal, "measure_destination", storage)
-    monkeypatch.setattr(cal, "process_cpu_availability", lambda: 8)
+    monkeypatch.setattr(_kernel, "_sp11_availability", lambda: 8)
+    monkeypatch.setattr(cal, "calibrate", partial(cal.calibrate, _probe=formatted, _sync=storage))
     return calls
 
 
@@ -160,23 +158,18 @@ def test_persistent_cache_survives_process_cache_clear(monkeypatch, tmp_path):
     calls = _fake_measurements(monkeypatch)
     path = str(tmp_path / "out.lyrdb")
     first = cal.calibrate(path, threads=4, runtime_cap=8)
-    cal._CACHE.clear()
+    _kernel._sp10_clear_cache(memory_only=True)
     second = cal.calibrate(path, threads=4, runtime_cap=8)
     assert not first["cache_hit"] and second["cache_hit"]
     assert second["threads"] == first["threads"]
     assert calls == {"format": 1, "storage": 1}
 
 
-def test_cache_write_failure_removes_its_temporary(monkeypatch, tmp_path):
-    final = tmp_path / "cache.json"
-    monkeypatch.setattr(cal, "_cache_path",
-                        lambda _key: (str(final), "digest"))
-
-    def fail_replace(_source, _destination):
-        raise OSError(errno.EIO, "injected")
-
-    monkeypatch.setattr(cal.os, "replace", fail_replace)
+def test_cache_write_failure_removes_its_temporary(tmp_path):
+    final, _ = cal._cache_path((1,))
+    os.mkdir(final)
     cal._write_cache((1,), {"threads": 1, "cap": 1})
+    assert os.path.isdir(final)
     assert not list(tmp_path.glob(".davinci-lyrdb-cache-*"))
 
 

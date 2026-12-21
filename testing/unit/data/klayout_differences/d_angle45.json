@@ -1,0 +1,252 @@
+{
+ "class": "Angle45",
+ "command": "edges",
+ "davinci": {
+  "commit": "5a249ac5",
+  "count": 2,
+  "device": "cpu",
+  "items": [
+   [
+    -35,
+    -440,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    10,
+    420
+   ]
+  ],
+  "outputs": {
+   "deck": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  }
+ },
+ "dbu": 0.001,
+ "deck": "ihp",
+ "doc": {
+  "expectation": "The merged polygon's edges. The box corner (10, 420) lies 0.45 dbu inside the polygon; the documentation does not say how a merge snaps a vertex within half a dbu of an edge. KLayout cuts the edge at the corner, (0,0)-(10,420), and since decision 309 (07 Dec 2026) so does Davinci: its merge follows KLayout's snapping rule (merge_snap.hpp).",
+  "quote": "_drc_layer.rb:3495 (edges): \"Polygon layers are decomposed into the edges making up the polygons. [...] Merged semantics applies, i.e. the result reflects merged polygons rather than individual ones unless raw mode is chosen.\"",
+  "verdict": "DOC_SILENT"
+ },
+ "expression_davinci": "tm2 = layout.read_layer(134, 0); circles = tm2.area_ratio(1.270, 1.276).without_holes().bbox_aspect_ratio(1, 1); (tm2 - circles).to_edges().without_angle(0, True).without_angle(45, True).without_angle(90, True)",
+ "expression_klayout": "layer_polys = input(134, 0); maybe_circle1 = layer_polys.with_bbox_aspect_ratio(1); maybe_circle2 = maybe_circle1.select { |polygon| polygon.num_points >= 16 }; circles = maybe_circle2.without_holes.with_area_ratio(1.270, 1.276); non_circular = layer_polys.not(circles); non_circular.edges.without_angle(0, absolute).without_angle(45, absolute).without_angle(90, absolute).output(\"deck\", \"d\")",
+ "id": "d_angle45",
+ "klayout": {
+  "count": 2,
+  "deep": {
+   "count": 2,
+   "items": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  },
+  "flat": {
+   "count": 2,
+   "items": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  },
+  "items": [
+   [
+    -35,
+    -440,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    10,
+    420
+   ]
+  ],
+  "mode": "deep",
+  "modes": {
+   "deep": {
+    "deck": [
+     [
+      -35,
+      -440,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      10,
+      420
+     ]
+    ]
+   },
+   "flat": {
+    "deck": [
+     [
+      -35,
+      -440,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      10,
+      420
+     ]
+    ]
+   }
+  },
+  "version": "KLayout 0.30.9"
+ },
+ "layers": {
+  "134/0": [
+   [
+    [
+     -35,
+     -440
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     10,
+     440
+    ],
+    [
+     15010,
+     440
+    ],
+    [
+     15010,
+     -440
+    ]
+   ],
+   [
+    [
+     10,
+     420
+    ],
+    [
+     10,
+     5420
+    ],
+    [
+     15010,
+     5420
+    ],
+    [
+     15010,
+     420
+    ]
+   ]
+  ]
+ },
+ "provenance": {
+  "date": "2026-12-15",
+  "generator": "side_projects/kl_diff_tests_2026-12-07/gen_records.py",
+  "note": "deep results flattened before output; klayout.mode = the IHP reference deck's default; klayout.modes / davinci.outputs: every output, edge pairs as 8-lists (the test's form)"
+ },
+ "rule": "topmetal2_drw_Angle45",
+ "scene": {
+  "cells": {
+   "TOP": {
+    "insts": [],
+    "shapes": {
+     "134/0": [
+      [
+       [
+        -35,
+        -440
+       ],
+       [
+        0,
+        0
+       ],
+       [
+        10,
+        440
+       ],
+       [
+        15010,
+        440
+       ],
+       [
+        15010,
+        -440
+       ]
+      ],
+      [
+       [
+        10,
+        420
+       ],
+       [
+        10,
+        5420
+       ],
+       [
+        15010,
+        5420
+       ],
+       [
+        15010,
+        420
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  "top": "TOP"
+ },
+ "source": {
+  "clipped": true,
+  "cycle": "cycle-15",
+  "layout": "TO_May2025/FMD_QNC_10_8way_PA_180G.gds",
+  "marker_um": [
+   504.885,
+   1229.461
+  ],
+  "note": "the arc's edge (504.880,1229.240)-(504.890,1229.680) and the box from (504.890,1229.660), moved to the origin and cut short",
+  "side": "D",
+  "top": "FMD_QNC_10_8way_PA_180G",
+  "window_um": 1
+ },
+ "status": "REVIEW"
+}

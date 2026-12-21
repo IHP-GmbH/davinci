@@ -44,7 +44,7 @@ def test_classifications_are_native(monkeypatch):
     x, y, sizes = _stream()
     monkeypatch.setattr(np, "cumsum", _fail)
     monkeypatch.setattr(np, "repeat", _fail)
-    assert _cpphier_join._sloped_ring_boxes(x, y, sizes).tolist() == [
+    assert _kernel.p7_classified_boxes(x, y, sizes, sloped=True).tolist() == [
         [30, 0, 40, 10], [50, 0, 70, 20], [80, -20, 120, 20]]
     assert _cpphier._loose_ring_boxes(x, y, sizes).tolist() == [
         [50, 0, 70, 20], [80, -20, 120, 20]]
@@ -147,20 +147,17 @@ def test_native_shrink_survivors(dx, dy, expected):
 
 
 def test_rows_near_uses_native_gather(monkeypatch):
-    """The facade passes handles to a compiled gather, with no per-row array work."""
-    from davinci.cpproute import CppLayer
-
-    stream = _stream()
-    token = object()
-    monkeypatch.setattr(CppLayer, "adopt", staticmethod(lambda layer: layer))
-    monkeypatch.setattr(_cpphier_join, "_exact_stream", lambda layer: stream)
-    zone = _cpphier_join._PaintedZone(np.array([[0, 0, 10, 10]]), 0)
-    also = _cpphier_join._PaintedZone(np.array([[80, -20, 120, 20]]), 0)
+    """The near rows are one compiled gather over the stream, with no per-row array work."""
+    x, y, sizes = _stream()
+    side = _cpphier_join.ZONE_GRID_SIDE
+    zone = _kernel.P7Zone(np.array([[0, 0, 10, 10]]), 0, side)
+    also = _kernel.P7Zone(np.array([[80, -20, 120, 20]]), 0, side)
     monkeypatch.setattr(np, "cumsum", _fail)
     monkeypatch.setattr(np, "repeat", _fail)
-    streams, every = _cpphier_join._rows_near([token], zone, also)
-    assert every == 4
-    assert streams[0][2].tolist() == [4, 70]
+    kept = zone.select(x, y, sizes, also)
+    assert len(sizes) == 4
+    assert kept[2].tolist() == [4, 70]
+    assert not hasattr(_cpphier_join, "_rows_near") and not hasattr(_cpphier_join, "_PaintedZone")
 
 
 def test_deep_edge_filters_and_shrink_reach_native_rows(tmp_path, monkeypatch):
@@ -329,7 +326,7 @@ def test_deep_join_separation_matches_old_body(tmp_path, monkeypatch, deferred):
             guard.setattr(np, "repeat", _fail)
             return original(*args, **kwargs)
 
-    monkeypatch.setattr(_cpphier_join, "_rows_near", _fail)
+    assert not hasattr(_cpphier_join, "_rows_near")
     monkeypatch.setattr(_kernel, "P7NearJoin", gather)
     try:
         layout = davinci.Layout(str(path))

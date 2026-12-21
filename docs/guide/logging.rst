@@ -48,7 +48,27 @@ bytes, the build time, the resident memory before and after, and the process
 id. Reusing a cached copy prints nothing. Direct polygon ``flatten()`` calls
 and property-row projections do not emit these events, so the totals below
 do not count those paths. ``DAVINCI_FLAT_LOG=0``, set before the import,
-silences these lines. ``davinci.cpproute.log_summary()`` writes,
+silences these lines.
+
+A deep command's resolve -- the rows of a hierarchical layer grouped by
+contact somewhere in the projection and copied into their groups' frames,
+which is how a merge, a union, a labelled merge or a sizing on a deep layer
+turns hierarchy into placed copies without a region build -- emits the same
+line when it made copies, its reason ``resolve at halo <dbu>: rows copied
+into their groups' frames``, and after the memory the resolve's own facts:
+``resolve_halo`` (dbu), ``resolve_pairs`` (stored-row pairs in contact) and
+``resolve_lattice`` (array rows that raised a group's frame). ``flat_rows``
+over ``stored_rows`` is the expansion: a standard-cell layer whose rows touch
+their neighbours' in every row of cells reads as thousands of stored rows in
+and millions of copies out. A resolve that copied nothing is silent, and the
+totals below do not count these lines: they count region and host-view
+builds, and a deep answer that stays in its frames made none.
+
+With ``DAVINCI_COMMAND_PROFILE=1`` each outermost command's ``[CMD]`` line
+also carries ``rss_mib=<before>-><after>`` and ``hwm_mib=<peak>`` -- the
+process's resident memory around the command and its resident high-water
+mark after it -- so a run's memory peak is attributed to the command that
+set it (``python -m testing.gpu_checks profile`` prints both per command). ``davinci.cpproute.log_summary()`` writes,
 when called, ``[ROUTE]`` lines -- the C++ answers, the calls refused by
 a command's interface, and the hierarchy drivers' declines by reason -- and one with this
 process's flattening totals:

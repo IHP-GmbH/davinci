@@ -33,9 +33,14 @@ walk's. The flat join here prepares each layer once (a box tree, an edge
 index per large ring) and runs one parallel C++ join per declared pair.
 
 WHAT IT HOLDS (per flat copy): 8 bytes of net label -- and the copy's
-ring only while the extraction runs: after it a layer whose rows are
-already flat keeps them as its stream (a view), and an expanded layer is
-expanded again when its copies are read (:class:`CopyStreams`); 8 bytes
+ring only while its layer is JOINED: the C++ extraction reads each layer's
+stream on demand (:class:`_LayerFeed`, ``net_components(summaries=...)``),
+expanding it just before the layer's first join and dropping it after the
+last, so a chain stack holds two or three layers' copies at a time instead
+of every layer's (10.9 GiB for the 26 layers of the IHP deck's stack on
+basilisk, held through all 52 joins before). After it a layer whose rows
+are already flat keeps them as its stream (a view), and an expanded layer
+is expanded again when its copies are read (:class:`CopyStreams`); 8 bytes
 per stored row (its net, or 0); one
 bool per stored row (torn); 8 bytes per net (its frame, the top cell).
 The frame column is a broadcast view of one value (0 bytes per copy).
@@ -48,7 +53,7 @@ chip's 900,350 copies 19.6 MB at the peak (48.9 MB when every layer was
 prepared at once, self joins first), a 29.9 M-copy test chip 0.32 GB
 (1.67 GB). A host join unites each touch as it finds it and holds no pair
 list; a device join holds the pairs it leaves to the host (8 bytes each).
-Plus the source row per expanded copy (8 bytes).
+Plus the source row per expanded copy (4 bytes: int32 where the rows fit).
 
 VALIDATION. Command extraction uses :func:`stack_nets` with ``strict=True``:
 placement, coordinate, allocation and attribution errors propagate. Optional
@@ -106,7 +111,7 @@ def _net_components(streams, links, threads):
     from davinci import _cppgpu, _kernel
 
     host = [tuple(_host(c) for c in s) for s in streams]  # loop-ok: layers
-    rings = sum(int(s[2].shape[0]) for s in host)    # loop-ok: layers
+    rings = _kernel.port_p5_ring_count(host)
     budget, min_rings = _cppgpu.nets_request(rings)
     dense, stats = _kernel.net_components(host, links, threads,
                                           lane_min_rings=min_rings,
@@ -125,10 +130,242 @@ def _check_device_threshold():
         neither a non-negative count nor ``none``. A CPU run reads nothing.
     """
     from davinci import _cppgpu
-    from davinci.settings import settings
 
-    if settings.device == "gpu":
+    if _cppgpu.uses_device():
         _cppgpu.nets_min_rings()
+
+
+def _summary(sizes, multiplicity=None):
+    """What the extraction knows of a layer before its stream is read.
+
+    Parameters
+    ----------
+    sizes : array-like
+        Integer vertex count per stored row.
+    multiplicity : array-like, optional
+        Copies of each stored row in the flat projection; None when every
+        row is its own single copy.
+
+    Returns
+    -------
+    tuple of int
+        ``(rings, vertices, banded_edges)`` of the layer's flat copies:
+        the ring count, the vertex count and the vertices of the rings past
+        :data:`davinci._kernel.NET_INDEXED_RING_VERTICES` (the edge-indexed
+        ones, for the device admission's estimate), counted by
+        ``_kernel.port_netstack_summary``. Exact: a copy has its stored
+        row's vertices.
+    """
+    from davinci import _kernel
+
+    copies = None if multiplicity is None else _host(multiplicity)
+    return _kernel.port_netstack_summary(_host(sizes), copies)
+
+
+def _multiplicity(layer, variants):
+    """Copies of each stored row in the flat projection, or None.
+
+    Parameters
+    ----------
+    layer : davinci.layer.Layer
+        A registered layer on an opened layout.
+    variants : array-like
+        The variant (cell_trans_id) of each stored row.
+
+    Returns
+    -------
+    array or None
+        int64 per stored row: how many times the placement tree places its
+        cell under the top (``flatness._flat_size``'s count, per row,
+        gathered by ``_kernel.p7_take``); None
+        when the layout cannot answer it without a plan (the feed then
+        expands the layer at once and summarizes what it got).
+    """
+    from davinci.placement import can_flatten_natively, host_cell_counts
+
+    layout = layer._layout                            # noqa: SLF001
+    if not can_flatten_natively(layout):
+        return None
+    from davinci import _kernel
+
+    ids = _host(variants).astype(np.int64, copy=False)
+    cell_of, mult = host_cell_counts(layout, ids)
+    return _kernel.p7_take(_host(mult), _kernel.p7_take(_host(cell_of), ids))
+
+
+class _LayerFeed:
+    """One registered layer as the on-demand extraction reads it.
+
+    Notes
+    -----
+    The C++ extraction calls the feed just before the layer's first join
+    and drops what it answered after the layer's last
+    (``net_components(summaries=...)``). A layer whose stream is its own
+    rows answers them (views); an expanded layer is expanded WHEN CALLED,
+    and keeps only the stored row of each copy (``source``, 4 bytes a
+    copy: int32 where the rows fit, :func:`_narrow_rows`), which
+    :func:`_rows_and_forks` reads after the extraction.
+    ``summary`` is known before the call (:func:`_summary`); where the
+    layout cannot give the multiplicities, the layer is expanded at once
+    and the summary taken from the result.
+    """
+
+    __slots__ = ("summary", "rows", "inputs", "stream", "source", "_layout", "_threads")
+
+    def __init__(self, summary, rows, inputs, stream, layout, threads):
+        """Keep what the feed needs; nothing is expanded here.
+
+        Parameters
+        ----------
+        summary : tuple of int
+            ``(rings, vertices, banded_edges)`` of the stream.
+        rows : int
+            The layer's stored rows.
+        inputs : tuple or None
+            What the expansion reads (:func:`_layer_copies`' inputs); None
+            when the stream is the layer's own rows.
+        stream : tuple or None
+            The own-rows stream, or an eager expansion's; None when the
+            feed expands on call.
+        layout : davinci._core.Layout
+            The layout whose placement tree places the rows.
+        threads : int
+            The run's thread setting.
+        """
+        self.summary = summary
+        self.rows = rows
+        self.inputs = inputs
+        self.stream = stream
+        self.source = None
+        self._layout = layout
+        self._threads = threads
+
+    def __call__(self):
+        """The layer's stream, expanded now where it is not held.
+
+        Returns
+        -------
+        tuple
+            ``(x, y, sizes)`` NumPy columns, int64 sizes; ``source`` is set
+            for an expanded layer.
+        """
+        if self.stream is not None:
+            return self.stream
+        from davinci.placement import _memory_box_bytes, layout_tree
+
+        fs, fx, fy, src = _placed(layout_tree(self._layout), self.inputs, with_source=True,
+                                  threads=self._threads, budget=_memory_box_bytes(), host=True)
+        self.source = _narrow_rows(src)
+        return fx, fy, _int64(fs)
+
+
+def _layer_feed(layer, top_variant, threads):
+    """One registered layer's feed for the on-demand extraction.
+
+    Parameters
+    ----------
+    layer : davinci.layer.Layer
+        A registered polygon layer (owner, reference or generated).
+    top_variant : int
+        The top cell's identity variant.
+    threads : int
+        The run's thread setting, for the expansion.
+
+    Returns
+    -------
+    _LayerFeed
+        As :func:`_layer_copies` would answer the layer, read on demand.
+
+    Raises
+    ------
+    NotImplementedError
+        For a layer the deep stack cannot place (:func:`_layer_copies`).
+    """
+    from davinci import _kernel
+
+    stored = _cover_rows(layer, top_variant)
+    if stored is not None:
+        # a cover's stored rows, placed here: its merge is never built
+        mult = _multiplicity(layer, stored[4])
+        if mult is None:
+            feed = _LayerFeed(None, int(stored[3].shape[0]), stored, None, layer._layout, threads)  # noqa: SLF001
+            feed.stream = feed()
+            feed.summary = _summary(feed.stream[2])
+            return feed
+        return _LayerFeed(_summary(stored[3], mult), int(stored[3].shape[0]), stored, None,
+                          layer._layout, threads)                                           # noqa: SLF001
+    x, y, sizes, ctid = _attributed(layer)
+    rows = int(sizes.shape[0])
+    sizes = _int64(sizes)
+    hx, hy, hs = _host(x), _host(y), _host(sizes)
+    starts = _kernel.port_p5_ring_starts(hs)
+    if int(starts[-1]) != hx.shape[0]:
+        raise NotImplementedError("nets: a ring stream with unused vertices")
+    hct = _host(ctid)
+    if rows == 0 or _kernel.port_p5_all_equal(hct, top_variant):
+        return _LayerFeed(_summary(hs), rows, None, (x, y, sizes), layer._layout, threads)  # noqa: SLF001
+    starts = starts[:-1]
+    inputs = _narrowed((hx, hy, starts, hs, _kernel.port_netstack_uint32(hct, name="variant")))
+    mult = _multiplicity(layer, hct)
+    if mult is None:
+        feed = _LayerFeed(None, rows, inputs, None, layer._layout, threads)                 # noqa: SLF001
+        feed.stream = feed()
+        feed.summary = _summary(feed.stream[2])
+        return feed
+    return _LayerFeed(_summary(hs, mult), rows, inputs, None, layer._layout, threads)       # noqa: SLF001
+
+
+def _layer_feeds(layers, top_ct, threads):
+    """Every layer's feed, in order (:func:`_layer_feed`).
+
+    Parameters
+    ----------
+    layers : list of davinci.layer.Layer
+        The layers, in registration order.
+    top_ct : int
+        The top cell's identity variant.
+    threads : int
+        The run's thread setting.
+
+    Returns
+    -------
+    list of _LayerFeed
+        One per layer.
+
+    Raises
+    ------
+    NotImplementedError, OverflowError, MemoryError, ValueError
+        As :func:`_layer_feed` refuses (an eager expansion included).
+    """
+    return [_layer_feed(layer, top_ct, threads) for layer in layers]  # loop-ok: layers
+
+
+def _net_components_source(feeds, links, threads):
+    """``_kernel.net_components`` over feeds read on demand (:class:`_LayerFeed`).
+
+    Parameters
+    ----------
+    feeds : list of _LayerFeed
+        One per layer, with its summary.
+    links : list of tuple
+        The declared connections, self-pairs included.
+    threads : int
+        The OpenMP team.
+
+    Returns
+    -------
+    tuple
+        ``(dense labels, stats)`` as :func:`_net_components` answers them;
+        the lane is asked from the summaries' ring total, as there.
+    """
+    from davinci import _cppgpu, _kernel
+
+    summaries = [feed.summary for feed in feeds]      # loop-ok: layers
+    budget, min_rings = _cppgpu.nets_request(sum(rings for rings, _v, _b in summaries))  # loop-ok: layers
+    dense, stats = _kernel.net_components(feeds, links, threads, lane_min_rings=min_rings,
+                                          lane_budget=budget, summaries=summaries)
+    _cppgpu.note_nets(stats)
+    return dense, stats
 
 
 def _cover_rows(layer, top_variant):
@@ -206,16 +443,18 @@ def _layer_copies(layer, top_variant, threads):
     -------
     tuple
         ``(x, y, sizes)`` -- the copies' ring stream as NumPy columns (int64
-        sizes) -- and the int64 stored row of each copy as a numpy array,
-        or None when every row is its own single copy (the stream is then
-        the layer's rows, uncopied).
+        sizes) -- and the stored row of each copy as a numpy array (int32
+        where the rows fit, :func:`_narrow_rows`), or None when every row
+        is its own single copy (the stream is then the layer's rows,
+        uncopied).
     int
         The layer's stored rows.
     tuple or None
         What the expansion read -- ``(x, y, starts, sizes, variants)`` of
-        the stored rows, views where the layer's columns allow -- so the
-        same copies can be expanded again (:class:`CopyStreams`); None when
-        the stream is the layer's rows.
+        the stored rows, views where the layer's columns allow and the
+        coordinates int32 where the stored rows fit (:func:`_narrowed`) --
+        so the same copies can be expanded again (:class:`CopyStreams`);
+        None when the stream is the layer's rows.
 
     Raises
     ------
@@ -233,7 +472,7 @@ def _layer_copies(layer, top_variant, threads):
         fs, fx, fy, src = layout_tree(layer._layout).expand(  # noqa: SLF001
             *stored, with_source=True, threads=threads, budget=_memory_box_bytes(),
             host=True)
-        return (fx, fy, _int64(fs)), _host(src), int(stored[3].shape[0]), stored
+        return (fx, fy, _int64(fs)), _narrow_rows(src), int(stored[3].shape[0]), stored
     x, y, sizes, ctid = _attributed(layer)
     rows = int(sizes.shape[0])
     sizes = _int64(sizes)
@@ -248,10 +487,154 @@ def _layer_copies(layer, top_variant, threads):
         return (x, y, sizes), None, rows, None
     starts = starts[:-1]
     tree = layout_tree(layer._layout)                # noqa: SLF001
-    inputs = (hx, hy, starts, hs, hct.astype(np.uint32))
-    fs, fx, fy, src = tree.expand(*inputs, with_source=True, threads=threads,
-                                  budget=_memory_box_bytes(), host=True)
-    return (fx, fy, _int64(fs)), _host(src), rows, inputs
+    inputs = _narrowed((hx, hy, starts, hs, _kernel.port_netstack_uint32(hct, name="variant")))
+    fs, fx, fy, src = _placed(tree, inputs, with_source=True, threads=threads,
+                              budget=_memory_box_bytes(), host=True)
+    return (fx, fy, _int64(fs)), _narrow_rows(src), rows, inputs
+
+
+def _narrow_rows(source):
+    """The stored row of each copy as int32 where the rows fit.
+
+    Parameters
+    ----------
+    source : array-like
+        The expansion's int64 stored row per copy (``PlacementTree.expand``
+        with ``with_source``).
+
+    Returns
+    -------
+    numpy.ndarray
+        The same rows as int32 -- half the bytes per copy for the whole
+        life of the extraction's record (``torn_sources``: the IHP antenna
+        deck's stack on basilisk keeps 275 M copies' rows, 2.1 GB as int64)
+        -- or as they came where a row does not fit int32.
+    """
+    from davinci import _kernel
+
+    try:
+        return _kernel.facade_column(source, np.int32)
+    except OverflowError:
+        return _host(source)
+
+
+def _narrowed(inputs):
+    """An expansion's inputs with int32 coordinates where the stored rows fit.
+
+    Parameters
+    ----------
+    inputs : tuple
+        ``(x, y, starts, sizes, variants)`` of a layer's stored rows, as
+        :func:`_layer_copies` reads them: int32 or int64 host coordinates.
+
+    Returns
+    -------
+    tuple
+        The same inputs with ``x`` and ``y`` as int32 columns when they
+        were wider and every stored coordinate fits int32; else the inputs
+        themselves.
+
+    Notes
+    -----
+    THE COPIES TAKE THE INPUTS' WIDTH. The placement tree writes a layer's
+    flat copies at the width it reads the stored rows at
+    (``PlacementTree.expand``), so a derived layer -- its columns int64 --
+    was expanded into int64 copies, 16 B a vertex where the read layers'
+    copies take 8: the IHP antenna deck's diode layer on basilisk, 165 M
+    vertices, 2.6 GB instead of 1.3. Stored rows that fit int32 do not make
+    the placed copies fit; the tree refuses a projection past the width
+    before it writes anything, and :func:`_placed` then expands the rows
+    wide again.
+    """
+    x, y = inputs[0], inputs[1]
+    if x.dtype == np.int32:
+        return inputs
+    from davinci import _kernel
+
+    try:
+        narrow = _kernel.facade_column(x, np.int32), _kernel.facade_column(y, np.int32)
+    except OverflowError:
+        return inputs
+    return (*narrow, *inputs[2:])
+
+
+def _widened(inputs):
+    """An expansion's inputs with int64 coordinates (:func:`_narrowed` undone).
+
+    Parameters
+    ----------
+    inputs : tuple
+        ``(x, y, starts, sizes, variants)``.
+
+    Returns
+    -------
+    tuple
+        The same inputs, ``x`` and ``y`` int64.
+    """
+    from davinci import _kernel
+
+    return (_kernel.port_netstack_int64(inputs[0], name="x"),
+            _kernel.port_netstack_int64(inputs[1], name="y"), *inputs[2:])
+
+
+def _placed(tree, inputs, **options):
+    """A layer's flat copies, wide again when int32 copies would not fit.
+
+    Parameters
+    ----------
+    tree : davinci._core.PlacementTree
+        The layout's placement tree.
+    inputs : tuple
+        ``(x, y, starts, sizes, variants)`` of the stored rows
+        (:func:`_narrowed`).
+    **options
+        ``PlacementTree.expand``'s keywords.
+
+    Returns
+    -------
+    tuple
+        ``tree.expand(*inputs, **options)``: the copies at the inputs'
+        width, or at int64 when the tree refused int32 copies (the flat
+        projection reaches past int32) -- the rows widened again and read as
+        before :func:`_narrowed`.
+    """
+    columns = tuple(inputs)
+    try:
+        return tree.expand(*columns, **options)
+    except OverflowError:
+        if _host(columns[0]).dtype != np.int32:
+            raise
+    return tree.expand(*_widened(columns), **options)
+
+
+def _placed_native(tree, read, threads):
+    """A layer's flat copies in compiled columns (:func:`_placed`'s native form).
+
+    Parameters
+    ----------
+    tree : davinci._core.PlacementTree
+        The layout's placement tree.
+    read : tuple or davinci._kernel.PortP5Columns
+        ``(x, y, starts, sizes, variants)`` of the stored rows.
+    threads : int
+        The run's thread setting.
+
+    Returns
+    -------
+    tuple
+        ``(x, y, sizes)`` as ``_kernel._connect_place_copies`` answers, at
+        the inputs' width or at int64 when int32 copies would not fit.
+    """
+    from davinci import _kernel
+    from davinci.placement import _memory_box_bytes
+
+    try:
+        return _kernel._connect_place_copies(tree, read, threads, _memory_box_bytes())
+    except OverflowError:
+        columns = tuple(read)
+        if _host(columns[0]).dtype != np.int32:
+            raise
+    return _kernel._connect_place_copies(tree, _widened(columns), threads, _memory_box_bytes())
 
 
 def _int64(sizes):
@@ -267,7 +650,9 @@ def _int64(sizes):
     numpy.ndarray
         The same values, int64 (no copy when they already are).
     """
-    return np.asarray(sizes).astype(np.int64, copy=False)
+    from davinci import _kernel
+
+    return _kernel.port_netstack_int64(sizes, typed=False, name="sizes")
 
 
 def _attribution_error(layer):
@@ -344,6 +729,12 @@ def flat_labels(streams, pairs, threads):
     links = sorted(set(pairs) | {(k, k) for k in range(len(streams))})  # loop-ok: layers
     dense, stats = _net_components(streams, links, threads)
     n_nets = int(stats["nets"])
+    from davinci import _kernel
+
+    if type(dense) is np.ndarray:
+        ends = _kernel.port_p5_layer_ends(streams, 0)
+        if ends is not None:
+            return [dense[a:b] for a, b in zip([0] + ends, ends)], n_nets  # loop-ok: layer views
     out, at = [], 0
     for _x, _y, sizes in streams:                    # loop-ok: layers
         n = int(sizes.shape[0])
@@ -360,8 +751,8 @@ def _rows_and_forks(dense, sources, counts, cbounds, per_copy=()):
     dense : numpy.ndarray
         int64 net per copy, all layers' copies in registration order.
     sources : list
-        Per layer: int64 stored row per copy, or None when the copies are
-        the rows themselves.
+        Per layer: the stored row per copy (int32 or int64), or None when
+        the copies are the rows themselves.
     counts : list of int
         Stored rows per layer.
     cbounds : list of int
@@ -386,6 +777,11 @@ def _rows_and_forks(dense, sources, counts, cbounds, per_copy=()):
     """
     from davinci import _kernel
 
+    # One native call answers every layer; a foreign input (a collection
+    # that is not a list, a non-ndarray column) is answered layer by layer.
+    got = _kernel.port_netstack_rows_and_forks(dense, sources, counts, cbounds, per_copy)
+    if got is not None:
+        return got
     labels, torn = [], []
     for k, src in enumerate(sources):                # loop-ok: layers
         mine = dense[cbounds[k]:cbounds[k + 1]]
@@ -393,10 +789,10 @@ def _rows_and_forks(dense, sources, counts, cbounds, per_copy=()):
             labels.append(mine)
             torn.append(_kernel.facade_sequence(counts[k], "bool"))
             continue
-        row_net, split = _kernel.port_p5_rows_and_forks(
+        chosen, split = _kernel.port_p5_stack_rows(
             mine, src, counts[k], k in per_copy)
         torn.append(split)
-        labels.append(row_net if _kernel.port_p5_all_equal(split, 0) else mine)
+        labels.append(chosen)
     return labels, _kernel.port_p5_concat(torn, boolean=True)
 
 
@@ -481,10 +877,11 @@ class CopyStreams:
             ``(x, y, sizes)`` NumPy columns, int64 sizes.
         """
         if self._held[k] is None:
-            self._held[k] = _columns(self.reader(k)())
+            read = self.reader(k, _native=True) if type(self) is CopyStreams else self.reader(k)
+            self._held[k] = _columns(read())
         return self._held[k]
 
-    def reader(self, k):
+    def reader(self, k, *, _native=False):
         """A callable answering layer ``k``'s copies, never keeping them.
 
         Parameters
@@ -526,8 +923,10 @@ class CopyStreams:
             """
             from davinci.placement import _memory_box_bytes, layout_tree
 
-            fs, fx, fy = layout_tree(layout).expand(
-                *read, threads=threads, budget=_memory_box_bytes(), host=True)
+            tree = layout_tree(layout)
+            if _native:
+                return _placed_native(tree, read, threads)
+            fs, fx, fy = _placed(tree, read, threads=threads, budget=_memory_box_bytes(), host=True)
             return fx, fy, _int64(fs)
 
         return expanded
@@ -588,7 +987,7 @@ def _torn_sources(sources, torn, counts):
     Parameters
     ----------
     sources : list
-        Per layer: int64 stored row per copy, or None.
+        Per layer: the stored row per copy (int32 or int64), or None.
     torn : numpy.ndarray
         Bool per stored row of the stack (:func:`_rows_and_forks`).
     counts : list of int
@@ -599,17 +998,13 @@ def _torn_sources(sources, torn, counts):
     dict
         Layer index to its copies' rows, for each layer with a torn row:
         a later extension (:func:`extend_stack_nets`) reads them to tell
-        whether a row is still torn once nets have merged. 8 bytes per
-        copy of a torn layer; nothing for the others.
+        whether a row is still torn once nets have merged. 4 bytes per
+        copy of a torn layer (8 where its rows do not fit int32); nothing
+        for the others.
     """
     from davinci import _kernel
 
-    out, at = {}, 0
-    for k, (src, n) in enumerate(zip(sources, counts)):  # loop-ok: layers
-        if src is not None and not _kernel.port_p5_all_equal(torn[at:at + n], 0):
-            out[k] = src
-        at += n
-    return out
+    return _kernel.port_p5_torn_sources(sources, torn, counts)
 
 
 def _first_ring_order(n_old, roots, new_roots, n_cc):
@@ -642,7 +1037,7 @@ def _first_ring_order(n_old, roots, new_roots, n_cc):
     """
     from davinci import _kernel
 
-    return _kernel.port_p5_first_ring_order(roots, new_roots, n_cc)
+    return _kernel.port_netstack_first_ring_order(roots, new_roots, n_cc)
 
 
 def extend_stack_nets(previous, layers, pairs):
@@ -695,6 +1090,7 @@ def extend_stack_nets(previous, layers, pairs):
     layers' expanded copies (:meth:`CopyStreams.extended`), so a stage of
     a growing stack merges and expands only its new layer.
     """
+    from davinci import _kernel
     from davinci._port_p5_cmds import threads as resolve_threads
 
     old_layers, old_pairs, old_labels, n_old, old_copies = previous
@@ -717,20 +1113,22 @@ def extend_stack_nets(previous, layers, pairs):
     labels, torn, sources = _relabelled(old_labels, old_copies, net_of_old,
                                         dense, cbounds, new, _covers_of(layers))
     old_bounds = _host(old_copies["bounds"])
-    counts = [int(b) - int(a) for a, b in zip(old_bounds[:-1], old_bounds[1:])] + new[2]  # loop-ok: layers
+    counts = _kernel._p5_bounds_counts(old_bounds) + new[2]
     held = old_copies["streams"].extended(layers, new[0], new[3])
     copies = _copies_record(plan, held, cbounds, dense, counts, torn, n_nets,
                             sources)
     copies["primary_rings"] = _renamed_rings(
         old_copies.get("primary_rings", {}), net_of_old)
     # the antenna totals of the earlier layers, summed into the new nets
-    # (only the layers asked as a gate or a diode; the earlier dict is
-    # emptied as it is read)
+    # (only the layers asked as a gate or a diode)
     copies["carried_layers"] = set(old_copies.get("carried_layers", ()))
+    # Reserve the result and its slot before committing the cache transfer.
+    copies["kept_totals"] = None
+    result = labels, n_nets, copies
     copies["kept_totals"] = _carried_totals(
         old_copies.get("kept_totals", {}), net_of_old, n_nets,
         copies["carried_layers"])
-    return labels, n_nets, copies
+    return result
 
 
 def _carried_totals(kept, net_of_old, n_nets, carry):
@@ -741,7 +1139,7 @@ def _carried_totals(kept, net_of_old, n_nets, carry):
     kept : dict
         Layer index to ``(area, perimeter, has_perimeter)``: int64 columns
         per EARLIER net (the perimeter None when it was not measured).
-        Emptied as it is read, so one layer's two sets at most are alive.
+        Released together once every requested reduction succeeds.
     net_of_old : numpy.ndarray
         int64 new net of each earlier net.
     n_nets : int
@@ -752,8 +1150,9 @@ def _carried_totals(kept, net_of_old, n_nets, carry):
     Returns
     -------
     dict
-        The carried layers, each column summed into its new net by the
-        compiled ``port_p5_carry_totals`` (O(earlier nets) per column).
+        The carried layers, every column summed into its new nets by one
+        compiled call (``port_netstack_carry_totals``, O(earlier nets) per
+        column); ``kept`` is emptied only once all of them succeeded.
 
     Notes
     -----
@@ -763,20 +1162,9 @@ def _carried_totals(kept, net_of_old, n_nets, carry):
     what a fresh merge would give.
     """
     from davinci import _kernel
-    from davinci._port_p5_cmds import column, host
 
-    rename = None
-    out = {}
-    for k in list(kept):  # loop-ok: layers
-        area, total_perimeter, has_perimeter = kept.pop(k)
-        if k not in carry:
-            continue
-        if rename is None:
-            rename = host(net_of_old)
-        out[k] = (column(_kernel.port_p5_carry_totals(area, rename, n_nets)),
-                  None if total_perimeter is None else
-                  column(_kernel.port_p5_carry_totals(total_perimeter, rename, n_nets)),
-                  has_perimeter)
+    out = _kernel.port_netstack_carry_totals(kept, net_of_old, n_nets, carry)
+    kept.clear()
     return out
 
 
@@ -795,16 +1183,13 @@ def _renamed_rings(primary_rings, net_of_old):
     -------
     dict
         The same entries, sharing every column but ``net``, which is
-        renamed. The rings stay valid: an extension only merges nets, and
-        a layer's merged rings do not depend on how its touching rings are
-        grouped. O(rings).
+        renamed (one compiled call over every layer's column). The rings
+        stay valid: an extension only merges nets, and a layer's merged
+        rings do not depend on how its touching rings are grouped. O(rings).
     """
     from davinci import _kernel
 
-    out = {}
-    for k, held in primary_rings.items():            # loop-ok: layers
-        out[k] = dict(held, net=_column(_kernel.port_p5_gather(net_of_old, held["net"])))
-    return out
+    return _kernel.port_netstack_gather_rings(primary_rings, net_of_old)
 
 
 def _join_new_pairs(old_streams, new_streams, n_prev, added, threads):
@@ -832,16 +1217,25 @@ def _join_new_pairs(old_streams, new_streams, n_prev, added, threads):
     dict
         Each named layer's first position in that array.
     """
-    involved = sorted({k for pair in added for k in pair})  # loop-ok: pairs
+    from davinci import _kernel
+
+    involved = _kernel._p5_involved(added)
+    if involved is None:
+        involved = sorted({k for pair in added for k in pair})  # loop-ok: foreign keys
     if not involved:
         return np.zeros(0, dtype=np.int64), {}
     joined = [old_streams.stream_once(k) if k < n_prev   # loop-ok: layers
               else new_streams[k - n_prev] for k in involved]
-    local = {k: i for i, k in enumerate(involved)}   # loop-ok: layers
-    links = [(local[a], local[b]) for a, b in added]  # loop-ok: pairs
+    links = _kernel._p5_local_links(involved, added)
+    if links is None:
+        local = {k: i for i, k in enumerate(involved)}  # loop-ok: foreign keys
+        links = [(local[a], local[b]) for a, b in added]  # loop-ok: declarations
     sub, _stats = _net_components(joined, links, threads)
+    ends = _kernel.port_p5_layer_ends(joined, 0)
+    if ends is not None:
+        return sub, dict(zip(involved, [0] + ends))
     sub_at, at = {}, 0
-    for k, stream in zip(involved, joined):          # loop-ok: layers
+    for k, stream in zip(involved, joined):          # loop-ok: foreign streams
         sub_at[k] = at
         at += int(stream[2].shape[0])
     return sub, sub_at
@@ -928,12 +1322,25 @@ def _relabelled(old_labels, old_copies, net_of_old, dense, cbounds, new,
     per copy here too, earlier or new, exactly as :func:`stack_nets` answers
     it: its stored rows are not the rows its product readers see, so none
     of them is ever whole.
+
+    ONE CALL. ``_kernel.port_netstack_relabel`` answers every layer, earlier
+    and new, in layer order: the renaming gather, the row answer and the one
+    torn column (no per-layer flag column, no concatenation). Inputs outside
+    its ordinary shapes are answered by the layer loop below.
     """
     old_cb, old_sources = old_copies["cbounds"], old_copies["torn_sources"]
     from davinci import _kernel
 
     old_bounds = _host(old_copies["bounds"])
-    old_counts = [int(b) - int(a) for a, b in zip(old_bounds[:-1], old_bounds[1:])]  # loop-ok: layers
+    old_counts = _kernel._p5_bounds_counts(old_bounds)
+    # One native call answers every layer in order; a foreign input (a label
+    # object that runs code when read, a collection that is not a list) is
+    # answered layer by layer, each layer finished before the next is read.
+    got = _kernel.port_netstack_relabel(
+        old_labels, old_sources, old_counts, old_cb, net_of_old, dense,
+        new[1], new[2], cbounds, covers)
+    if got is not None:
+        return got
     labels, torn, sources = [], [], {}
     for k, lab in enumerate(old_labels):             # loop-ok: layers
         if k not in old_sources:
@@ -1019,19 +1426,27 @@ def stack_nets(layers, pairs, *, strict=False):
     # taken" and hide it (a CPU run never reads the setting)
     _check_device_threshold()
     try:
-        streams, sources, counts, inputs = _expand_layers(
-            layers, int(plan["ident"][int(plan["top"])]), threads)
+        feeds = _layer_feeds(layers, int(plan["ident"][int(plan["top"])]), threads)
         links = sorted(set(pairs) | {(k, k) for k in range(len(layers))})  # loop-ok: layers
-        dense, stats = _net_components(streams, links, threads)
+        # THE STREAMS ARE READ ON DEMAND: each layer's copies are expanded
+        # just before its first join and dropped after its last
+        dense, stats = _net_components_source(feeds, links, threads)
     except (NotImplementedError, OverflowError, MemoryError, ValueError):
         if strict:
             raise
         return None
     n_nets = int(stats["nets"])
-    cbounds = _copy_bounds([0], streams)
+    cbounds = [0]
+    for feed in feeds:                                # loop-ok: layers
+        cbounds.append(cbounds[-1] + feed.summary[0])
+        if feed.inputs is not None and feed.source is None:
+            # every layer has its self pair, so the extraction read every layer
+            raise RuntimeError("nets: a layer the extraction never read")
+    sources = [feed.source for feed in feeds]         # loop-ok: layers
+    counts = [feed.rows for feed in feeds]            # loop-ok: layers
     labels, torn = _rows_and_forks(dense, sources, counts, cbounds, _covers_of(layers))
     # THE EXPANDED COPIES ARE NOT KEPT: each is expanded again when read
-    held = CopyStreams(layers, streams, inputs, threads)
+    held = CopyStreams(layers, [feed.stream for feed in feeds], [feed.inputs for feed in feeds], threads)  # loop-ok: layers
     copies = _copies_record(plan, held, cbounds, dense, counts, torn, n_nets,
                             _torn_sources(sources, torn, counts))
     return labels, n_nets, copies
@@ -1084,6 +1499,13 @@ def _copy_bounds(start, streams):
     list of int
         ``start`` with one bound more per stream.
     """
+    from davinci import _kernel
+
+    if type(start) is list and start:
+        ends = _kernel.port_p5_layer_ends(streams, start[-1])
+        if ends is not None:
+            start.extend(ends)
+            return start
     for _x, _y, sizes in streams:                    # loop-ok: layers
         start.append(start[-1] + int(sizes.shape[0]))
     return start
@@ -1183,13 +1605,15 @@ class NetRegion:
         self._merged = None
         self.origin = origin
 
-    def merged(self, key):
+    def merged(self, key, *, owned=False):
         """The merged region and the net of each of its polygons, built once.
 
         Parameters
         ----------
         key : int
             The region's layer key (``layer << 16 | datatype``).
+        owned : bool, optional
+            Return the stored label handle to the next distance command.
 
         Returns
         -------
@@ -1218,6 +1642,8 @@ class NetRegion:
             # A REFUSAL IS KEPT as an answer: False, never retried
             self._merged = False if region is None else (region, _column(polygon_nets))
             self._rings = None
+        if owned and self._merged:
+            return self._merged
         return (self._merged[0], _host(self._merged[1])) if self._merged else None
 
 

@@ -43,10 +43,14 @@ element of an array is a row of the lattice table, not of this one.)
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import _StorageTable, _bind_array, _storage_columns, _storage_length
 
 
-class InteractionArray:
+_COLUMNS = ("pid_1", "pid_2")
+
+
+@_storage_columns(None, *_COLUMNS)
+class InteractionArray(_StorageTable):
     """Interacting polygon pairs, as columns. One row per pair.
 
         ia = layer.polygon_interactions_array
@@ -59,7 +63,7 @@ class InteractionArray:
     stored polygon already carries its own.
     """
 
-    __slots__ = ("pid_1", "pid_2")
+    __slots__ = _COLUMNS
 
     def __init__(self, pid_1, pid_2):
         """Bind the pair columns.
@@ -71,8 +75,7 @@ class InteractionArray:
             the layer's PolygonArray, NOT any flattened projection of
             it.
         """
-        self.pid_1 = native_column(pid_1)
-        self.pid_2 = native_column(pid_2)
+        _bind_array(self, InteractionArray, (pid_1, pid_2), (1, 1))
 
     @property
     def size(self) -> int:
@@ -83,7 +86,7 @@ class InteractionArray:
         int
             Rows in the array.
         """
-        return int(self.pid_1.shape[0])
+        return _storage_length(self, "pid_1")
 
     def __len__(self) -> int:
         """Row count.

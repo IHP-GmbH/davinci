@@ -58,6 +58,42 @@ struct RingSpan {
     uint64_t vertices = 0;
 };
 
+/// Rings with more vertices than this get an edge index when a layer is
+/// prepared; below it a pair of rings is tested edge against edge.
+constexpr uint64_t kIndexedRingVertices = 32;
+
+/// What an extraction knows of a layer BEFORE its rings are read: its ring
+/// count (every ring's position in the labels), its vertices and the vertices
+/// of the rings an edge index would hold (`estimate_host_bytes`, the device
+/// admission). `summarize` takes it from a span, O(rings).
+struct LayerSummary {
+    uint64_t rings = 0;
+    uint64_t vertices = 0;
+    uint64_t banded_edges = 0;  ///< vertices of the rings past kIndexedRingVertices
+};
+LayerSummary summarize(const RingSpan& span);
+
+/// A stack read ON DEMAND. `acquire(ctx, k, out)` fills layer k's span and is
+/// called just before the layer's first join; `release(ctx, k)` follows its
+/// last join, so a chain stack (diffusion - contact - metal1 - ...) holds the
+/// spans of two or three layers at a time instead of every layer's -- the deep
+/// extraction's expanded copies, 10.9 GiB for the 26 layers of the IHP deck's
+/// stack on basilisk, were held through all 52 joins. `summaries` (one per
+/// layer, known upfront) fix the labels' positions and the join order; a span
+/// acquired must hold exactly summaries[k].rings rings (std::invalid_argument).
+/// `acquire` answers false when the layer cannot be read; the extraction then
+/// throws std::runtime_error (the caller keeps why). Every span acquired is
+/// released before the call returns, on an exception too. The device path
+/// needs the whole stack at once: when the lane admits the stack (an estimate
+/// from the summaries), every layer is acquired before it is uploaded.
+struct LayerSource {
+    void* ctx = nullptr;
+    const LayerSummary* summaries = nullptr;
+    size_t layers = 0;
+    bool (*acquire)(void* ctx, uint32_t k, RingSpan* out) = nullptr;
+    void (*release)(void* ctx, uint32_t k) = nullptr;
+};
+
 /// What one extraction did, for the caller's report. `exact_tests` and
 /// `touching_pairs` depend on the thread schedule (a pair already joined
 /// earlier in the same join is skipped, and a positive test may find two rings
@@ -73,6 +109,7 @@ struct NetComponentStats {
     uint64_t device_joins = 0;     ///< joins the device lane answered (the rest ran here)
     double device_stack_seconds = 0.0;  ///< preparing and uploading the stack for the device
     double device_join_seconds = 0.0;   ///< the device's joins, their transfers included
+    double device_startup_seconds = 0.0;  ///< the lane's start-up this call paid (opening the device)
     double host_join_seconds = 0.0;     ///< everything else of the joins: host joins, unions, flattening
     double prepare_seconds = 0;    ///< wall time preparing layers (boxes, trees, edge indexes)
     double join_seconds = 0;       ///< wall time in the host's parallel searches and their unions
@@ -91,6 +128,13 @@ struct NetLaneOptions {
     /// milliseconds a join, more than such a join takes here (measured on a laptop GPU:
     /// 3,000-14,000-ring self joins of a captured 26-layer stack took 5-7 ms each there).
     int64_t min_join_rings = 16384;
+    /// The host bytes the caller's own host path would hold instead of this work (a relation's
+    /// CPU relation), which an automatic run's admission compares the device path with; -1
+    /// (the default): the extraction's host join, estimated from the ring sizes.
+    int64_t host_path_bytes = -1;
+    /// Host bytes the caller holds for the device path beside the stack (a relation's int32
+    /// columns), added to the device path's estimate.
+    int64_t caller_device_bytes = 0;
 };
 
 /// Label every ring of the stack with its net.
@@ -121,6 +165,41 @@ void net_components(const std::vector<RingSpan>& layers,
                     const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
                     int threads, int64_t* component, NetComponentStats& stats,
                     const NetLaneOptions& lane = NetLaneOptions());
+
+/// The same extraction over a stack read on demand (LayerSource): the labels,
+/// the stats and the refusals are those of the span form over the same rings.
+void net_components(const LayerSource& source,
+                    const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
+                    int threads, int64_t* component, NetComponentStats& stats,
+                    const NetLaneOptions& lane = NetLaneOptions());
+
+/// THE RING PAIRS OF TWO LAYERS THAT SHARE A POINT, on the device lane: the extraction's one
+/// cross join (`first` against `second`) run on its device path -- the same exact test as
+/// every join here (closed outlines meet, or one ring holds the other's first vertex), the
+/// pairs the device leaves undecided and the query rings it leaves whole finished on the host.
+/// EVERY PAIR THE DEVICE DECIDED IS RE-DERIVED on the host with that test before the answer
+/// counts; one it does not confirm rejects the answer (counted, warned once).
+/// True with `pairs` = every meeting pair as (ring of `first`, ring of `second`), in each
+/// layer's own ring numbering, in no particular order (a pair at most once from the device,
+/// though callers should not rely on it); false with `pairs` empty when the device did not
+/// answer -- `lane.min_rings` 0, fewer rings than `lane.min_rings` or `lane.min_join_rings` over
+/// both layers, an empty layer, a coordinate outside the device's +-2^29 window, the lane not
+/// configured or declining (admission, memory, a device failure) -- the caller then answers on
+/// the CPU. A ring of size 0 meets nothing. Validates the sizes as `net_components` does (the
+/// same exceptions). `stats` is filled as for one extraction of one device join.
+/// O(vertices) host work for the stack plus the device's join and the host's re-derivation
+/// (one exact test per device pair).
+/// `classes` (optional) receives, per pair in `pairs`' order, HOW the two rings share a point
+/// (the host's re-derivation already decides it): kOutlinesMeet, else kSecondHoldsFirst (the
+/// `second` ring holds the `first` ring's first vertex) and/or kFirstHoldsSecond (the `first`
+/// ring holds the `second` ring's first vertex) -- what a caller needs to tell, between
+/// polygons of several rings, a point shared from a polygon lying in another's hole.
+bool device_meeting_pairs(const RingSpan& first, const RingSpan& second, int threads, const NetLaneOptions& lane,
+                          std::vector<std::pair<uint32_t, uint32_t>>& pairs, NetComponentStats& stats,
+                          std::vector<uint8_t>* classes = nullptr);
+
+/// The classes of a meeting ring pair (device_meeting_pairs' `classes`), as bits.
+constexpr uint8_t kOutlinesMeet = 1, kSecondHoldsFirst = 2, kFirstHoldsSecond = 4;
 
 /// Passes of the layers' preparation long enough for a thread team, since the process began
 /// (one thread per 65,536 rings asked, checks::detail::kTeamGrain). Tests only.

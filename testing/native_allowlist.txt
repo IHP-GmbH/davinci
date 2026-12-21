@@ -36,6 +36,7 @@ davinci.cmdscope # Thread-local command metadata and resource readings.
 davinci.heap # Process memory diagnostics and native allocator calls.
 davinci.machine # Process resource discovery, with no engine data.
 davinci._version # Package version constant.
+davinci._kernelparts # Import machinery: finds davinci._kernel's parts in its shared object.
 davinci._native_guard # Diagnostic guard and function-call counters.
 davinci._cppbent # Native dispatch, handles, metadata or facade wrapping.
 davinci._cppboxes # Native dispatch, handles, metadata or facade wrapping.

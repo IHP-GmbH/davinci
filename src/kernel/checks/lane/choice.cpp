@@ -167,7 +167,10 @@ ChoiceMeasurement time_calls(Run run, int repeats = 3) {
 
 // Measure the real positive-check pipeline with exactly the same options and input on
 // CPU and device; sorting is outside the timer. Requires a selected trial for device. O(check).
-ChoiceMeasurement measure_space(int threads, bool device, bool small, int repeats = 3, bool dense = false) {
+// `keep_answer` false (a run fitting its CPU lines, which needs only the row count): no sorted
+// copies of the rows, which on the output-heavy point would triple the call's peak memory.
+ChoiceMeasurement measure_space(int threads, bool device, bool small, int repeats = 3, bool dense = false,
+                                bool keep_answer = true) {
     const BoxLayer layer = make_boxes(262144 / calibration_divisor() / ((small || dense) ? 4 : 1));
     checks::EdgeSpan span;
     span.edges = layer.rows.data();
@@ -181,7 +184,8 @@ ChoiceMeasurement measure_space(int threads, bool device, bool small, int repeat
     options.threads = threads;
     options.lane_budget_bytes = device ? (std::int64_t{1} << 30) : 0;
     options.lane_min_edges = 0;
-    return time_calls([&](double& seconds, bool& answered) {
+    std::int64_t rows = -1;
+    auto measured = time_calls([&](double& seconds, bool& answered) {
         const auto before = counters();
         checks::PositiveResult result;
         const auto began = std::chrono::steady_clock::now();
@@ -190,8 +194,11 @@ ChoiceMeasurement measure_space(int threads, bool device, bool small, int repeat
         const auto after = counters();
         answered = !device || (after.device_decided_calls > before.device_decided_calls &&
                                after.rejected_answers == before.rejected_answers);
-        return canonical_rows(result);
+        if (rows < 0) rows = result.rows;
+        return keep_answer ? canonical_rows(result) : std::vector<std::int64_t>();
     }, repeats);
+    measured.rows = rows;
+    return measured;
 }
 
 // Measure cppnets' C++ entry point on the same two-layer stack; dense labels compare
@@ -236,7 +243,8 @@ std::string cpu_model() {
     std::ifstream in("/proc/cpuinfo");
     std::string line;
     while (std::getline(in, line))
-        if (line.find("model name") == 0 || line.find("Hardware") == 0) return line;
+        // a prefix test that C++17 compiles (the tests build this file as C++17)
+        if (line.compare(0, 10, "model name") == 0 || line.compare(0, 8, "Hardware") == 0) return line;
     return "unknown CPU";
 }
 
@@ -294,9 +302,11 @@ std::string reference_fingerprint(bool with_affinity = true) {
     return search.id + "|affinity=" + mask;
 }
 
-// Marker counts come from canonical engine rows; net labels are not markers. O(1).
+// Marker counts are the engine's rows (the first call's); net labels are not markers. O(1).
 double marker_count(Op op, const ChoiceMeasurement& measured) {
-    return op == Op::Space ? static_cast<double>(measured.answer.size() / 8) : 0;
+    if (op != Op::Space) return 0;
+    return static_cast<double>(measured.rows >= 0 ? measured.rows
+                                                  : static_cast<std::int64_t>(measured.answer.size() / 8));
 }
 
 // Validate additional cache evidence even for refused devices. O(1).
@@ -450,7 +460,7 @@ std::map<std::string, CpuTiming> cpu_cost_cache;
 
 // Team/mask-specific CPU costs are separate from all device records. Atomic replacement
 // needs no long calibration lock: simultaneous workers publish equivalent measurements.
-void write_cpu(const CacheDirectory& cache, const std::string& key, CpuTiming timing) {
+void write_cpu(const CacheDirectory& cache, const std::string& key, const CpuTiming& timing) {
     if (key.empty()) return;
     cpu_cost_cache[key] = timing;
     if (!cache) return;
@@ -490,9 +500,12 @@ CpuTiming cpu_for_run(Op op, int threads, const CacheDirectory& cache, const std
     CpuTiming timing;
     if (!read_cpu(cache, key, timing)) {
         const auto began = std::chrono::steady_clock::now();
-        const auto large = op == Op::Space ? measure_space(threads, false, false, 1) : measure_nets(threads, false, false, 1);
-        const auto small = op == Op::Space ? measure_space(threads, false, true, 1) : measure_nets(threads, false, true, 1);
-        const auto dense = op == Op::Space ? measure_space(threads, false, false, 1, true) : large;
+        // a run's own fit needs the times and the row counts only: no sorted copies of the rows
+        const auto large = op == Op::Space ? measure_space(threads, false, false, 1, false, false)
+                                           : measure_nets(threads, false, false, 1);
+        const auto small = op == Op::Space ? measure_space(threads, false, true, 1, false, false)
+                                           : measure_nets(threads, false, true, 1);
+        const auto dense = op == Op::Space ? measure_space(threads, false, false, 1, true, false) : large;
         timing = {large.seconds, small.seconds, dense.seconds,
                   marker_count(op, small), marker_count(op, large), marker_count(op, dense)};
         measurement_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
@@ -511,7 +524,7 @@ void publish_manifest(const CacheDirectory& cache, const std::string& key,
     for (const auto& d : candidates)
         body << d.platform_index << ' ' << d.device_index << ' ' << std::quoted(d.platform) << ' '
              << std::quoted(d.name) << ' ' << std::quoted(d.driver) << ' ' << std::quoted(d.pci) << ' '
-             << std::quoted(d.platform_version) << ' ' << std::quoted(d.build_options) << '\n';
+             << std::quoted(d.platform_version) << ' ' << std::quoted(d.build_options) << ' ' << d.route << '\n';
     const auto payload = body.str();
     std::string reason;
     if (cache_trusted(cache, manifest_name(key), reason))
@@ -562,7 +575,8 @@ std::string describe(Op op, const std::vector<DeviceIdentity>& candidates, const
     if (op == Op::Space) text << "; dense CPU " << values.dense_cpu << " s; calibration markers="
                              << values.small_markers << ',' << values.markers << ',' << values.dense_markers;
     for (std::size_t i = 0; i < candidates.size(); ++i)
-        text << "; " << candidates[i].name << " [" << candidates[i].pci << "] " << values.devices[i].seconds
+        text << "; " << candidates[i].platform << " / " << candidates[i].name << " [" << candidates[i].pci << "] "
+             << values.devices[i].seconds
              << " s (small " << values.devices[i].small << " s; startup " << values.devices[i].startup
              << " s; dense " << values.devices[i].dense << " s) " << (values.devices[i].exact ? "exact" : values.devices[i].reason);
     text << "; " << origin;
@@ -575,7 +589,7 @@ std::string describe(Op op, const std::vector<DeviceIdentity>& candidates, const
 OperationChoice measured_choice(Op op, const std::vector<DeviceIdentity>& candidates,
                                 Measurements values, const std::string& origin, bool forced) {
     if (forced) values.chosen = values.devices[0].exact ? 0 : -1;
-    OperationChoice choice{values.chosen, describe(op, candidates, values, origin, forced), {}};
+    OperationChoice choice{values.chosen, describe(op, candidates, values, origin, forced), {}, {}, {}};
     for (std::size_t i = 0; i < values.devices.size(); ++i)
         if (!values.devices[i].exact) choice.rejected.push_back(i);
     choice.identities = candidates;
@@ -608,6 +622,115 @@ std::string DeviceIdentity::key() const {
     return platform + " / " + platform_version + " / " + name + " / " + driver + " / " + build_options + " / " +
            (pci.empty() ? std::to_string(platform_index) + ":" + std::to_string(device_index) : pci);
 }
+
+namespace {
+// DAVINCI_GPU_ROUTE read: whether it names `route`, and whether it offers every route (unset,
+// empty or "auto" among its tokens). O(text).
+struct RouteFilter {
+    bool every = false, named = false;
+};
+// The merges' or the two-layer checks' device work named by a token (merge_work_named,
+// two_layer_named): not a route, so a filter of these tokens alone offers every route.
+bool is_merge_token(const std::string& token) {
+    return token == "merges" || token == "clusters" || token == "union" || token == "two_layer" ||
+           token == "width" || token == "distance" || token == "net_checks" || token == "relations";
+}
+
+RouteFilter read_route_filter(int route) {
+    const char* given = std::getenv("DAVINCI_GPU_ROUTE");
+    const std::string text = given == nullptr ? std::string() : lower(given);
+    RouteFilter filter;
+    filter.every = text.find_first_not_of(" \t") == std::string::npos;
+    bool merge_tokens_only = !filter.every;
+    std::istringstream tokens(text);
+    std::string token;
+    while (std::getline(tokens, token, ',')) {
+        const auto start = token.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        token = token.substr(start, token.find_last_not_of(" \t\r\n") - start + 1);
+        merge_tokens_only &= is_merge_token(token);
+        filter.every |= token == "auto";
+        static const std::pair<const char*, int> kNames[] = {
+            {"opencl", 1}, {"1", 1}, {"cuda", 2}, {"2", 2}, {"cuda-uvm", 3}, {"3", 3}, {"tandem", 4}, {"4", 4},
+            {"opencl-cpu", 5}, {"5", 5}, {"cpu", 6}, {"6", 6}};
+        for (const auto& [name, number] : kNames)
+            filter.named |= token == name && number == route;
+    }
+    filter.every |= merge_tokens_only;
+    return filter;
+}
+}  // namespace
+
+bool merge_work_named(MergeWork work) {
+    const char* given = std::getenv("DAVINCI_GPU_ROUTE");
+    if (given == nullptr) return false;
+    std::istringstream tokens(lower(given));
+    std::string token;
+    while (std::getline(tokens, token, ',')) {
+        const auto start = token.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        token = token.substr(start, token.find_last_not_of(" \t\r\n") - start + 1);
+        if (token == "merges" || token == (work == MergeWork::Clusters ? "clusters" : "union")) return true;
+    }
+    return false;
+}
+
+namespace {
+// Whether DAVINCI_GPU_ROUTE holds `token` or "distance". O(text).
+bool distance_token_named(const char* wanted) {
+    const char* given = std::getenv("DAVINCI_GPU_ROUTE");
+    if (given == nullptr) return false;
+    std::istringstream tokens(lower(given));
+    std::string token;
+    while (std::getline(tokens, token, ',')) {
+        const auto start = token.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        token = token.substr(start, token.find_last_not_of(" \t\r\n") - start + 1);
+        if (token == wanted || token == "distance") return true;
+    }
+    return false;
+}
+}  // namespace
+
+bool two_layer_named() { return distance_token_named("two_layer"); }
+
+bool own_polygon_named() { return distance_token_named("width"); }
+
+bool net_checks_named() {
+    const char* given = std::getenv("DAVINCI_GPU_ROUTE");
+    if (given == nullptr) return false;
+    std::istringstream tokens(lower(given));
+    std::string token;
+    while (std::getline(tokens, token, ',')) {
+        const auto start = token.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        if (token.substr(start, token.find_last_not_of(" \t\r\n") - start + 1) == "net_checks") return true;
+    }
+    return false;
+}
+
+bool relations_named() {
+    const char* given = std::getenv("DAVINCI_GPU_ROUTE");
+    if (given == nullptr) return false;
+    std::istringstream tokens(lower(given));
+    std::string token;
+    while (std::getline(tokens, token, ',')) {
+        const auto start = token.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        if (token.substr(start, token.find_last_not_of(" \t\r\n") - start + 1) == "relations") return true;
+    }
+    return false;
+}
+
+bool route_allowed(int route) {
+    // an identity of no known route (one made by hand, not by the lane's enumeration) is never
+    // filtered out
+    if (route <= 0) return true;
+    const RouteFilter filter = read_route_filter(route);
+    return filter.every || filter.named;
+}
+
+bool route_named(int route) { return read_route_filter(route).named; }
 
 // Match comma-separated tokens without accepting trailing junk in index/PCI forms. O(text).
 bool selector_matches(const std::string& selector, const DeviceIdentity& device) {
@@ -649,10 +772,10 @@ OperationChoice choose_operation(Op op, const std::vector<DeviceIdentity>& candi
                                  const std::function<bool(std::size_t, std::string&)>& activate,
                                  const std::function<double(std::size_t)>& startup) {
     const std::string name = op == Op::Space ? "space" : "nets";
-    if (candidates.empty()) return {-1, name + ": cpu; no device meets the operation's requirements", {}};
+    if (candidates.empty()) return {-1, name + ": cpu; no device meets the operation's requirements", {}, {}, {}};
     if (test_mode) {
         return {0, name + ": " + candidates[0].platform + " / " + candidates[0].name +
-                   "; first compatible device (test mode)" + "; not calibrated", {}};
+                   "; first compatible device (test mode)" + "; not calibrated", {}, {}, {}};
     }
     const auto reference = reference_fingerprint();
     const std::string base_key = base_key_for(op, source, threads);
@@ -737,16 +860,25 @@ OperationChoice choose_operation(Op op, const std::vector<DeviceIdentity>& candi
 }
 
 // Read device evidence first; only eligible evidence can trigger CPU fitting. No driver.
+// The report says which case a CPU answer is: kNoDeviceEvidence when no device was ever
+// measured for this engine build (the interface then measures once, in a child process),
+// otherwise why the evidence there is not usable.
 OperationChoice cached_operation(Op op, const std::string& source, const std::string& directory,
                                  int threads, const std::string& selector) {
     OperationChoice none;
-    none.report = std::string(op == Op::Space ? "space: " : "nets: ") +
-                  "cpu; no current measured run costs; explicit calibration required";
+    const std::string name = op == Op::Space ? "space: " : "nets: ";
+    none.report = name + "cpu; " + kNoDeviceEvidence;
     const auto base = device_key_for(op, source);
-    if (base.empty()) return none;
+    if (base.empty()) {
+        none.report = name + "cpu; device evidence unavailable: the loaded image has no GNU build-id";
+        return none;
+    }
     std::string reason;
     const auto cache = prepare_cache(directory, reason);
-    if (!cache) return none;
+    if (!cache) {
+        none.report = name + "cpu; device evidence unavailable: " + (reason.empty() ? "no cache directory" : reason);
+        return none;
+    }
     std::istringstream manifest(read_private_cache(cache, manifest_name(base), 65536, reason));
     uint64_t checksum;
     if (!(manifest >> checksum)) return none;
@@ -760,24 +892,32 @@ OperationChoice cached_operation(Op op, const std::string& source, const std::st
     for (auto& d : candidates) {
         if (!(data >> d.platform_index >> d.device_index >> std::quoted(d.platform) >> std::quoted(d.name)
               >> std::quoted(d.driver) >> std::quoted(d.pci) >> std::quoted(d.platform_version)
-              >> std::quoted(d.build_options))) return none;
+              >> std::quoted(d.build_options) >> d.route)) return none;
     }
     data >> std::ws;
     if (!data.eof()) return none;
     Measurements values;
-    bool eligible = false;
+    bool eligible = false, measured = false;
     for (const auto& candidate : candidates) {
         Timing timing;
         if (!read_device(cache, base, candidate, timing)) {
             timing = Timing{};
             timing.reason = "missing device evidence";
+        } else {
+            measured = true;
         }
-        eligible |= timing.exact && selector_matches(selector, candidate);
+        eligible |= timing.exact && selector_matches(selector, candidate) && route_allowed(candidate.route);
         values.devices.push_back(timing);
     }
-    if (!eligible) return none;
+    if (!eligible) {
+        if (measured) none.report = name + "cpu; no eligible device evidence (no exact device, or none selected)";
+        return none;
+    }
     const auto cpu_key = base_key_for(op, source, threads);
-    if (cpu_key.empty()) return none;
+    if (cpu_key.empty()) {
+        none.report = name + "cpu; device evidence unavailable: the CPU affinity cannot be read";
+        return none;
+    }
     double measurement_seconds = 0;
     const auto cpu = cpu_for_run(op, threads, cache, cpu_key, measurement_seconds);
     values.cpu = cpu.large;
@@ -792,7 +932,7 @@ OperationChoice cached_operation(Op op, const std::string& source, const std::st
            << measurement_seconds << " s (" << (measurement_seconds > 0 ? (op == Op::Space ? "three in-process calls" : "two in-process calls") : "cached team/mask") << ")";
     auto result = measured_choice(op, candidates, values, origin.str(), false);
     for (size_t i = 0; i < candidates.size(); ++i)
-        if (!selector_matches(selector, candidates[i]) &&
+        if ((!selector_matches(selector, candidates[i]) || !route_allowed(candidates[i].route)) &&
             std::find(result.rejected.begin(), result.rejected.end(), i) == result.rejected.end())
             result.rejected.push_back(i);
     return result;

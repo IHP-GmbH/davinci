@@ -82,9 +82,9 @@ silently run on the outlines of polygons.
 """
 from __future__ import annotations
 
+from davinci._kernel import (ReadColumnSlot, _P3Column, _PinnedColumn, _layer_fields,
+                             _layer_index_handle, _layer_slot_names)
 from davinci._command_bodies import layer as _layer_bodies
-
-import numpy as np
 
 __all__ = ["Layer", "PolygonArray",
            "EdgeArray", "EdgePairArray", "TextArray", "LAYER_TYPES",
@@ -110,6 +110,7 @@ from davinci.interactions import InteractionMapMixin  # noqa: E402
 from davinci.selects import RowSelectsMixin  # noqa: E402
 from davinci.splitsel import SelectSplitMixin  # noqa: E402
 from davinci.rawreport import RawReportMixin  # noqa: E402
+from davinci.store import LayerStore  # noqa: E402
 
 LAYER_TYPES = ("polygon", "edge", "edge_pair", "text",
                "polygon_ref", "edge_ref", "edge_pair_ref", "text_ref")
@@ -166,7 +167,9 @@ def _host_array(column):
     numpy.ndarray
         The values, without a copy where the column is one already.
     """
-    return np.asarray(column)
+    from davinci._kernel import _layer_export
+
+    return _layer_export(column)
 
 
 # THE FLAT WEIGHTING, split out on 2026-09-04 to stay under the
@@ -178,7 +181,7 @@ from davinci.flatweight import (flat_multiplicity,  # noqa: E402
                                 weighted_flat_totals)
 
 
-def _take_rows(col, idx, ix):
+def _take_rows(col, idx, ix, *, _native=False):
     """One column of a per-row table, restricted to some rows.
 
     Parameters
@@ -196,9 +199,9 @@ def _take_rows(col, idx, ix):
     numpy.ndarray or None
         The column's rows, at its own width.
     """
-    from davinci._kernel import facade_column
+    from davinci._kernel import _layer_take
 
-    return None if col is None else facade_column(col, rows=ix)
+    return _layer_take(col, ix, native=_native)
 
 
 def _gather_polygons(cols, idx, base=None):
@@ -227,13 +230,13 @@ def _gather_polygons(cols, idx, base=None):
     """
     if cols is None:
         return None
-    ix = np.asarray(idx)
-    out = PolygonArray(_take_rows(cols.cell_trans_id, idx, ix),
-                       _take_rows(cols.vertex_count, idx, ix),
-                       _take_rows(cols._ortho, idx, ix),
-                       _take_rows(cols._ring, idx, ix))
+    from functools import partial
+    from davinci._kernel import _layer_polygon_columns, _layer_projection_rows
+
+    idx = _layer_projection_rows(idx)
+    out = PolygonArray(*_layer_polygon_columns(cols, idx))
     if cols._facts is not None:
-        out.defer_facts(lambda: _gather_polygon_facts(cols, idx, ix, base))
+        out.defer_facts(partial(_gather_polygon_facts, cols, idx, idx, base))
     return out
 
 
@@ -245,11 +248,9 @@ def _gather_polygon_facts(cols, idx, ix, base):
     tuple of numpy.ndarray
         Native-backed orthogonal and repeated-vertex flags.
     """
-    from davinci._kernel import facade_gather_rings
+    from davinci._kernel import _layer_selected_facts
 
-    if base is None:
-        return _take_rows(cols.ortho, idx, ix), _take_rows(cols.ring, idx, ix)
-    return _facts_of_columns(*facade_gather_rings(base.x, base.y, base.sizes, ix))
+    return _layer_selected_facts(cols, ix, base)
 
 
 def _polygon_facts(ref):
@@ -271,18 +272,17 @@ def _polygon_facts(ref):
         When the layer is gone -- its vertices with it.
     """
     layer = ref()
-    if layer is None or layer._x is None:
+    if layer is None or layer._buffer_x is None:
         # NEVER FROM FREED MEMORY: a read layer's vertices view the
         # engine's buffers, which a dropped or forgotten layer no longer
         # owns -- the same rule `_invalidate` enforces for every accessor.
         raise RuntimeError(
             "polygon facts asked of a layer that is gone or was forgotten "
             "-- read them from a live layer")
-    return _facts_of_columns(layer._x, layer._y, layer._sizes,
-                             layer._offsets)
+    return _facts_of_columns(layer._buffer_x, layer._buffer_y, layer._buffer_sizes, None, _native=True)
 
 
-def _facts_of_columns(x, y, sizes, off):
+def _facts_of_columns(x, y, sizes, off, *, _native=False):
     """Compute polygon flags in one compiled column call.
 
     Returns
@@ -290,9 +290,9 @@ def _facts_of_columns(x, y, sizes, off):
     tuple of numpy.ndarray
         Orthogonal-edge and repeated-vertex flags backed by native buffers.
     """
-    from davinci._kernel import facade_polygon_facts
+    from davinci._kernel import _layer_facts
 
-    return facade_polygon_facts(x, y, sizes)
+    return _layer_facts(x, y, sizes, native=_native)
 
 
 def layer_state_names(cls=None):
@@ -322,7 +322,7 @@ def layer_state_names(cls=None):
     held = {slot: name for name, slot in _CLAIMED_IDS.items()}
     names = ["_layout"]
     for klass in (cls or Layer).__mro__:  # loop-ok: class chain
-        for slot in getattr(klass, "__slots__", ()):  # loop-ok: slot names
+        for slot in _layer_slot_names(klass):  # loop-ok: slot names
             name = held.get(slot, slot)
             if name not in names and name not in ("__weakref__",
                                                   "_claim_store"):
@@ -413,7 +413,9 @@ def _is_narrow(column) -> bool:
         True for an int32 column, read from its dtype without touching
         its values.
     """
-    return column is not None and str(column.dtype) == "int32"
+    from davinci._kernel import _layer_narrow
+
+    return _layer_narrow(column)
 
 
 def _widened(column):
@@ -430,9 +432,9 @@ def _widened(column):
         The column at int64. 8 bytes per value; exact, since every int32
         value is an int64 one.
     """
-    from davinci._kernel import facade_column
+    from davinci._kernel import _layer_wide
 
-    return facade_column(column, "int64")
+    return _layer_wide(column)
 
 
 def _run_promoted(layout) -> bool:
@@ -519,14 +521,9 @@ def _record_at_run_width(record) -> None:
     reservation (``ReservedLayer``) is left alone: its columns do not
     exist yet, and they are built at the run's width when first read.
     """
-    from davinci.store import StoredLayer
+    from davinci._kernel import _layer_widen_record
 
-    if not isinstance(record, StoredLayer):
-        return
-    if _is_narrow(record.x):
-        record.x = _widened(record.x)
-    if _is_narrow(record.y):
-        record.y = _widened(record.y)
+    _layer_widen_record(record)
 
 
 #: The three fields that name a registry record, each by the slot that
@@ -537,13 +534,32 @@ _CLAIMED_IDS = {"_lay_id": "_lay_id_held",
                 "_edge_owner_id": "_edge_owner_id_held"}
 
 
-def _claim_store(layer):
+_FROM_LAYOUT = object()
+
+
+def _raw_slot(layer, slot):
+    """Read an optional slot without materialising a hollow layer.
+
+    Returns
+    -------
+    object
+        The value, or None while the slot is unset.
+    """
+    try:
+        return object.__getattribute__(layer, slot)
+    except AttributeError:
+        return None
+
+
+def _claim_store(layer, registering=_FROM_LAYOUT):
     """The registry a layer's claims are counted in, resolved once.
 
     Parameters
     ----------
     layer : Layer
         Any layer, possibly one whose slots are not all set yet.
+    registering : LayerStore, optional
+        The store supplied explicitly by a registration.
 
     Returns
     -------
@@ -563,19 +579,14 @@ def _claim_store(layer):
     and stays outside the count for its life, so it can never release
     a claim it did not make.
     """
-    try:
-        store = object.__getattribute__(layer, "_claim_store")
-    except AttributeError:
-        store = None
+    store = _raw_slot(layer, "_claim_store")
     if store is None:
-        try:
-            layout = object.__getattribute__(layer, "_layout")
-        except AttributeError:
-            layout = None
-        # `is None`, NEVER TRUTHINESS: an empty store has len() 0.
-        store = getattr(layout, "store", None)
-        object.__setattr__(layer, "_claim_store",
-                           False if store is None else store)
+        store = registering
+        if store is _FROM_LAYOUT:
+            store = getattr(_raw_slot(layer, "_layout"), "store", None)
+            if store is None:
+                store = False
+        object.__setattr__(layer, "_claim_store", store)
     return None if store is False else store
 
 
@@ -602,7 +613,7 @@ def _claimed_id(slot):
     adoption -- and each of them writes
     the field by name (``object.__setattr__`` included, which honours a
     property). Counting in the field itself is the one place none of
-    them can bypass. Cost: one dict update per write; nothing per row.
+    them can bypass.
     """
 
     def get(self):
@@ -628,18 +639,18 @@ def _claimed_id(slot):
         value : int or None
             The id to name, or None to name nothing.
         """
-        try:
-            old = object.__getattribute__(self, slot)
-        except AttributeError:
-            old = None
+        old = _raw_slot(self, slot)
         if value is None and old is None:
             object.__setattr__(self, slot, None)
             return
         store = _claim_store(self)
         if value is not None:
             value = int(value)
-            if store is not None:
-                store.claim(value)
+        if type(store) is LayerStore:
+            store._transfer(self, slot, value, old)
+            return
+        if store is not None and value is not None:
+            store.claim(value)
         object.__setattr__(self, slot, value)
         if old is not None and store is not None:
             store.release(old)
@@ -647,6 +658,7 @@ def _claimed_id(slot):
     return property(get, put)
 
 
+@_layer_fields
 class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
             EdgePairConversionMixin, DrcExprMixin, DensityMixin,
             PropertyCommandsMixin, MeasureMixin, SelectSplitMixin,
@@ -677,18 +689,48 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
     # __slots__ class cannot be weakly referenced unless it says so. Without
     # it the layout would need strong references, and those plus the layer's
     # own back-reference would be a cycle that refcounting cannot break.
-    __slots__ = ("_lay_type", "_layer", "_datatype", "_polygon_array",
+    _x = ReadColumnSlot("_buffer_x")
+    _y = ReadColumnSlot("_buffer_y")
+    _sizes = ReadColumnSlot("_buffer_sizes")
+    _offsets = ReadColumnSlot("_buffer_offsets")
+    _index_ref = ReadColumnSlot("_buffer_index_ref", keep_type=_P3Column)
+    _net = ReadColumnSlot("_buffer_net", keep_type=_P3Column)
+
+    __slots__ = ("_lay_type", "_owner_state", "_polygon_array",
                  "_edge_array", "_edge_pair_array", "_text_array",
-                 "_x", "_y", "_sizes", "_offsets",
+                 "_buffer_x", "_buffer_y", "_buffer_sizes", "_buffer_offsets",
                  "_multiplicity", "_plan", "_flat_ratio", "_flat_view", "_cell_frames",
                  "_local_bbox", "_deep_bbox",
-                 "_merged", "_lay_id_held", "_ref_base_id_held", "_index_ref",
+                 "_merged", "_lay_id_held", "_ref_base_id_held", "_buffer_index_ref",
                  "_edge_owner_id_held", "_claim_store",
-                 "_net", "_net_frame", "_props", "_raw_rows", "_raw", "_deep_rows", "_in_cells",
-                 "_clean", "_mview",
-                 "_clean", "_mview", "_kept_as_view", "_edges_merged",
-                 "_edge_variants", "_edge_resolved", "_layout", "_valid",
+                 "_buffer_net", "_net_frame", "_props", "_raw_rows", "_mview",
+                 "_edge_variants", "_layout",
                  "__weakref__")
+
+    # DECLARED, NOT DEFINED: the native owner state and the field installer
+    # (``_layer_fields``) set these, so no Python statement assigns them where
+    # a reader -- or the linter -- would look. Annotations only: no class
+    # attribute is made, the slots and installed fields stay the storage.
+    # The four scalars outside ``__slots__`` are native fields of the owner
+    # state, installed on the class when it is made.
+    _layer: int  # pylint: disable=declare-non-slot
+    _datatype: int  # pylint: disable=declare-non-slot
+    _valid: bool  # pylint: disable=declare-non-slot
+    _edge_resolved: bool  # pylint: disable=declare-non-slot
+    _lay_type: str
+    _layout: object
+    _polygon_array: object
+    _edge_array: object
+    _edge_pair_array: object
+    _text_array: object
+    _buffer_x: object
+    _buffer_y: object
+    _buffer_sizes: object
+    _buffer_offsets: object
+    _multiplicity: object
+    _plan: object
+    _local_bbox: object
+    _deep_bbox: object
 
     # THE REGISTRY IDS, each a claim on the record it names: this layer's
     # own record, the record a reference reads rows of, and the polygon
@@ -717,22 +759,30 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         left to report to.
         """
         try:
-            store = object.__getattribute__(self, "_claim_store")
-        except AttributeError:
-            return
-        if store is None or store is False:
-            return
-        for slot in ("_lay_id_held", "_ref_base_id_held",  # loop-ok: three
-                     "_edge_owner_id_held"):
-            try:
-                held = object.__getattribute__(self, slot)
-            except AttributeError:
-                continue
-            if held is not None:
-                try:
+            store = _raw_slot(self, "_claim_store")
+            if store is None or store is False:
+                return
+            if type(store) is LayerStore:
+                store._release_ids(self)
+                return
+            for slot in _CLAIMED_IDS.values():  # loop-ok: three foreign store callbacks
+                held = _raw_slot(self, slot)
+                if held is not None:
                     store.release(held)
-                except Exception:  # noqa: BLE001 -- see the note above
-                    return
+        except Exception:  # noqa: BLE001 -- finalisers must return at teardown
+            return
+
+    def __getstate__(self):
+        """Export populated layer slots for the Python serialization protocol.
+
+        Returns
+        -------
+        tuple or dict or None
+            Instance attributes and the values of the initialized slots.
+        """
+        from davinci._kernel import _layer_getstate
+
+        return _layer_getstate(self)
 
     def __copy__(self):
         """A second layer over the same rows, holding its own claims.
@@ -757,21 +807,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         bytes per slot and one count change per id.
 
         """
-        cls = type(self)
-        out = cls.__new__(cls)
-        try:
-            store = object.__getattribute__(self, "_claim_store")
-        except AttributeError:
-            store = None
-        if store is not None:
-            object.__setattr__(out, "_claim_store", store)
-        for name in layer_state_names(cls):  # loop-ok: slot names
-            try:
-                value = object.__getattribute__(self, name)
-            except AttributeError:
-                continue
-            object.__setattr__(out, name, value)
-        return out
+        from davinci._kernel import _layer_copy
+
+        return _layer_copy(self, layer_state_names(type(self)))
 
     def __init__(self, lay_type, layer, datatype,
                  polygon_array=None, edge_array=None, edge_pair_array=None,
@@ -807,107 +845,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         if lay_type not in LAYER_TYPES:
             raise ValueError(
                 f"lay_type must be one of {LAYER_TYPES}, got {lay_type!r}")
-        self._lay_type = lay_type
-        # RAGGED VERTICES -- the one annotation a polygon layer uses,
-        # whether it was read from a file or produced by a flatten.
-        self._x = self._y = self._sizes = None
-        self._offsets = None
-        self._multiplicity = None
-        # THE FLATTEN PLAN AND THE FLATNESS RATIO DERIVED FROM IT, both
-        # cached and both facts about the LAYOUT rather than about this
-        # layer's geometry. They live here because the layout a layer
-        # holds is the C object and has no `__dict__` to cache into.
-        self._plan = self._flat_ratio = self._cell_frames = None
-        # THE ROUTED FLAT COPY, built at most once. See
-        # :func:`davinci.flatness.as_flat`.
-        self._flat_view = None
-        self._local_bbox = self._deep_bbox = None
-        # EMPTY UNTIL A MERGE ASKS. Finding the interactions is a walk
-        # over the whole hierarchy, so it is not something a read pays
-        # for -- see `polygon_interactions_array`.
-        self._interactions = self._lattice = None
-        self._pair_frame_map = None
-        self._halo_map = None
-        self._groups = self._merged = None
-        # THE REFERENCE FIELDS. `_lay_id` is this layer's registry id in
-        # its layout's store, set when it registers and None until then;
-        # a reference needs one to point AT. `_ref_base_id` and
-        # `_index_ref` are what makes this layer a reference, and are
-        # None on anything that owns its rows.
-        self._lay_id = self._ref_base_id = self._index_ref = None
-        # THE USER PROPERTY COLUMNS, None until `evaluate` or
-        # `evaluate_nets` writes one. A read never carries them: the
-        # reference's own note says GDS cannot spell a named property,
-        # and davinci's reader is ruled not to read the numbered ones.
-        self._props = None
-        # THE POLYGON LAYER A GENERATED EDGE LAYER CAME FROM, by registry
-        # id. Set only by `from_edge_array`; None everywhere else. The
-        # report needs it to bounds-check `poly_id`, and the layer and
-        # datatype cannot answer that question -- a join keeps its first
-        # operand's numbers while owning its own, longer, polygon array,
-        # so a lookup by those numbers finds the wrong owner.
-        self._edge_owner_id = None
-        # THE NET COLUMN. int64 per row, dense over one extraction, set
-        # by `nets()`; None on every layer that carries none. It follows
-        # a select, survives `merged`, and is dropped by every builder --
-        # see `davinci.connectivity`. `_net_frame` goes with it: the cell
-        # each net id of a DEEP extraction was resolved in, one table per
-        # extraction, shared by reference (None when the ids are flat).
-        self._net = None
-        self._net_frame = None
-        # THE RAW STATE. `_raw_rows` is the ring stream a GENERATING
-        # command merged on its way out, kept so `raw()` can answer with
-        # the rows as they were produced; None on every layer whose rows
-        # nobody post-merged. `_raw` marks the layer `raw()` made: its
-        # rows are read AS IS by every command, the reference's
-        # `merged_semantics = false`. Neither travels: a select, a
-        # boolean, a sizing of a raw layer is a fresh layer and, as in
-        # the reference, a clean one -- only `join` keeps its left
-        # operand's state.
-        self._raw_rows = None
-        self._raw = False
-        # MERGED SEMANTICS. `_clean` says this layer's rows are ALREADY
-        # merged polygons -- a boolean's, a merge's, a sizing's, a
-        # generating command's, or a selection of any of those -- so a
-        # command reads them as they are. `_mview` caches the merged
-        # view every command reads off a layer that is not: a read
-        # layer's rows as the file wrote them, a join, a flatten. See
-        # `_merged_view`. Neither is consulted on a raw() layer, whose
-        # rows are read AS IS by ruling.
-        self._clean = False
-        self._mview = None
-        # A VIEW ANOTHER LAYER KEEPS -- its merged view or its flat view
-        # -- which `forget()` leaves alone: see there.
-        self._kept_as_view = False
-        # EDGE ROWS KNOWN TO BE MERGED EDGES -- see `edges_known_merged`.
-        self._edges_merged = False
-        # DEEP-GENERATED: rows a command computed that still sit in
-        # their cells' own frames, attributed by the variant column --
-        # the merged output of a hierarchical layer is the first. The
-        # flag is what keeps `flatness` from reading "generated" as
-        # "already the flat projection".
-        self._deep_rows = False
-        # A deep answer a report writes in its cells rather than flat
-        # (``StoredLayer.in_cells``); set by the producer, at birth.
-        self._in_cells = False
-        # THE PER-EDGE VARIANT COLUMN of a deep edge OWNER: rows a deep
-        # edge command computed, coordinates still in cell frames, one
-        # `cell_trans_id` per row. None on every other layer -- a flat
-        # generated edge layer's rows are the projection and carry no
-        # frame to name.
-        self._edge_variants = None
-        self._edge_resolved = False
-        self._layer = int(layer)
-        self._datatype = int(datatype)
-        self._polygon_array = polygon_array
-        self._edge_array = edge_array
-        self._edge_pair_array = edge_pair_array
-        self._text_array = text_array
-        # A STRONG reference to the layout, deliberately: a layer must not
-        # outlive the memory it views. The layout holds only WEAK references
-        # back, so this is not a cycle and a dropped layer dies at once.
-        self._layout = layout
-        self._valid = True
+        from davinci._kernel import _layer_initialize
+
+        _layer_initialize(self, lay_type, layer, datatype, polygon_array, edge_array,
+                          edge_pair_array, text_array, layout)
 
     @classmethod
     def from_vertices(cls, layer, datatype, x, y, sizes,
@@ -950,28 +891,12 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         ``layout=None`` means this layer OWNS its columns rather than
         viewing engine memory, which is what ``forget`` branches on.
         """
-        from davinci import _kernel
-        from davinci._port_p1_cmds import _column_width, store_polygon
+        from davinci._kernel import _layer_store_polygon, _layer_vertices
+
         borrowed = not copy or layout is not None
-        metadata = (polygon_array if layout is not None
-                    else store_polygon(polygon_array))
+        metadata = polygon_array if layout is not None else _layer_store_polygon(polygon_array)
         obj = cls("polygon", layer, datatype, polygon_array=metadata, layout=layout)
-        from davinci.arrays.edge import native_column
-
-        if not borrowed:
-            x, y, sizes = _kernel.port_p1_rings((x, y, sizes), width=_column_width(x))
-        obj._x, obj._y = native_column(x), native_column(y)
-        obj._sizes = native_column(sizes)
-        generated = (polygon_array is None
-                     and layout is not None and hasattr(layout, "store"))
-        if generated:
-            from davinci.arrays import PolygonArray
-
-            _offsets, frames, counts = _kernel.port_p1_metadata(obj._sizes)
-            obj._polygon_array = PolygonArray(frames, counts)
-        obj._build_polygon_facts()
-        if generated:
-            obj._register(layout.store, is_original=False)
+        _layer_vertices(obj, x, y, sizes, borrowed, polygon_array is None, layout)
         return obj
 
     @classmethod
@@ -1013,10 +938,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
             raise NotImplementedError(
                 "generated layers register at birth, but the source has no "
                 "layout registry")
-        from davinci._port_p1_cmds import store_edges
+        from davinci._kernel import _layer_generated_table
 
         obj = cls("edge", source.layer, source.datatype,
-                  edge_array=store_edges(edge_array),
+                  edge_array=_layer_generated_table(edge_array, False),
                   layout=source._layout)
         obj._register(source._layout.store, is_original=False)
         # WHICH POLYGON LAYER `poly_id` COUNTS ROWS OF. Carried by id
@@ -1120,10 +1045,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
             raise NotImplementedError(
                 "generated layers register at birth, but the source has no "
                 "layout registry")
-        from davinci._port_p1_cmds import store_pairs
 
         obj = cls("edge_pair", source.layer, source.datatype,
-                  edge_pair_array=store_pairs(edge_pair_array),
+                  edge_pair_array=_kernel._layer_generated_table(edge_pair_array, True),
                   layout=source._layout)
         obj._register(source._layout.store, is_original=False)
         return obj
@@ -1136,12 +1060,12 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         bool
             True once ``_offsets`` views its native buffer.
         """
-        from davinci._kernel import facade_offsets
+        from davinci._kernel import _layer_offsets
 
-        self._offsets = facade_offsets(self._sizes)
+        _layer_offsets(self)
         return True
 
-    def _build_polygon_facts(self) -> None:
+    def _build_polygon_facts(self, offsets=None) -> None:
         """Derive the offsets now, and the per-POLYGON facts on first read.
 
         Notes
@@ -1166,7 +1090,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         """
         import functools
 
-        self._host_offsets()
+        if offsets is None:
+            self._host_offsets()
+        else:
+            self._offsets = offsets
         if self._polygon_array is None:
             return
         import weakref
@@ -1177,11 +1104,11 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
             return
         if self._layout is None:
             self._polygon_array.defer_facts(functools.partial(
-                _facts_of_columns, self._x, self._y, self._sizes,
-                self._offsets))
+                _facts_of_columns, self._buffer_x, self._buffer_y, self._buffer_sizes,
+                None, _native=True))
             return
         ref = weakref.ref(self)
-        self._polygon_array.defer_facts(lambda: _polygon_facts(ref))
+        self._polygon_array.defer_facts(functools.partial(_polygon_facts, ref))
 
     # ------------------------------------------------------------ identity
 
@@ -1280,15 +1207,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         without a layout (a store builder's columns) has no other way to
         name.
         """
-        try:
-            known = object.__getattribute__(self, "_claim_store")
-        except AttributeError:
-            known = None
-        if known is None:
-            object.__setattr__(self, "_claim_store", store)
+        _claim_store(self, store)
         self._lay_id = store.register(
             self._layer, self._datatype, self._lay_type,
-            self._x, self._y, self._sizes, self._offsets,
+            self._buffer_x, self._buffer_y, self._buffer_sizes, self._buffer_offsets,
             self._polygon_array, edge_array=self._edge_array,
             is_original=is_original,
             edge_pair_array=self._edge_pair_array,
@@ -1360,16 +1282,32 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         TypeError
             If this layer owns its rows, and so references nothing.
         """
-        self._check()
-        if self._index_ref is None:
-            raise TypeError(
-                f"layer {self._layer}/{self._datatype} is a "
-                f"{self._lay_type!r} layer and owns its rows -- only a "
-                f"reference has an index_ref")
-        from davinci.arrays.edge import native_column
+        rows = self._checked_index_ref()
+        return rows.export() if isinstance(rows, _PinnedColumn) else rows
 
-        self._index_ref = native_column(self._index_ref)
-        return self._index_ref
+    def _checked_index_ref(self):
+        """Admit reference positions and retain their native owner for row commands.
+
+        Returns
+        -------
+        object
+            The admitted owner or caller-supplied column.
+        """
+        from davinci._kernel import _layer_checked_index
+
+        return _layer_checked_index(self)
+
+    def _reference_index(self):
+        """Read the reference's row column for a native command.
+
+        Returns
+        -------
+        object
+            The native index or the result of the receiver's public accessor.
+        """
+        if type(self).index_ref is Layer.index_ref:
+            return self._checked_index_ref()
+        return self.index_ref
 
     @property
     def net_ids(self):
@@ -1380,11 +1318,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         numpy.ndarray or None
             Native-backed net ids, or None when no net ids are assigned.
         """
-        from davinci.arrays.edge import native_column
+        from davinci._kernel import _layer_public_net
 
-        self._check()
-        self._net = native_column(self._net)
-        return self._net
+        return _layer_public_net(self)
 
     def nets(self, connectivity=None):
         """This layer's rows, each carrying its net id -- the reference's ``layer.nets``.
@@ -1522,44 +1458,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         left alone (its slots are read raw, so this never materialises
         it): its columns are made when first read, at the run's width.
         """
-        try:
-            x = object.__getattribute__(self, "_x")
-            y = object.__getattribute__(self, "_y")
-        except AttributeError:
-            return
-        if not (_is_narrow(x) or _is_narrow(y)) \
-                or not _run_promoted(self._layout):
-            return
-        from davinci.store import StoredLayer
+        from davinci._kernel import _layer_at_width
 
-        record = None
-        if self._lay_id is not None:
-            try:
-                record = self._layout.store.base(self._lay_id)
-            except KeyError:
-                record = None
-        if not isinstance(record, StoredLayer):
-            record = None
-        for slot, mine in (("x", x), ("y", y)):  # loop-ok: two columns
-            if not _is_narrow(mine):
-                continue
-            theirs = None if record is None else getattr(record, slot)
-            if theirs is mine:
-                theirs = _widened(mine)
-                setattr(record, slot, theirs)
-            elif theirs is None or _is_narrow(theirs) \
-                    or len(theirs) != len(mine):
-                theirs = _widened(mine)
-            object.__setattr__(self, "_" + slot, theirs)
-        self._plan = self._flat_ratio = self._cell_frames = None
-        self._local_bbox = self._deep_bbox = None
-        self._merged = None
-        raw = self._raw_rows
-        if raw is not None:
-            raw_x, raw_y, *rest = raw
-            self._raw_rows = (
-                _widened(raw_x) if _is_narrow(raw_x) else raw_x,
-                _widened(raw_y) if _is_narrow(raw_y) else raw_y, *rest)
+        _layer_at_width(self)
 
     def _row_identity(self):
         """WHICH stored rows this layer's rows are.
@@ -1586,11 +1487,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         layer that owns generated geometry outside any registry falls
         back to its own identity, which is the only thing it has.
         """
-        if self._index_ref is not None:
-            return ("store", self._ref_base_id), self._index_ref
-        if self._lay_id is not None:
-            return ("store", self._lay_id), None
-        return ("object", id(self)), None
+        from davinci._kernel import _layer_identity
+
+        return _layer_identity(self)
 
     def _require_kind(self, want: str) -> None:
         """Refuse an accessor whose kind this layer cannot answer for.
@@ -1645,16 +1544,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         C++ route, which reads host columns: a column held on a device goes
         through :meth:`row_vertices` and comes back to the host.
         """
-        from davinci._kernel import facade_column, facade_gather_rings
+        from davinci._kernel import _layer_row_vertices
 
         self._require_kind("polygon")
-        base = self._refbase()
-        if base is not None:
-            return facade_gather_rings(base.x, base.y, base.sizes, self._index_ref)
-        return (self._x, self._y, facade_column(self._sizes, "int64"),
-                self._offsets)
-
-    # ------------------------------------------------------ per-row filters
+        return _layer_row_vertices(self, self._refbase())
 
     def _dbu(self) -> int:
         """The run's database units per micron.
@@ -1740,18 +1633,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         int
             Owning or reference rows, as appropriate.
         """
+        from davinci._kernel import _layer_row_count
+
         self._check()
-        if self._index_ref is not None:
-            return int(self._index_ref.shape[0])
-        if self._lay_type == "polygon":
-            return int(self._sizes.shape[0])
-        if self._lay_type == "edge":
-            return self._edge_array.size
-        if self._lay_type == "edge_pair":
-            return self._edge_pair_array.size
-        if self._lay_type == "text":
-            return self._text_array.size
-        raise NotImplementedError(f"no row carrier for {self._lay_type!r}")
+        return _layer_row_count(self)
 
     def __len__(self) -> int:
         """Row count.
@@ -1790,7 +1675,7 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         base = self._refbase()
         if base is not None and self._polygon_array is None:
             self._polygon_array = _gather_polygons(
-                base.polygon_array, self._index_ref, base)
+                base.polygon_array, _layer_index_handle(self), base)
         return self._polygon_array
 
     @property
@@ -1816,18 +1701,12 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         Its ultimate base may be an EdgeArray owner or a polygon owner's
         implicit edge-row space.
         """
-        from davinci._kernel import facade_column, facade_implicit_edges
+        from davinci._kernel import _layer_edge_projection
 
         self._require_kind("edge")
         base = self._refbase()
         if base is not None:
-            if base.edge_array is None:
-                return EdgeArray(*facade_implicit_edges(
-                    base.x, base.y, base.offsets, self._index_ref))
-            array = base.edge_array
-            columns = tuple(facade_column(getattr(array, n), rows=self._index_ref)
-                            for n in ("poly_id", "x1", "y1", "x2", "y2"))  # loop-ok: columns
-            return EdgeArray(*columns)
+            return _layer_edge_projection(self, base)
         if self._edge_array is None:
             raise RuntimeError("edge layer owns no EdgeArray payload")
         return self._edge_array
@@ -1856,18 +1735,12 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         single edge. A reference stores only ``index_ref`` and gathers
         for the duration of the call, exactly as ``edge_array`` does.
         """
-        from davinci._kernel import facade_column
+        from davinci._kernel import _layer_pair_projection
 
         self._require_kind("edge_pair")
         base = self._refbase()
         if base is not None:
-            array = base.edge_pair_array
-            names = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2")
-            columns = tuple(facade_column(getattr(array, n), rows=self._index_ref)
-                            for n in names)  # loop-ok: pair columns
-            symmetric = (None if array.symmetric is None else
-                         facade_column(array.symmetric, rows=self._index_ref))
-            return EdgePairArray(*columns, symmetric=symmetric)
+            return _layer_pair_projection(self, base.edge_pair_array)
         if self._edge_pair_array is None:
             raise RuntimeError("edge-pair layer owns no EdgePairArray payload")
         return self._edge_pair_array
@@ -1896,17 +1769,12 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         with a ``text_ref``, and a selection nothing can read back would
         be a trap rather than an answer.
         """
-        from davinci._kernel import facade_column, facade_strings
+        from davinci._kernel import _text_reference
 
         self._require_kind("text")
         base = self._refbase()
         if base is not None:
-            array, rows = base.text_array, self._index_ref
-            return TextArray(
-                facade_column(array.cell_trans_id, rows=rows),
-                facade_column(array.x, rows=rows),
-                facade_column(array.y, rows=rows),
-                lambda: facade_strings(array.text, rows))
+            return _text_reference(base.text_array, self._index_ref)
         if self._text_array is None:
             raise RuntimeError("text layer owns no TextArray payload")
         return self._text_array
@@ -1936,17 +1804,13 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         is taken out of the owner's stream at that row's own start --
         which is what :attr:`starts` is for.
         """
-        from davinci._kernel import facade_points
+        from davinci._kernel import _layer_vertices_of
 
         self._require_kind("polygon")
         n = self.size
         if index < 0 or index >= n:
             raise IndexError(f"polygon {index} out of range (layer holds {n})")
-        base = self._refbase()
-        x, y = (self._x, self._y) if base is None else (base.x, base.y)
-        start = int(self.starts[index])
-        stop = start + int(self.sizes[index])
-        return facade_points(x[start:stop], y[start:stop])
+        return _layer_vertices_of(self, self._refbase(), index)
 
     @property
     def x(self):
@@ -2000,12 +1864,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         owner's rows, so this is per-row like every other small column
         and row i means the same thing here as in :attr:`starts`.
         """
-        self._require_kind("polygon")
-        base = self._refbase()
-        if base is not None and self._sizes is None:
-            ix = np.asarray(self._index_ref)
-            self._sizes = _take_rows(base.sizes, self._index_ref, ix)
-        return self._sizes
+        from davinci._kernel import _layer_public_sizes
+
+        return _layer_public_sizes(self)
 
     def rows_with_vertices(self, at_least=None, exactly=None):
         """Row positions whose polygon ring has the requested number of vertices.
@@ -2038,10 +1899,7 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         value = exactly if exactly is not None else at_least
         if value is None or operator.index(value) < 0:
             raise ValueError("give a nonnegative vertex count")
-        counts = self.sizes
-        mask = _kernel.p7_window_mask(
-            counts, operator.index(value), operator.index(value) if exactly is not None else None, exact=True)
-        return _kernel.p7_choose(_kernel.facade_sequence(len(counts), increment=True), mask)
+        return _kernel._layer_vertex_rows(self, value, exactly is not None)
 
     @property
     def offsets(self):
@@ -2079,13 +1937,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         owner's offsets read at the referenced rows. One name, so a
         kernel written against it works on either without a branch.
         """
-        from davinci._kernel import facade_column
+        from davinci._kernel import _layer_starts
 
         self._require_kind("polygon")
-        base = self._refbase()
-        if base is None:
-            return self._offsets[:-1]
-        return facade_column(base.offsets, "int64", self._index_ref)
+        return _layer_starts(self, self._refbase())
 
     def edges(self):
         """Run the preserved ``edges`` body.
@@ -2134,6 +1989,8 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         width is settled. IT ASKS THE COLUMN, IT DOES NOT COPY IT: the
         column's own ``.dtype`` is both correct and free.
         """
+        from davinci._kernel import _layer_coordinate_dtype
+
         self._check()
         base = self._refbase()
         where = f"layer {self._layer}/{self._datatype} coordinate width"
@@ -2142,15 +1999,21 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         if base is not None and base.edge_pair_array is not None:
             return _public_coord_width(base.edge_pair_array.dtype, where)
         if base is not None:
-            return _public_coord_width(base.x.dtype, where)
+            return _public_coord_width(_layer_coordinate_dtype(base, "x"), where)
         if self._lay_type == "polygon":
-            return _public_coord_width(self._x.dtype, where)
+            return _public_coord_width(_layer_coordinate_dtype(self, "_x"), where)
         if self._lay_type == "edge":
             return _public_coord_width(self._edge_array.dtype, where)
         if self._lay_type == "edge_pair":
+            from davinci._kernel import PairRows
+
+            if type(self._edge_pair_array) in (EdgePairArray, PairRows):
+                return _public_coord_width(self._edge_pair_array.dtype, where)
             return _public_coord_width(self._edge_pair_array.a_x1.dtype, where)
         if self._lay_type == "text":
-            return _public_coord_width(self._text_array.dtype, where)
+            array = self._text_array
+            dtype = _layer_coordinate_dtype(array, "x") if type(array) is TextArray else array.dtype
+            return _public_coord_width(dtype, where)
         raise NotImplementedError(
             f"{self._lay_type!r} layers are declared but nothing "
             f"constructs one yet")
@@ -2399,7 +2262,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         int
             Variant count, which is the box arrays' row count.
         """
-        return len(self._layout.cell_trans_columns()["cell"])
+        from davinci._kernel import _layer_variant_count
+
+        return _layer_variant_count(self._layout)
 
     def forget(self):
         """Release this layer: a reference, or a generated owner.
@@ -2445,24 +2310,10 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         to skip. ``forget()`` on such an answer is ``forget()`` on the
         receiver.
         """
-        self._check()
-        if _kept_view(self):
-            # a join answer that still reads this layer makes the forget
-            # when it goes (davinci._cpphier.defer_forget)
-            from davinci._cpphier import defer_forget
+        from davinci._kernel import _layer_forget
 
-            defer_forget(self)
-            return None
-        if self._index_ref is not None:
-            self._invalidate()
-            return False
-        if self._is_read():
-            # `None`, not `False`: `False` is the reference's answer and
-            # means "dropped, and it held no memory", which is a
-            # different fact from "nothing happened".
-            return None
-        self._invalidate()
-        return True
+        self._check()
+        return _layer_forget(self, _kept_view(self))
 
     def _is_read(self) -> bool:
         """Whether this owner's rows are a layout read's.
@@ -2590,30 +2441,9 @@ class Layer(RowSelectsMixin, PolygonBuildMixin, DistanceChecksMixin,
         engine memory -- the ragged vertices and the derived edge
         columns included, since those view the same buffer.
         """
-        self._x = self._y = self._sizes = None
-        self._offsets = None
-        self._multiplicity = None
-        self._plan = self._flat_ratio = self._flat_view = self._cell_frames = None
-        self._local_bbox = self._deep_bbox = None
-        self._interactions = self._lattice = None
-        self._pair_frame_map = None
-        self._halo_map = None
-        self._groups = self._merged = None
-        self._mview = None
-        # THE REFERENCE FIELDS GO TOO. On a dropped reference the index
-        # array IS the memory it held; on an invalidated owner the
-        # registry id would otherwise outlive the record it names -- and
-        # a generated edge layer's claim on its polygon owner with it.
-        self._lay_id = self._ref_base_id = self._index_ref = None
-        self._edge_owner_id = None
-        self._net = self._net_frame = None
-        self._props = None
-        self._valid = False
-        self._polygon_array = None
-        self._edge_array = None
-        self._edge_pair_array = None
-        self._text_array = None
-        self._layout = None
+        from davinci._kernel import _layer_invalidate
+
+        _layer_invalidate(self)
 
     def _check(self) -> None:
         """Refuse to use a forgotten layer.

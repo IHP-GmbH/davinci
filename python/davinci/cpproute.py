@@ -44,7 +44,6 @@ which commands answered and which calls were refused.
 from __future__ import annotations
 
 import atexit
-import collections
 import functools
 import os
 import sys
@@ -52,24 +51,25 @@ import sys
 import numpy as np
 
 from davinci import _flatlog
+from davinci._kernel import _RouteCounts, _reset_route_counts, _operand_handle_slots
 
 from davinci.layer import Layer, layer_state_names
 
 __all__ = ["CppLayer", "generated_layer", "install", "log_summary", "route_counts"]
 
 #: Per command name: calls answered in C++, and calls that fell back.
-_ROUTED = collections.Counter()
-_FALLEN = collections.Counter()
+_ROUTED = _RouteCounts()
+_FALLEN = _RouteCounts()
 
 #: Every slot a Layer has, across its mixins, the registry ids by their
 #: counted names: in copy order (``_layout`` first), and as a set.
 _SLOT_ORDER = layer_state_names()
-_SLOTS = frozenset(_SLOT_ORDER)
+_SLOTS = frozenset((*_SLOT_ORDER, "_x", "_y", "_sizes", "_offsets", "_index_ref", "_net"))
 
 #: The slots a hollow layer is born with that are not geometry: a
 #: materialisation keeps them as they are.
 _IDENTITY = ("_layer", "_datatype", "_layout", "_valid",
-             "_raw", "_net", "_net_frame", "_props")
+             "_raw", "_buffer_net", "_net_frame", "_props")
 
 _INT64_MAX = (1 << 63) - 1
 
@@ -87,7 +87,7 @@ def route_counts():
         the calls handed to the command's interface (:meth:`davinci.
         _cppcmds.CppCommandsMixin._cpp_fallback`), each one refused there.
     """
-    return {"cpp": dict(_ROUTED), "fallback": dict(_FALLEN)}
+    return {"cpp": _ROUTED.snapshot(), "fallback": _FALLEN.snapshot()}
 
 
 def log_summary():
@@ -159,8 +159,7 @@ def _after_fork():
     None
         Route counters and any inherited command context are reset.
     """
-    _ROUTED.clear()
-    _FALLEN.clear()
+    _reset_route_counts(_ROUTED, _FALLEN)
     hier = sys.modules.get("davinci._cpphier")
     if hier is not None:
         hier._ANSWERED.clear()
@@ -189,7 +188,7 @@ def count_route(name):
     failing it. The distance checks a GPU run sends to the device are
     counted apart, by ``davinci._cppgpu.device_counts``.
     """
-    _ROUTED[name] += 1
+    _ROUTED.record(name)
 
 
 def _key(layer):
@@ -221,6 +220,10 @@ def _host(column):
     numpy.ndarray
         The same values.
     """
+    from davinci._kernel import _PinnedColumn, _P3Column
+
+    if isinstance(column, _PinnedColumn) and not isinstance(column, _P3Column):
+        return column.export()
     return np.asarray(column)
 
 
@@ -235,12 +238,9 @@ def _copy_slots(source, target):
         The layer taking its state; it claims every registry id it now
         names (``layer_state_names``).
     """
-    for name in _SLOT_ORDER:  # loop-ok: slot names
-        try:
-            value = object.__getattribute__(source, name)
-        except AttributeError:
-            continue
-        object.__setattr__(target, name, value)
+    from davinci._kernel import _operand_copy_slots
+
+    _operand_copy_slots(source, target, _SLOT_ORDER)
 
 
 def _width(layout):
@@ -316,17 +316,9 @@ def _checked_width(width, *columns):
     OverflowError
         If a value does not fit it.
     """
-    if width is np.int64:
-        return width
-    from davinci._kernel import facade_fits
+    from davinci._kernel import _operand_checked_width
 
-    for column in columns:  # loop-ok: coordinate columns
-        parts = (column[:, i] for i in range(column.shape[1])) if column.ndim == 2 else (column,)  # loop-ok: coordinate columns
-        if not all(facade_fits(part, width) for part in parts):  # loop-ok: coordinate columns
-            raise OverflowError(
-                "the route's answer has a coordinate that does not fit the "
-                "run's int32 width")
-    return width
+    return _operand_checked_width(width, columns)
 
 
 def _sync_threads():
@@ -348,6 +340,7 @@ from davinci._cppops import CppCommandsMixin  # noqa: E402
 from davinci import _port_routes  # noqa: E402
 
 
+@_operand_handle_slots
 class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
     """A Layer whose geometry lives in a flat-engine handle.
 
@@ -385,6 +378,10 @@ class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
 
     __slots__ = ("_handle", "_mhandle", "_outline", "_rings", "_source", "_split")
 
+    # Set through ``object.__setattr__`` where a layer is born or adopted;
+    # declared here for readers (an annotation only, the slot is the storage).
+    _mhandle: object
+
     @classmethod
     def born(cls, kind, like, handle, merged=None):
         """A hollow layer over a handle a command just produced.
@@ -405,19 +402,9 @@ class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
         CppLayer
             The layer.
         """
-        obj = cls.__new__(cls)
-        for name, value in (("_lay_type", kind),  # loop-ok: fixed slots
-                            ("_layer", like._layer),
-                            ("_datatype", like._datatype),
-                            ("_layout", like._layout), ("_valid", True),
-                            ("_raw", False), ("_net", None),
-                            ("_net_frame", None), ("_props", None),
-                            ("_edges_merged", False),
-                            ("_handle", handle), ("_rings", None),
-                            ("_mhandle", merged), ("_source", None),
-                            ("_split", False)):
-            object.__setattr__(obj, name, value)
-        return obj
+        from davinci._kernel import _operand_born
+
+        return _operand_born(cls, kind, like, handle, merged)
 
     @classmethod
     def adopt(cls, layer):
@@ -500,13 +487,15 @@ class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
         RuntimeError
             If the layer has no handle to build from.
         """
+        from davinci._kernel import _operand_materialise, _operand_saved_slot
+
         if self._handle is None:
             raise RuntimeError("a hollow C++ layer lost its handle")
         # THE IDENTITY SLOTS ARE THIS LAYER'S, not the fresh owner's: a body
         # may have set a net or property column on the hollow layer since
         # its birth (``nets()`` gives its select answer the net ids), and
         # copying the owner's defaults over them wiped that column.
-        kept = {name: object.__getattribute__(self, name)
+        kept = {name: _operand_saved_slot(self, name)
                 for name in _IDENTITY}  # loop-ok: fixed slots
         # THE MERGED-VIEW OWNER a selection registered (`_cpp_view_owner`)
         # stays this layer's merged view: references name its rows.
@@ -523,23 +512,14 @@ class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
         # without them `polygons(...).raw()` read after any other command on
         # the layer answered the merged rows (one marker where the computed
         # rows hold two -- the NAT.6 chain's `raw().inside(nat)`).
-        raw_rows = _set_slot(self, "_raw_rows")
+        try:
+            raw_rows = _operand_saved_slot(self, "_raw_rows")
+        except AttributeError:
+            raw_rows = None
         if raw_rows is not None:
             kept["_raw_rows"] = raw_rows
         reserved = _set_slot(self, "_lay_id")
-        if reserved is not None:
-            # AN ID A REFERENCE ALREADY NAMES (`reserve_owner`): the columns
-            # are the store's record under it, built once, so this layer
-            # and every reference into it read the same columns.
-            full = _from_record(self, self._layout.store.base(reserved))
-        elif self._lay_type == "edge":
-            full = _edge_layer(self, self._handle.rows())
-        else:
-            # MERGED-CLEAN ONLY WHEN THE ROWS ARE THE MERGED VIEW: a join's
-            # rows overlap, and a reader that took them as merged would read
-            # the overlaps twice (`a.join(b).area()`).
-            full = _polygon_layer(self, *self._cpp_rings(),
-                                  clean=self._cpp_rows_merged())
+        full = _operand_materialise(self, reserved)
         _copy_slots(full, self)
         for name, value in kept.items():  # loop-ok: fixed slots
             object.__setattr__(self, name, value)
@@ -561,9 +541,9 @@ class CppLayer(*_port_routes.mixins(), CppCommandsMixin, Layer):
         transient 16 B per vertex at every materialise (GF180 caravel
         comp: 16.2 M rows under one ``to_edges``) and changed no byte.
         """
-        if self._rings is None:
-            self._rings = self._cpp_rows_handle().rings()
-        return self._rings
+        from davinci._kernel import _operand_cached_rings
+
+        return _operand_cached_rings(self)
 
 
 class MergedView(CppLayer):
@@ -650,7 +630,9 @@ class MergedView(CppLayer):
         kept = {name: _set_slot(self, name)
                 for name in ("_mview", "_kept_as_view")}  # loop-ok: two slots
         if receiver._layout is not None and flatness.prefers_deep(receiver):
-            kept.update({name: object.__getattribute__(self, name)
+            from davinci._kernel import _operand_saved_slot
+
+            kept.update({name: _operand_saved_slot(self, name)
                          for name in _IDENTITY})  # loop-ok: fixed slots
             # UNCACHED: the receiver's `_mview` is this view, so the cached
             # `merged()` would hand it back unbuilt. The compiled merge in the
@@ -755,11 +737,9 @@ class JoinedRows(CppLayer):
         RuntimeError
             When an operand was invalidated before the rows were read.
         """
-        got = _HANDLE_SLOT.__get__(self, CppLayer)
-        if got is None and self._joperands is not None:
-            got = _concatenated_rows(self._joperands)
-            _HANDLE_SLOT.__set__(self, got)
-        return got
+        from davinci._kernel import _operand_joined_handle
+
+        return _operand_joined_handle(self)
 
     @_handle.setter
     def _handle(self, value):
@@ -780,7 +760,9 @@ class JoinedRows(CppLayer):
         bool
             True once the handle slot holds the rows.
         """
-        return _HANDLE_SLOT.__get__(self, CppLayer) is not None
+        from davinci._kernel import _operand_joined_built
+
+        return _operand_joined_built(self)
 
     def pending_operands(self):
         """The operands a later join may take instead of this answer's rows.
@@ -791,9 +773,9 @@ class JoinedRows(CppLayer):
             The operands while the rows are not built and the answer is
             valid; None otherwise.
         """
-        if self.rows_built() or not object.__getattribute__(self, "_valid"):
-            return None
-        return self._joperands
+        from davinci._kernel import _operand_joined_pending
+
+        return _operand_joined_pending(self)
 
     def _cpp_hollow(self):
         """Whether this layer holds only route geometry, asked without building the rows.
@@ -803,7 +785,9 @@ class JoinedRows(CppLayer):
         bool
             True while it holds its operands or its rows.
         """
-        return self._joperands is not None or CppLayer._cpp_hollow(self)
+        from davinci._kernel import _operand_joined_hollow
+
+        return _operand_joined_hollow(self, CppLayer._cpp_hollow)
 
     def _invalidate(self):
         """Forget this layer and release its holds on the operands.
@@ -813,12 +797,9 @@ class JoinedRows(CppLayer):
         None
             Nothing; the layer answers nothing afterwards.
         """
-        releases = _set_slot(self, "_jholds") or ()
-        object.__setattr__(self, "_joperands", None)
-        object.__setattr__(self, "_jholds", ())
-        CppLayer._invalidate(self)
-        for release in releases:  # loop-ok: operands
-            release()
+        from davinci._kernel import _operand_joined_invalidate
+
+        _operand_joined_invalidate(self, CppLayer._invalidate)
 
     def forget(self):
         """Release this layer; one whose rows were never built goes as it is.
@@ -829,13 +810,9 @@ class JoinedRows(CppLayer):
             True for an answer released without its rows; otherwise the
             route's ``forget``.
         """
-        from davinci.layer import _kept_view
+        from davinci._kernel import _operand_joined_forget
 
-        if _kept_view(self) or self.rows_built():
-            return CppLayer.forget(self)
-        self._check()
-        self._invalidate()
-        return True
+        return _operand_joined_forget(self, CppLayer.forget)
 
 
 def _concatenated_rows(operands):
@@ -856,13 +833,9 @@ def _concatenated_rows(operands):
     RuntimeError
         When an operand was invalidated: its rows are gone.
     """
-    rows = None
-    for operand in operands:  # loop-ok: operands
-        if not object.__getattribute__(operand, "_valid"):
-            raise RuntimeError("a join's operand was forgotten before its rows were read")
-        mine = operand._cpp_rows_region()
-        rows = mine if rows is None else rows.boolean(mine, "join")
-    return rows
+    from davinci._kernel import _operand_concatenated
+
+    return _operand_concatenated(operands)
 
 
 def _set_slot(layer, name):
@@ -903,19 +876,9 @@ def _from_record(like, record):
         The layer, ``lay_id`` the record's, its columns the record's own
         objects (no copy).
     """
-    if record.lay_type == "edge":
-        out = Layer("edge", like._layer, like._datatype,
-                    edge_array=record.edge_array, layout=like._layout)
-        out._edge_owner_id = record.lay_id
-    else:
-        out = Layer.from_vertices(like._layer, like._datatype, record.x,
-                                  record.y, record.sizes,
-                                  polygon_array=record.polygon_array,
-                                  layout=like._layout)
-        out._offsets = record.offsets
-        out._clean = like._cpp_rows_merged()
-    out._lay_id = record.lay_id
-    return out
+    from davinci._kernel import _operand_from_record
+
+    return _operand_from_record(like, record)
 
 
 def reserve_owner(layer):
@@ -942,42 +905,9 @@ def reserve_owner(layer):
     :func:`_edge_layer` would build -- one copy of the handle's rows, made
     only when an accessor or a report reads them.
     """
-    held = _set_slot(layer, "_lay_id")
-    if held is not None:
-        return held
-    handle, kind = layer._cpp_rows_handle(), layer._lay_type
-    key = (layer._layer, layer._datatype, _width(layer._layout))
+    from davinci._kernel import _operand_reserve_owner
 
-    def build(store, lay_id):
-        """Register the handle's rows under the reserved id.
-
-        Parameters
-        ----------
-        store : davinci.store.LayerStore
-            The store resolving the id.
-        lay_id : int
-            The id.
-        """
-        _register_rows(kind, key, handle, store, lay_id)
-
-    # AN EDGE OWNER IS RESERVED LIKE A POLYGON ONE, not registered at once.
-    # The builder holds the edge set's memory cache only while a layer
-    # names the id: the store drops a reserved id's builder with its last
-    # claim (``LayerStore.release``), so the cache does not outlive the
-    # layers that could read it. Registering at once copied every edge of
-    # the owner into columns at its first routed selection -- 24 B per edge
-    # kept, 56 B per edge at the peak -- for a selection that names a few:
-    # on a design of 13.8 M flat contacts, 55 M edges for each selection
-    # of ``contact.to_edges()``. AND IT IS DESCRIBED, so a question about
-    # the owner itself -- original? deep? written flat? -- is answered
-    # without building it (``store.ReservedLayer``): a report write of a
-    # reference into it asks exactly that.
-    store = layer._layout.store
-    described = ((layer._layer, layer._datatype, "edge", int(handle.count()))
-                 if kind == "edge" else None)
-    lay_id = store.reserve(build, described)
-    object.__setattr__(layer, "_lay_id", lay_id)
-    return lay_id
+    return _operand_reserve_owner(layer)
 
 
 def _register_rows(kind, key, handle, store, lay_id):
@@ -1001,10 +931,9 @@ def _register_rows(kind, key, handle, store, lay_id):
     OverflowError
         If a coordinate does not fit the run's width.
     """
-    layer, datatype, width = key
-    data = handle.rows() if kind == "edge" else handle.rings()
-    out = _owner_over(kind, layer, datatype, width, None, data)
-    out._register(store, is_original=False, lay_id=lay_id)
+    from davinci._kernel import _operand_register_rows
+
+    _operand_register_rows(kind, key, handle, store, lay_id)
 
 
 def _owner_over(kind, layer, datatype, width, layout, data):
@@ -1034,34 +963,9 @@ def _owner_over(kind, layer, datatype, width, layout, data):
     OverflowError
         If a coordinate does not fit ``width`` (:func:`_checked_width`).
     """
-    from davinci.arrays import EdgeArray, PolygonArray
-    from davinci._kernel import facade_column, facade_sequence
+    from davinci._kernel import _operand_owner_over
 
-    if kind == "edge":
-        # NUMPY COLUMNS, as the polygon answers below
-        width = _checked_width(width, *(data[:, i] for i in range(4)))
-        cols = [facade_column(data[:, i], width)
-                for i in range(4)]  # loop-ok: four columns
-        ids = facade_sequence(data.shape[0], increment=True)
-        return Layer("edge", layer, datatype,
-                     edge_array=EdgeArray(ids, *cols), layout=layout)
-    x, y, sizes = data
-    width = _checked_width(width, x, y)
-    counts = facade_column(sizes, "uint32")
-    # NUMPY COLUMNS, as a layer read from the file holds them.
-    # These generated columns own their storage. Build their deferred facts
-    # before attaching the layout used for identity and registration, so a
-    # store reference can outlive the temporary materialisation layer.
-    out = Layer.from_vertices(
-        layer, datatype,
-        facade_column(x, width),
-        facade_column(y, width),
-        facade_column(sizes, "int64"),
-        polygon_array=PolygonArray(facade_sequence(counts.size, "uint32"),
-                                   counts),
-        layout=None)
-    out._layout = layout
-    return out
+    return _operand_owner_over(kind, layer, datatype, width, layout, data)
 
 
 def _polygon_layer(like, x, y, sizes, clean=True):
@@ -1087,11 +991,9 @@ def _polygon_layer(like, x, y, sizes, clean=True):
     OverflowError
         If a coordinate does not fit the run's width (:func:`_answer_width`).
     """
-    out = _owner_over("polygon", like._layer, like._datatype,
-                      _width(like._layout), like._layout, (x, y, sizes))
-    out._register(like._layout.store, is_original=False)
-    out._clean = clean
-    return out
+    from davinci._kernel import _operand_polygon_layer
+
+    return _operand_polygon_layer(like, x, y, sizes, clean)
 
 
 def _edge_layer(like, rows):
@@ -1115,11 +1017,9 @@ def _edge_layer(like, rows):
     OverflowError
         If a coordinate does not fit the run's width (:func:`_answer_width`).
     """
-    out = _owner_over("edge", like._layer, like._datatype,
-                      _width(like._layout), like._layout, rows)
-    out._register(like._layout.store, is_original=False)
-    out._edge_owner_id = out.lay_id
-    return out
+    from davinci._kernel import _operand_edge_layer
+
+    return _operand_edge_layer(like, rows)
 
 
 def pair_layer(like, first, second):
@@ -1142,20 +1042,9 @@ def pair_layer(like, first, second):
     OverflowError
         If a coordinate does not fit the run's width (:func:`_answer_width`).
     """
-    from davinci.arrays import EdgePairArray
-    from davinci._kernel import facade_column, facade_sequence
+    from davinci._kernel import _operand_pair_layer
 
-    width = _answer_width(like._layout, first, second)
-    # numpy columns, as the route's distance answers hold them (_cppchecks._pair_layer)
-    cols = [facade_column(side[:, i], width)
-            for side in (first, second)  # loop-ok: two sides
-            for i in range(4)]  # loop-ok: four columns
-    sym = facade_sequence(int(first.shape[0]), "bool")
-    out = Layer("edge_pair", like._layer, like._datatype,
-                edge_pair_array=EdgePairArray(*cols, symmetric=sym),
-                layout=like._layout)
-    out._register(like._layout.store, is_original=False)
-    return out
+    return _operand_pair_layer(like, first, second)
 
 
 def rows_for_nets(layer):
@@ -1182,14 +1071,9 @@ def rows_for_nets(layer):
     nets' rows (``nets()``, the antenna) are then the parts, read merged
     by any merged-semantics command, as a join's are.
     """
-    from davinci._cpphier_cover import HierCoverLayer
+    from davinci._kernel import _operand_rows_for_nets
 
-    if isinstance(layer, HierCoverLayer) and layer._ctable is not None:
-        # a cover's kept images and part, unmerged: they conduct as rows
-        return layer.net_rows()
-    if not isinstance(layer, CppLayer) or not _set_slot(layer, "_split"):
-        return layer
-    return CppLayer.born("polygon", layer, layer._handle, merged=False)
+    return _operand_rows_for_nets(layer)
 
 
 def region_of(layer):
@@ -1216,10 +1100,9 @@ def region_of(layer):
     An audited deep read that holds no region yet hands back one built for
     this reader and not kept (``davinci._cppmeets.unkept_read_region``).
     """
-    from davinci._cppmeets import unkept_read_region
+    from davinci._kernel import _operand_region_of
 
-    region = unkept_read_region(layer)
-    return CppLayer.adopt(layer)._cpp_region() if region is None else region
+    return _operand_region_of(layer)
 
 
 def edges_of(layer):
@@ -1265,16 +1148,9 @@ def _on_route_host(method, args, kwargs):
     only the kernel that opened it computes on the device. Off the block
     -- every call but such a nested one -- this is one context read.
     """
-    from davinci._kernel import run_context_accelerated, run_context_width
+    from davinci._kernel import _call_on_route_host
 
-    layout = getattr(getattr(method, "__self__", None), "_layout", None)
-    if layout is not None:
-        run_context_width(getattr(layout, "coord_width", "int32"))
-    before = run_context_accelerated(False)
-    try:
-        return method(*args, **kwargs)
-    finally:
-        run_context_accelerated(before)
+    return _call_on_route_host(method, args, kwargs)
 
 
 def _dispatcher(name, original):
@@ -1380,21 +1256,6 @@ def generated_layer(receiver, stream):
     Memory: the stream as int64 host columns while the region is built
     (16 B per vertex, transient), then the region (the merge's polygons).
     """
-    from davinci import _kernel
+    from davinci._kernel import _operand_generated_layer
 
-    if int(stream[2].shape[0]) == 0:
-        return None
-    x, y, sizes = (_kernel.facade_column(c, "int64")
-                   for c in stream)  # loop-ok: ring columns
-    try:
-        region = _kernel.Region.from_rings(_key(receiver), x, y, sizes,
-                                           merge=True)
-    except (ValueError, TypeError, OverflowError, ArithmeticError,
-            RuntimeError, MemoryError):
-        return None
-    del x, y, sizes
-    out = CppLayer.born("polygon", receiver, region)
-    # the computed rows, for `raw()`
-    object.__setattr__(out, "_raw_rows", stream)
-    object.__setattr__(out, "_clean", True)
-    return out
+    return _operand_generated_layer(receiver, stream)

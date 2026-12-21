@@ -22,6 +22,7 @@
 #include "hier/index.hpp"
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 namespace davinci::connectivity {
 struct RingSpan;
@@ -124,6 +125,12 @@ std::unique_ptr<api::PolygonSet> sized(api::PolygonSet& source,
                                      int64_t dx, int64_t dy, int32_t mode);
 std::unique_ptr<api::PolygonSet> source_boolean(api::PolygonSet& a, api::PolygonSet& b,
                                                const std::string& op, bool swap_and);
+// Each edge's closed box (x0, y0, x1, y1), int64, in Edges.rows()' order: the subject windows of
+// a near projection, read straight from the set.
+std::vector<int64_t> edge_windows(api::EdgeSet& edges);
+// (source_boolean(a, b, "and"), source_boolean(a, b, "not")) from one merge of each operand.
+std::pair<std::unique_ptr<api::PolygonSet>, std::unique_ptr<api::PolygonSet>>
+source_andnot(api::PolygonSet& a, api::PolygonSet& b);
 std::vector<int64_t> selected_rows(api::PolygonSet& source, api::PolygonSet& subset);
 std::unique_ptr<api::PolygonSet> polygon_edge_relation(api::PolygonSet& a,api::EdgeSet& b,
                                                        const std::string& op,int64_t lo,int64_t hi);

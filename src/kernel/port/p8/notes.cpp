@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p8/notes.hpp"
+#include "checks/parallel.hpp"
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -123,12 +124,18 @@ std::shared_ptr<Buffer> note_buffer(Column values, int type, const std::vector<i
 Buffers tagged_notes(const std::vector<std::string>& names,const std::vector<Column>& numbers,
                      const std::vector<std::vector<std::string>>& strings,
                      const std::vector<std::vector<uint8_t>>& present,
-                     const std::vector<int>& kinds,int64_t count,Column rows,bool subset) {
+                     const std::vector<int>& kinds,int64_t count,Column rows,bool subset,
+                     const std::vector<size_t>* slots) {
     size_t cols=names.size();
-    if(numbers.size()!=cols || strings.size()!=cols || present.size()!=cols || kinds.size()!=cols) throw std::invalid_argument("property column counts differ");
+    if (numbers.size() != cols || kinds.size() != cols || strings.size() != present.size() ||
+        (slots ? slots->size() : strings.size()) != cols)
+        throw std::invalid_argument("property column counts differ");
+    const auto slot = [&](size_t k) { return slots ? (*slots)[k] : k; };
     for(size_t k=0;k<cols;++k) {
         if(kinds[k]==0 && numbers[k].size!=count) throw std::invalid_argument("numeric property length differs");
-        if(kinds[k]!=0 && (strings[k].size()!=static_cast<size_t>(count) || present[k].size()!=static_cast<size_t>(count))) throw std::invalid_argument("string property length differs");
+        if (kinds[k] && (strings.at(slot(k)).size() != static_cast<size_t>(count) ||
+                         present.at(slot(k)).size() != static_cast<size_t>(count)))
+            throw std::invalid_argument("string property length differs");
     }
     int64_t n=subset?rows.size:count;
     std::vector<std::string> lines;
@@ -138,8 +145,11 @@ Buffers tagged_notes(const std::vector<std::string>& names,const std::vector<Col
         if(row<0 || row>=count) throw std::out_of_range("property row outside bounds");
         for(size_t k=0;k<cols;++k) {
             std::string value;
-            if(kinds[k]) {if(!present[k][row]) continue;value="text: '" + escape_note_text(strings[k][row]) + "'";}
-            else {
+            if (kinds[k]) {
+                const size_t source = slot(k);
+                if (!present[source][row]) continue;
+                value = "text: '" + escape_note_text(strings[source][row]) + "'";
+            } else {
                 double v=numbers[k].real(row);if(std::isnan(v)) continue;
                 char buf[128];std::snprintf(buf,sizeof buf,"float: %.12g",v);value=buf;
             }
@@ -149,24 +159,6 @@ Buffers tagged_notes(const std::vector<std::string>& names,const std::vector<Col
     }
     auto kind=sequence(lines.size(),U8,1,false);
     return pack_encoded(lines,{counts->data(),counts->size,8,I64},{kind->data(),kind->size,1,U8},true);
-}
-Buffers pack_selected(const std::vector<std::string>& lines,Column counts,Column kinds,bool has_kinds,Column rows,bool subset) {
-    if(!subset) return pack_encoded(lines,counts,kinds,has_kinds);
-    auto heads=offsets(counts);
-    if(heads->integer(counts.size)!=static_cast<int64_t>(lines.size())) throw std::invalid_argument("note counts do not span text");
-    if(has_kinds && kinds.size!=static_cast<int64_t>(lines.size())) throw std::invalid_argument("note kinds do not span text");
-    auto selected=std::make_shared<Buffer>(rows.size,I64);
-    std::vector<std::string> out;
-    std::vector<uint8_t> tags;
-    for(int64_t i=0;i<rows.size;++i) {
-        auto row=rows.integer(i);
-        if(row<0 || row>=counts.size) throw std::out_of_range("note row outside bounds");
-        selected->put(i,counts.integer(row));
-        for(auto k=heads->integer(row);k<heads->integer(row+1);++k) {
-            out.push_back(lines[k]);if(has_kinds) tags.push_back(kinds.integer(k));
-        }
-    }
-    return pack_encoded(out,{selected->data(),selected->size,8,I64},{tags.data(),static_cast<int64_t>(tags.size()),1,U8},has_kinds);
 }
 Buffers plain_notes(const std::vector<std::string>& values,const std::vector<uint8_t>& present,Column rows,bool subset) {
     if(values.size()!=present.size()) throw std::invalid_argument("note column lengths differ");
@@ -195,31 +187,40 @@ void gather_properties(const std::vector<std::vector<double>>& numbers,
                        int64_t size, Column rows,
                        std::vector<std::vector<double>>& out_numbers,
                        std::vector<std::vector<std::string>>& out_text,
-                       std::vector<std::vector<uint8_t>>& out_present) {
+                       std::vector<std::vector<uint8_t>>& out_present, bool exact) {
     if (numbers.size() != text.size() || text.size() != present.size())
         throw std::invalid_argument("property column counts differ");
-    for (int64_t i = 0; i < rows.size; ++i)
-        if (rows.integer(i) < 0 || rows.integer(i) >= size)
-            throw std::out_of_range("property row out of range");
+    std::vector<int64_t> selected(rows.size);
+    int64_t required = 0;
+    for (int64_t i = 0; i < rows.size; ++i) {
+        const auto row = rows.integer(i);
+        if (row < 0 || row >= size) throw std::out_of_range("property row out of range");
+        selected[i] = row;
+        if (row >= required) required = row + 1;
+    }
+    const auto wrong_length = [&](size_t length) {
+        return length && (exact ? length != static_cast<size_t>(size)
+                                : length < static_cast<size_t>(required));
+    };
     out_numbers.resize(numbers.size()); out_text.resize(text.size()); out_present.resize(present.size());
     // Allocate and validate before workers run so a failed allocation or a bad
     // carrier cannot throw through an OpenMP region.
     for (size_t k = 0; k < numbers.size(); ++k) {
-        if ((!numbers[k].empty() && numbers[k].size() != static_cast<size_t>(size)) ||
-            (!text[k].empty() && text[k].size() != static_cast<size_t>(size)) ||
+        if (wrong_length(numbers[k].size()) || wrong_length(text[k].size()) ||
             present[k].size() != text[k].size())
             throw std::invalid_argument("property column length differs");
         if (!numbers[k].empty()) out_numbers[k].resize(rows.size);
         if (!text[k].empty()) {
             out_text[k].resize(rows.size); out_present[k].resize(rows.size);
             for (int64_t i = 0; i < rows.size; ++i)
-                out_text[k][i].resize(text[k][rows.integer(i)].size());
+                out_text[k][i].resize(text[k][selected[i]].size());
         }
     }
+    const int threads = checks::detail::threads_for(rows.size, checks::detail::kTeamGrain, omp_get_max_threads());
     for (size_t k = 0; k < numbers.size(); ++k) {
-        #pragma omp parallel for
+        #pragma omp parallel for num_threads(threads) if(threads > 1)
         for (int64_t i = 0; i < rows.size; ++i) {
-            auto row = rows.integer(i);
+            const auto row = selected[i];
             if (!numbers[k].empty()) out_numbers[k][i] = numbers[k][row];
             if (!text[k].empty()) {
                 if (!text[k][row].empty())

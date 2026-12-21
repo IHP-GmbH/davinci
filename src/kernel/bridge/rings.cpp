@@ -19,11 +19,17 @@
 #include "bridge/rings.hpp"
 
 #include "bridge/box_grid.hpp"
+#include "bridge/edge_rows.hpp"
 #include "bridge/exact.hpp"
+#include "port/geom/geometry_columns.hpp"
 #include "bridge/keyhole.hpp"
 #include "bridge/piece_sort.hpp"
+#include "bridge/predicate_columns.hpp"
 #include "bridge/row_crossing.hpp"
 #include "bridge/region_probe.hpp"
+#include "checks/lane/lane.hpp"
+#include "connectivity/net_components.hpp"
+#include "filtering/polygon_relation.hpp"
 #include "geometry/property_sidecar.hpp"
 
 #include "api/edge_set.hpp"
@@ -265,6 +271,30 @@ size_t turn_corner(const Path64& contour, const std::vector<uint32_t>& along,
     return n;
 }
 
+// A ring written with a repeated point -- a cut of zero length lands on the
+// very vertex it leaves from, or a hole's vertex IS the contour's -- holds a
+// zero-length edge, which a distance check would pair with its neighbours.
+// Every repeat is dropped, the later visit's edge leading on (`along` kept in
+// step when given), the wrap-around repeat too. O(ring).
+void drop_repeated_points(Path64& out, std::vector<uint32_t>* along) {
+    size_t w = 0;
+    for (size_t r = 0; r < out.size(); ++r) {
+        if (w > 0 && out[r] == out[w - 1]) {
+            if (along != nullptr) (*along)[w - 1] = (*along)[r];
+            continue;
+        }
+        out[w] = out[r];
+        if (along != nullptr) (*along)[w] = (*along)[r];
+        ++w;
+    }
+    out.resize(w);
+    if (along != nullptr) along->resize(w);
+    while (out.size() > 1 && out.back() == out.front()) {
+        out.pop_back();
+        if (along != nullptr) along->pop_back();
+    }
+}
+
 // STITCH ONE HOLE INTO THE CONTOUR by a horizontal cut from the hole's
 // leftmost vertex to the nearest contour edge on its left. Holes are
 // stitched in order of that vertex, left first, so everything the ray can
@@ -335,6 +365,7 @@ void stitch(Path64& contour, std::vector<uint32_t>& along, OriginalEdges& origin
             out.push_back(contour[i]);
             out_along.push_back(along[i]);
         }
+        drop_repeated_points(out, &out_along);
         contour = std::move(out);
         along = std::move(out_along);
         return;
@@ -369,10 +400,7 @@ void stitch(Path64& contour, std::vector<uint32_t>& along, OriginalEdges& origin
             out_along.push_back(along[i]);
         }
     }
-    if (out.size() > 1 && out.back() == out.front()) {
-        out.pop_back();
-        out_along.pop_back();
-    }
+    drop_repeated_points(out, &out_along);
     contour = std::move(out);
     along = std::move(out_along);
 }
@@ -467,13 +495,22 @@ size_t seen_vertex(const Path64& contour, size_t edge, const Point64& m) {
 // The contour with `hole` joined at contour position `at`: ... at, the hole
 // from its vertex `first` round to that vertex again, at again, ... -- a cut
 // from contour[at] to hole[first] run both ways. O(contour + hole).
+// A cut of zero length (the hole's vertex IS the contour's) writes the
+// shared point once at each passage, never twice in a row: a repeated point
+// is a zero-length edge, which a distance check would pair.
 void join_at_vertex(Path64& contour, size_t at, const Path64& hole, size_t first) {
     const size_t n = contour.size(), m = hole.size();
     Path64 out;
     out.reserve(n + m + 2);
     out.insert(out.end(), contour.begin(), contour.begin() + static_cast<std::ptrdiff_t>(at) + 1);
-    for (size_t j = 0; j <= m; ++j) out.push_back(hole[(first + j) % m]);
-    out.insert(out.end(), contour.begin() + static_cast<std::ptrdiff_t>(at), contour.end());
+    for (size_t j = 0; j <= m; ++j) {
+        const Point64& p = hole[(first + j) % m];
+        if (p != out.back()) out.push_back(p);
+    }
+    for (size_t i = at; i < n; ++i) {
+        if (contour[i] != out.back()) out.push_back(contour[i]);
+    }
+    if (out.size() > 1 && out.back() == out.front()) out.pop_back();
     contour = std::move(out);
 }
 
@@ -487,8 +524,11 @@ void join_at_landing(Path64& contour, size_t edge, const Point64& landing, const
     out.reserve(n + m + 3);
     out.insert(out.end(), contour.begin(), contour.begin() + static_cast<std::ptrdiff_t>(edge) + 1);
     if (out.back() != landing) out.push_back(landing);
-    for (size_t j = 0; j <= m; ++j) out.push_back(hole[(first + j) % m]);
-    out.push_back(landing);
+    for (size_t j = 0; j <= m; ++j) {
+        const Point64& p = hole[(first + j) % m];
+        if (p != out.back()) out.push_back(p);
+    }
+    if (out.back() != landing) out.push_back(landing);
     for (size_t i = edge + 1; i < n; ++i) {
         if (contour[i] != out.back()) out.push_back(contour[i]);
     }
@@ -723,16 +763,22 @@ namespace {
 // (closing edge included). Ring starts by one prefix sum, then one parallel
 // pass over the rings with an or-reduction. See rings.hpp.
 template <typename Coord>
-bool stream_has_sloped_edge(const Coord* x, const Coord* y, const int64_t* sizes, size_t ring_count) {
+bool stream_has_sloped_edge(const Coord* x, const Coord* y, const int64_t* sizes, size_t ring_count,
+                            size_t available) {
     std::vector<int64_t> starts(ring_count + 1, 0);
+    bool overrun = false;
     for (size_t r = 0; r < ring_count; ++r) {
-        if (sizes[r] < 0) throw std::invalid_argument("bridge: a ring size is negative");
-        starts[r + 1] = starts[r] + sizes[r];
+        const int64_t count = sizes[r];
+        if (count < 0) throw std::invalid_argument("bridge: a ring size is negative");
+        if (static_cast<size_t>(count) > available - static_cast<size_t>(starts[r]) ||
+            count > INT64_MAX - starts[r]) overrun = true;
+        starts[r + 1] = overrun ? starts[r] : starts[r] + count;
     }
+    if (overrun) throw std::out_of_range("Out of bounds on buffer access (axis 0)");
     bool sloped = false;
 #pragma omp parallel for schedule(static) reduction(||:sloped)
     for (int64_t r = 0; r < static_cast<int64_t>(ring_count); ++r) {
-        const int64_t first = starts[r], n = sizes[r];
+        const int64_t first = starts[r], n = starts[r + 1] - first;
         for (int64_t v = 0; v < n; ++v) {
             const int64_t a = first + v, b = first + (v + 1) % n;
             if (x[a] != x[b] && y[a] != y[b]) {
@@ -747,11 +793,21 @@ bool stream_has_sloped_edge(const Coord* x, const Coord* y, const int64_t* sizes
 }  // namespace
 
 bool rings_have_sloped_edge(const int32_t* x, const int32_t* y, const int64_t* sizes, size_t ring_count) {
-    return stream_has_sloped_edge(x, y, sizes, ring_count);
+    return stream_has_sloped_edge(x, y, sizes, ring_count, INT64_MAX);
+}
+
+bool rings_have_sloped_edge(const int32_t* x, const int32_t* y, const int64_t* sizes, size_t ring_count,
+                            size_t available) {
+    return stream_has_sloped_edge(x, y, sizes, ring_count, available);
 }
 
 bool rings_have_sloped_edge(const int64_t* x, const int64_t* y, const int64_t* sizes, size_t ring_count) {
-    return stream_has_sloped_edge(x, y, sizes, ring_count);
+    return stream_has_sloped_edge(x, y, sizes, ring_count, INT64_MAX);
+}
+
+bool rings_have_sloped_edge(const int64_t* x, const int64_t* y, const int64_t* sizes, size_t ring_count,
+                            size_t available) {
+    return stream_has_sloped_edge(x, y, sizes, ring_count, available);
 }
 
 namespace {
@@ -873,9 +929,10 @@ std::unique_ptr<api::PolygonSet> exportable_merge(std::unique_ptr<api::PolygonSe
 
 }  // namespace
 
-std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
-    uint32_t layer_key, const int64_t* x, const int64_t* y,
-    const int64_t* sizes, size_t ring_count, bool merge) {
+template <bool bounded, typename Coord>
+static std::unique_ptr<api::PolygonSet> build_rings(
+    uint32_t layer_key, const Coord* x, const Coord* y,
+    const int64_t* sizes, size_t ring_count, size_t vertices, bool merge) {
     // THE GEOMETRY CORE'S COORDINATE RANGE, the same bound the binding's
     // stream check holds (`_kernel._stream`): within +-2^60 every span is
     // below 2^61 and every cell offset, tile corner and cross-product factor
@@ -887,18 +944,23 @@ std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
     size_t at = 0;
     for (size_t r = 0; r < ring_count; ++r) {
         const auto count = static_cast<size_t>(sizes[r]);
+        // Public buffers can change between preflight and construction.
+        if constexpr (bounded) {
+            if (count > vertices - at) throw std::invalid_argument("bridge: ring sizes do not tile the columns");
+        }
         Path64& path = data.paths[r];
         path.resize(count);
         // REVERSED: the product's outers are clockwise, Clipper2's
         // positive rings counter-clockwise.
         for (size_t v = 0; v < count; ++v) {
             const size_t src = at + count - 1 - v;
-            if (x[src] < -kCoordinateLimit || x[src] > kCoordinateLimit ||
-                y[src] < -kCoordinateLimit || y[src] > kCoordinateLimit) {
+            const Point64 point(x[src], y[src]);
+            if (point.x < -kCoordinateLimit || point.x > kCoordinateLimit ||
+                point.y < -kCoordinateLimit || point.y > kCoordinateLimit) {
                 throw std::overflow_error(
                     "bridge: a ring coordinate is beyond +-2^60, the geometry core's range");
             }
-            path[v] = Point64(x[src], y[src]);
+            path[v] = point;
         }
         // AND THEN EVERY RING POSITIVE, whatever the stream said. A flatten
         // through a MIRRORED placement keeps the vertex order and so runs
@@ -914,6 +976,9 @@ std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
         }
         at += count;
     }
+    if constexpr (bounded) {
+        if (at != vertices) throw std::invalid_argument("bridge: ring sizes do not tile the columns");
+    }
     if (merge) {
         merge_exact(data);
     } else {
@@ -924,6 +989,24 @@ std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
     auto set = std::make_unique<api::PolygonSet>(std::move(data));
     set->set_derived_layer(true);
     return merge ? exportable_merge(std::move(set)) : std::move(set);
+}
+
+std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
+    uint32_t layer_key, const int64_t* x, const int64_t* y,
+    const int64_t* sizes, size_t ring_count, bool merge) {
+    return build_rings<false>(layer_key, x, y, sizes, ring_count, 0, merge);
+}
+
+std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
+    uint32_t layer_key, const int32_t* x, const int32_t* y,
+    const int64_t* sizes, size_t ring_count, size_t vertices, bool merge) {
+    return build_rings<true>(layer_key, x, y, sizes, ring_count, vertices, merge);
+}
+
+std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
+    uint32_t layer_key, const int64_t* x, const int64_t* y,
+    const int64_t* sizes, size_t ring_count, size_t vertices, bool merge) {
+    return build_rings<true>(layer_key, x, y, sizes, ring_count, vertices, merge);
 }
 
 namespace {
@@ -2123,6 +2206,101 @@ bool rows_sharing_area(api::PolygonSet& rows, api::PolygonSet& partner, bool neg
     return true;
 }
 
+int64_t area_test_host_bytes(const geometry::LayerPolygons& a, const geometry::LayerPolygons& b) {
+    const size_t na = a.paths.size();
+    const size_t nb = b.paths.size();
+    uint64_t bytes = na;
+    for (size_t k = 0; k < na; ++k) {
+        if (static_cast<size_t>(geometry::topology::normalize_owner_index(a.owner_idx[k], na, k)) != k) bytes += 8;
+    }
+    std::vector<uint32_t> edges(nb, 0);  // per polygon of B, at its hull
+    for (size_t k = 0; k < nb; ++k) {
+        const auto owner = static_cast<size_t>(geometry::topology::normalize_owner_index(b.owner_idx[k], nb, k));
+        edges[owner] += static_cast<uint32_t>(std::min<size_t>(b.paths[k].size(), UINT32_MAX - edges[owner]));
+    }
+    bytes += 4 * static_cast<uint64_t>(nb);
+    for (size_t k = 0; k < nb; ++k) {
+        if (static_cast<size_t>(geometry::topology::normalize_owner_index(b.owner_idx[k], nb, k)) != k) continue;
+        bytes += 45;
+        if (edges[k] > kIndexedEdges) bytes += 40 * static_cast<uint64_t>(edges[k]);
+    }
+    return static_cast<int64_t>(std::min<uint64_t>(bytes, static_cast<uint64_t>(INT64_MAX)));
+}
+
+bool rows_sharing_area_on_device(api::PolygonSet& rows, api::PolygonSet& partner, bool negate,
+                                 int64_t lane_budget, int64_t lane_min_rings, int64_t lane_min_join_rings,
+                                 int threads, std::vector<int64_t>& out) {
+    if (lane_min_rings <= 0) return false;
+    const geometry::LayerPolygons& data = rows.get_data();
+    const geometry::LayerPolygons& other = partner.get_data();
+    // rows_sharing_area's own conditions, and both sets non-empty (the join's)
+    if (data.paths.empty() || other.paths.empty() || !rows.is_merge_normalized() || rows.is_merge_sticky_raw() ||
+        !partner.is_merge_normalized() || partner.is_merge_sticky_raw() || !data.has_valid_topology() ||
+        !other.has_valid_topology()) {
+        return false;
+    }
+    const auto degenerate = [](const geometry::LayerPolygons& layer) {
+        return std::any_of(layer.paths.begin(), layer.paths.end(), [](const Path64& p) { return p.size() < 3; });
+    };
+    if (degenerate(data) || degenerate(other)) return false;
+    connectivity::NetLaneOptions lane;
+    lane.min_rings = lane_min_rings;
+    lane.budget_bytes = lane_budget;
+    lane.min_join_rings = std::max<int64_t>(lane_min_join_rings, 0);
+    lane.host_path_bytes = area_test_host_bytes(data, other);
+    // the polygon groups the join's pairs are decided by, which the area test does not build:
+    // per polygon a list (48 B with its allocation), per ring its entry and its group (8 B)
+    const auto hulls = [](const geometry::LayerPolygons& layer) {
+        const size_t n = layer.paths.size();
+        int64_t count = 0;
+        for (size_t k = 0; k < n; ++k) {
+            count += static_cast<size_t>(geometry::topology::normalize_owner_index(layer.owner_idx[k], n, k)) == k;
+        }
+        return count;
+    };
+    lane.caller_device_bytes = 48 * (hulls(data) + hulls(other)) +
+                               8 * static_cast<int64_t>(data.paths.size() + other.paths.size());
+    // THE CURVE BEFORE ANYTHING IS BUILT: the join's int32 columns alone (8 B a vertex and a
+    // ring of both sets) are a floor of what the device path holds, so where they and the
+    // groups pass the area test's bytes an automatic run's admission refuses the call -- it is
+    // refused here, before the groups and the columns are built for nothing
+    const auto vertices = [](const geometry::LayerPolygons& layer) {
+        int64_t n = 0;
+        for (const Path64& p : layer.paths) n += static_cast<int64_t>(p.size());
+        return n;
+    };
+    const int64_t floor_bytes = lane.caller_device_bytes +
+                                8 * (vertices(data) + vertices(other) +
+                                     static_cast<int64_t>(data.paths.size() + other.paths.size()));
+    if (floor_bytes > lane.host_path_bytes && checks::lane::automatic_run()) return false;
+    std::vector<std::vector<int32_t>> groups;
+    std::vector<uint64_t> keys;
+    if (!filtering::device_polygon_pairs(data, other, threads, lane, groups, keys)) return false;
+    // THE CANDIDATES: every ring of a receiver polygon some argument polygon shares a point with
+    // (keys ascending, so one receiver's pairs are adjacent)
+    std::vector<uint8_t> shares(data.paths.size(), 0);
+    for (size_t i = 0; i < keys.size();) {
+        const auto g = static_cast<size_t>(keys[i] >> 32);
+        if (g >= groups.size()) return false;  // a pair naming no polygon: the CPU answers
+        for (const int32_t r : groups[g]) shares[static_cast<size_t>(r)] = 1;
+        while (i < keys.size() && static_cast<size_t>(keys[i] >> 32) == g) ++i;
+    }
+    keys = {};
+    groups = {};
+    if (!polygons_sharing_area(data, other, shares, true)) return false;
+    out.clear();
+    const size_t n = data.paths.size();
+    int64_t row = 0;
+    for (size_t k = 0; k < n; ++k) {
+        if (static_cast<size_t>(geometry::topology::normalize_owner_index(data.owner_idx[k], n, k)) != k) {
+            continue;
+        }
+        if ((shares[k] != 0) != negate) out.push_back(row);
+        ++row;
+    }
+    return true;
+}
+
 std::vector<int64_t> subset_rows(api::PolygonSet& whole,
                                  api::PolygonSet& subset) {
     // WHICH ROWS A SELECTION KEPT. The geometry core's selectors answer a new
@@ -2227,33 +2405,102 @@ void edges_from_edge_set(api::EdgeSet& set, bool reverse,
     }
 }
 
-std::unique_ptr<api::EdgeSet> edge_set_from_rows(
-    uint32_t layer_key, const int64_t* rows, size_t edge_count,
-    bool reverse) {
-    // Four coordinates per edge: a count whose product would wrap sized a
-    // short buffer the copy below runs past.
+void PredicateWords::assign(port::stream::StreamColumn source, bool pinned_readonly) {
+    count_ = source.count;
+    if (!count_) {
+        data_ = &empty_;
+    } else if (pinned_readonly && source.width == sizeof(int64_t) && !source.swapped &&
+               (count_ == 1 || source.stride == sizeof(int64_t)) &&
+               reinterpret_cast<uintptr_t>(source.data) % alignof(int64_t) == 0) {
+        data_ = reinterpret_cast<const int64_t*>(source.data);
+    } else {
+        words_ = std::make_unique_for_overwrite<int64_t[]>(count_);
+        source.copy_to(sizeof(int64_t), words_.get());
+        data_ = words_.get();
+    }
+    check_range_ = source.width == 8;
+    unsigned_ = source.is_unsigned;
+}
+
+port::stream::Result PredicateWords::range(port::stream::Field field) const noexcept {
+    if (!check_range_) return {};
+    return port::stream::check_range(
+        {reinterpret_cast<const unsigned char*>(data()), sizeof(int64_t), static_cast<int64_t>(size())},
+        field, unsigned_, false);
+}
+
+port::stream::Result PredicateWords::sizes(int64_t vertices) const noexcept {
+    return port::stream::check_sizes({data(), static_cast<int64_t>(size())}, vertices);
+}
+
+bool checked_ring_crosses(const PredicateWords& x, const PredicateWords& y) {
+    if (x.size() != y.size()) {
+        throw std::invalid_argument("ring: x and y have " + std::to_string(x.size()) +
+                                    " and " + std::to_string(y.size()) + " vertices");
+    }
+    using namespace port::stream;
+    if (x.range(Field::x).failure == Failure::coordinate ||
+        y.range(Field::y).failure == Failure::coordinate) {
+        throw std::overflow_error("ring: a coordinate is beyond +-2**60");
+    }
+    return exact_ring_crosses_itself(x.data(), y.data(), x.size());
+}
+
+void check_ring_pair_side(const PredicateWords& x, const PredicateWords& y,
+                          const PredicateWords& sizes, bool receiver) {
+    using namespace port::stream;
+    const char* side = receiver ? "receiver" : "partner";
+    if (x.size() != y.size() || sizes.sizes(x.size()).failure != Failure::none) {
+        throw std::invalid_argument(std::string("ring pairs: the ") + side + " stream's columns do not tile");
+    }
+    if (x.range(Field::x).failure == Failure::coordinate ||
+        y.range(Field::y).failure == Failure::coordinate) {
+        throw std::overflow_error(std::string("ring pairs: a ") + side + " coordinate is beyond +-2**60");
+    }
+}
+
+template<class Word>
+static std::unique_ptr<api::EdgeSet> store_edge_rows(
+    uint32_t layer_key, const Word* rows, size_t edge_count, bool reverse) {
     if (edge_count > std::numeric_limits<size_t>::max() / 4u) {
         throw std::length_error("bridge: more edges than one buffer can index");
     }
     std::vector<int32_t> coords(edge_count * 4u);
-    constexpr int64_t lo = std::numeric_limits<int32_t>::min();
-    constexpr int64_t hi = std::numeric_limits<int32_t>::max();
-    for (size_t e = 0; e < edge_count; ++e) {
-        for (size_t c = 0; c < 4; ++c) {
-            const size_t src = 4 * e + (reverse ? (c + 2) % 4 : c);
-            const int64_t v = rows[src];
-            if (v < lo || v > hi) {
-                throw std::overflow_error(
-                    "bridge: an edge coordinate is beyond int32, which the "
-                    "geometry core's edges cannot hold");
-            }
-            coords[4 * e + c] = static_cast<int32_t>(v);
+    bool outside = false;
+    const size_t flip = reverse ? 2 : 0;
+    #pragma omp simd reduction(||:outside)
+    for (size_t i = 0; i < coords.size(); ++i) {
+        const Word value = rows[i ^ flip];
+        if constexpr (sizeof(Word) > sizeof(int32_t)) {
+            outside |= value < std::numeric_limits<int32_t>::min() ||
+                       value > std::numeric_limits<int32_t>::max();
         }
+        coords[i] = static_cast<int32_t>(value);
+    }
+    if (outside) {
+        throw std::overflow_error("bridge: an edge coordinate is beyond int32, which the "
+                                  "geometry core's edges cannot hold");
     }
     auto set = std::make_unique<api::EdgeSet>(layer_key);
     set->append_raw_edges(coords.data(), edge_count);
     set->finalize_writes();
     return set;
+}
+
+std::unique_ptr<api::EdgeSet> edge_set_from_rows(
+    uint32_t key, const int64_t* rows, size_t count, bool reverse) {
+    return store_edge_rows(key, rows, count, reverse);
+}
+
+std::unique_ptr<api::EdgeSet> edge_set_from_rows(
+    uint32_t key, const int32_t* rows, size_t count, bool reverse) {
+    return store_edge_rows(key, rows, count, reverse);
+}
+
+std::unique_ptr<api::EdgeSet> select_edge_rows(api::EdgeSet& set, const int64_t* rows, size_t count) {
+    std::vector<uint8_t> keep(set.size(), 0);
+    port::geom::mark_rows(rows, count, keep);
+    return set.select_by_mask(keep);
 }
 
 std::pair<std::unique_ptr<api::EdgeSet>, std::unique_ptr<api::EdgeSet>>

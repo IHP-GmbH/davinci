@@ -150,7 +150,7 @@ def test_generated_edge_provenance_is_not_an_edge_row_index(tmp_path, monkeypatc
     path, _layout, _top = _design(tmp_path, False, 32)
     layout = davinci.Layout(str(path))
     from davinci.arrays import EdgeArray
-    from davinci._port_p8_cmds import edge_report_arrays
+    from davinci._core import _generated_edge_report_arrays as edge_report_arrays
 
     values = np.array([0], dtype=np.int32)
     owner = davinci.Layer.from_edge_array(layout.read_layer(1, 0), EdgeArray(
@@ -170,7 +170,11 @@ def test_generated_edge_provenance_is_not_an_edge_row_index(tmp_path, monkeypatc
 @pytest.mark.parametrize("deep", [False, True])
 @pytest.mark.parametrize("comparison", ["==", "!="])
 def test_comparison_report_preserves_receiver_cell(tmp_path, monkeypatch, deep, comparison):
-    """Equality and inequality edges keep the reference release's report owner."""
+    """Equality and inequality edges are flat answers: the top cell owns them, deep or flat.
+
+    Their coordinates are the top cell's frame; attributing them to a leaf
+    cell made every flattening reader place each edge once per placement.
+    """
     path, _layout, _top = _design(tmp_path, deep, 32)
     layout = davinci.Layout(str(path))
     source = layout.read_layer(1, 0)
@@ -183,7 +187,7 @@ def test_comparison_report_preserves_receiver_cell(tmp_path, monkeypatch, deep, 
     assert report.add_output(result, "comparison", notes=None) == result.size
     report.save()
     cells = {item.findtext("cell") for item in ET.parse(report_path).findall("./items/item")}
-    assert cells == {"LEAF" if deep else "TOP"}
+    assert cells == {"TOP"}
 
 
 def test_comparison_retains_explicit_wide_receiver(tmp_path, monkeypatch):

@@ -17,10 +17,13 @@
  */
 
 #include "hierarchy/deep_scalar.hpp"
+#include "hierarchy/tree_columns.hpp"
+#include "io/layout_probe_tree_view.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -238,7 +241,124 @@ double fractional_sum(std::size_t count, Value value) {
     return tail;
 }
 
-}  // namespace
+template <class Source, class Target>
+void convert_pin(const CheckedView& view, std::byte* storage) {
+    const auto* first = static_cast<const Source*>(view.data);
+    auto* out = reinterpret_cast<Target*>(storage);
+    if (view.stride == 1) {
+        std::copy_n(first, view.length, out);
+    } else {
+        #pragma omp parallel for if(view.length >= 32768)
+        for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(view.length); ++i)
+            out[i] = static_cast<Target>(first[i * view.stride]);
+    }
+}
+
+template <class Target>
+void convert_pin(const CheckedView& view, std::unique_ptr<std::byte[]>& output) {
+    if (view.length > std::numeric_limits<std::ptrdiff_t>::max() / sizeof(Target))
+        throw std::overflow_error("buffer size overflow");
+    if (!view.length) return;
+    output.reset(new std::byte[view.length * sizeof(Target)]);
+    switch (view.kind) {
+        case ColumnKind::Int32: return convert_pin<int32_t, Target>(view, output.get());
+        case ColumnKind::Int64: return convert_pin<int64_t, Target>(view, output.get());
+        case ColumnKind::UInt8: return convert_pin<uint8_t, Target>(view, output.get());
+        case ColumnKind::Bool: return convert_pin<bool, Target>(view, output.get());
+        case ColumnKind::UInt32: return convert_pin<uint32_t, Target>(view, output.get());
+        case ColumnKind::Float64: return convert_pin<double, Target>(view, output.get());
+        case ColumnKind::UInt64: return convert_pin<uint64_t, Target>(view, output.get());
+        case ColumnKind::Int8: return convert_pin<int8_t, Target>(view, output.get());
+        case ColumnKind::Int16: return convert_pin<int16_t, Target>(view, output.get());
+        case ColumnKind::UInt16: return convert_pin<uint16_t, Target>(view, output.get());
+    }
+}
+
+template <class T>
+void snapshot(const void* src, size_t count, std::vector<T>& out) {
+    out.resize(count);
+    if (count) std::memcpy(out.data(), src, count * sizeof(T));
+}
+
+template <class T>
+void snapshot_cell_ids(const void* source, std::vector<uint32_t>& owners, size_t cells) {
+    const auto* next = static_cast<const std::byte*>(source);
+    std::generate(owners.begin(), owners.end(), [&]() -> uint32_t {
+        T id;
+        std::memcpy(&id, next, sizeof(id));
+        next += sizeof(id);
+        const auto index = static_cast<uint64_t>(id);
+        if (index >= cells || index > UINT32_MAX)
+            throw std::invalid_argument("weighted cell outside plan");
+        return static_cast<uint32_t>(index);
+    });
+}
+} // namespace
+
+void DeepColumnInput::bind(const TypedSpan& span, ColumnKind target) {
+    pin_ = span.view(span.kind(), span.width(), 0, span.length());
+    if (target == pin_.kind && (pin_.length < 2 || pin_.stride == 1)) {
+        data = pin_.data;
+        writable = pin_.writable;
+        return;
+    }
+    switch (target) {
+        case ColumnKind::Int32: convert_pin<int32_t>(pin_, converted_); break;
+        case ColumnKind::Int64: convert_pin<int64_t>(pin_, converted_); break;
+        case ColumnKind::UInt8: convert_pin<uint8_t>(pin_, converted_); break;
+        case ColumnKind::Bool: convert_pin<bool>(pin_, converted_); break;
+        case ColumnKind::UInt32: convert_pin<uint32_t>(pin_, converted_); break;
+        case ColumnKind::Float64: convert_pin<double>(pin_, converted_); break;
+        case ColumnKind::UInt64: convert_pin<uint64_t>(pin_, converted_); break;
+        case ColumnKind::Int8: convert_pin<int8_t>(pin_, converted_); break;
+        case ColumnKind::Int16: convert_pin<int16_t>(pin_, converted_); break;
+        case ColumnKind::UInt16: convert_pin<uint16_t>(pin_, converted_); break;
+    }
+    data = converted_.get();
+    writable = true;
+}
+
+void WeightedScalarRows::assign(const void* measures, const void* owners, ColumnKind owner_kind,
+                                size_t rows, const void* weights, size_t cells) {
+    owners_.resize(rows);
+    switch (owner_kind) {
+        case ColumnKind::Int8: snapshot_cell_ids<int8_t>(owners, owners_, cells); break;
+        case ColumnKind::UInt8: snapshot_cell_ids<uint8_t>(owners, owners_, cells); break;
+        case ColumnKind::Int16: snapshot_cell_ids<int16_t>(owners, owners_, cells); break;
+        case ColumnKind::UInt16: snapshot_cell_ids<uint16_t>(owners, owners_, cells); break;
+        case ColumnKind::Int32: snapshot_cell_ids<int32_t>(owners, owners_, cells); break;
+        case ColumnKind::UInt32: snapshot_cell_ids<uint32_t>(owners, owners_, cells); break;
+        case ColumnKind::Int64: snapshot_cell_ids<int64_t>(owners, owners_, cells); break;
+        case ColumnKind::UInt64: snapshot_cell_ids<uint64_t>(owners, owners_, cells); break;
+        default: throw std::invalid_argument("weighted cell ids must hold integers");
+    }
+    snapshot(measures, rows, measures_);
+    snapshot(weights, cells, weights_);
+}
+
+DeepScalarResult WeightedScalarRows::total() const {
+    return scalar_weighted_sum(measures_, owners_, weights_, {}, false);
+}
+
+void widen_cell_ids(const std::vector<uint32_t>& ids, int64_t* out) noexcept {
+    std::copy(ids.begin(), ids.end(), out);
+}
+
+RingLengthError ring_length_error(size_t x, size_t y, size_t starts,
+                                  size_t sizes, size_t owners) noexcept {
+    if (starts != sizes || owners != sizes) return RingLengthError::Rows;
+    if (x != y) return RingLengthError::Vertices;
+    return RingLengthError::Valid;
+}
+
+double projection_extent(double extent) noexcept {
+    return extent * (1.0 + 0x1p-40) + 2.0;
+}
+
+ProjectionBytes projection_bytes(uint64_t rings, uint64_t vertices, int width, int ring_columns) noexcept {
+    const Integer bytes = 2 * Integer(vertices) * width + 8 * Integer(rings) * ring_columns;
+    return {static_cast<int64_t>(bytes >> 64), static_cast<uint64_t>(bytes)};
+}
 
 // Measure one row without a vertex-sized owner column. Area uses rebased
 // products; the 2^62 budget and width-native deltas match the tensor guard.
@@ -342,5 +462,38 @@ template std::vector<int64_t> scalar_row_measures<int64_t>(const int64_t*, const
 
 template int64_t scalar_row_measure<int32_t>(const int32_t*, const int32_t*, std::size_t, ScalarOperation);
 template int64_t scalar_row_measure<int64_t>(const int64_t*, const int64_t*, std::size_t, ScalarOperation);
+
+TypedSpan tree_levels_column(const PlacementTree& tree) {
+    const auto& levels = tree.levels();
+    std::vector<int64_t> widened(levels.begin(), levels.end());
+    return take_tree_column(widened);
+}
+
+TypedSpan tree_reached_column(const PlacementTree& tree) {
+    auto reached = tree.reached();
+    return take_tree_column(reached);
+}
+
+TypedSpan tree_multiplicity_column(const PlacementTree& tree) {
+    const auto& counts = tree.multiplicity();
+    std::vector<int64_t> column(counts.begin(), counts.end());
+    return take_tree_column(column);
+}
+
+HierProfile tree_profile(const LayoutDatabase& db, const PlacementTree& tree,
+                         HierProfileOptions& options, double& seconds) {
+    PlacementTreeProfileView view(tree, db);
+    const auto start = std::chrono::steady_clock::now();
+    auto result = hierarchy_profile(db, view, std::move(options));
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
+HierProfile tree_neighbours(const LayoutDatabase& db, const PlacementTree& tree,
+                            NeighbourProfileCache& cache, std::vector<uint32_t>& keys,
+                            HierProfileOptions& options, double& seconds) {
+    PlacementTreeProfileView view(tree, db);
+    return cache.get(db, view, std::move(keys), std::move(options), seconds);
+}
 
 }  // namespace davinci::hierarchy

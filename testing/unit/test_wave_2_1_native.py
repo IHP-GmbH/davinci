@@ -135,6 +135,12 @@ def _preserved_deep_generated(layer, plan, stream, frame):
     from davinci.arrays.polygon import PolygonArray
     from davinci.layer import Layer
 
+    def host(column):
+        export = getattr(column, "export", None)
+        return np.asarray(export() if export is not None else column)
+
+    # The engine hands native columns; the preserved oracle reads host arrays.
+    stream, frame = tuple(host(column) for column in stream), host(frame)
     x, y, sizes, ctid = _preserved_generated_columns(plan, stream, frame)
     made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
                                polygon_array=PolygonArray(ctid, np.asarray(sizes).astype(np.uint32)),

@@ -23,7 +23,6 @@ that line, at one and at twelve threads, are the same path for path and cover
 what KLayout 0.30.9's merge covers.
 """
 
-import time
 
 import klayout.db as kdb
 import numpy as np
@@ -127,25 +126,3 @@ def test_ring_stream_is_the_same_on_both_sides_of_the_team_line(count):
     alone = _streamed(rings, 1)
     assert _streamed(rings, 12) == alone
     assert len(alone[2]) == count
-
-
-@pytest.mark.performance
-def test_small_merges_do_not_pay_a_thread_team():
-    """A 16-ring merge at twelve threads costs at most three times its one-thread time (it was over six)."""
-    x, y, sizes = _stream(_rings(16), np.int64)
-
-    def per_merge(threads):
-        before = _kernel.max_threads()
-        _kernel.set_threads(threads)
-        try:
-            best = float("inf")
-            for _ in range(3):  # loop-ok: three timing rounds
-                start = time.perf_counter()
-                for _ in range(2000):  # loop-ok: the measured repeats
-                    _kernel.Region.from_rings(KEY, x, y, sizes, merge=True)
-                best = min(best, (time.perf_counter() - start) / 2000)
-            return best
-        finally:
-            _kernel.set_threads(before)
-
-    assert per_merge(12) <= 3 * per_merge(1)

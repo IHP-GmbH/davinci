@@ -20,14 +20,16 @@ the committed KLayout 0.30.9 oracle for one command replayed over
 group 7's corpus (``data/first_edges/klayout_0_30_9.json``), twenty
 producers, through ``_flatoracle.PairConversionOracle``.
 
-WHICH EDGE IS THE first ONE is the producer's convention, and the
-fixture says per category what the two engines can agree on: a
-two-layer check's pairs put the receiver's edge first on both engines
-and compare exactly; a symmetric check's pairs are split lesser /
-greater here -- the order both engines REPORT them in -- while the
-reference's own accessor answers its scanner's order; a single-layer
-edge-receiver check is scanner order on both, and only the union is
-comparable. The reasoning is in ``_flatdivergence``.
+WHICH EDGE IS THE first ONE is the pair's own order, and the fixture
+says per category what the two engines agree on: a two-layer check's
+pairs put the receiver's edge first on both engines and compare
+exactly; a one-polygon pair (width, notch) is split as the reference's
+box scanner reports it, on both engines, and compares exactly against
+the reference's own lists; a two-polygon pair (space, isolated) keeps
+the polygon met first, first, while the reference follows its local
+processor, so only the union compares; a single-layer edge-receiver
+check is scanner order on both, and only the union is comparable. The
+reasoning is in ``_flatdivergence``.
 """
 
 from _flatoracle import PairConversionOracle

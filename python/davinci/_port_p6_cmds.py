@@ -34,7 +34,6 @@ def density_scan(layer, args, kwargs, inverse):
     """
     from davinci.cpproute import CppLayer, count_route, _width
     from davinci.density import _parse, _dbu_pair
-    from davinci.props import Props
 
     layer = CppLayer.adopt(layer)
     layer._require_kind("polygon")
@@ -50,14 +49,12 @@ def density_scan(layer, args, kwargs, inverse):
     count = None if scan.count is None else (int(scan.count[0]), int(scan.count[1]))
     boundary = None if scan.boundary is None else CppLayer.adopt(scan.boundary)._cpp_region()
     source, other, overlap = _density_input(layer)
-    handle, num, den = _kernel.port_p6_density(
+    handle, props = _kernel.port_p6_density(
         source, boundary, size, step, origin, count,
         scan.lo, scan.hi, scan.padding == "ignore", inverse, _width(layer._layout)(0).itemsize * 8,
-        other, overlap)
+        other, overlap, _properties=True)
     out = CppLayer.born("polygon", layer, handle, merged=False)
-    out._props = Props(len(num))
-    out._props.put("density_num2", num)
-    out._props.put("density_den2", den)
+    out._props = props
     out._props.put("density_lo_ppm", _ppm(scan.lo, 0))
     out._props.put("density_hi_ppm", _ppm(scan.hi, 1_000_000))
     out._props.put("density_mode", int(inverse))

@@ -68,8 +68,7 @@ def test_cell_cut_gather_and_verification_are_native(dtype, monkeypatch):
     table = _boxes([[0, 0, 20, 10], [0, 0, 10, 10], [0, 0, 20, 10], [0, 0, 10, 10]],
                    [2, 0, 1, 3], dtype)
     partner = _boxes([[5, -5, 15, 15], [-5, -5, 15, 15], [5, -5, 15, 15]], [2, 0, 1], dtype)
-    monkeypatch.setattr(cover, "_cell_rings", _fail)
-    monkeypatch.setattr(cover, "_piece_rows", _fail)
+    assert not hasattr(cover, "_cell_rings") and not hasattr(cover, "_piece_rows")
     monkeypatch.setattr(np, "argsort", _fail)
     monkeypatch.setattr(np, "unique", _fail)
     cuts = _kernel.P7CellCuts(0, table, [0, 1, 2, 3], partner, "not")
@@ -152,18 +151,18 @@ def test_area_and_table_assembly_are_native(dtype, monkeypatch):
     assert joined["x"].dtype == dtype
     assert joined["cell"].tolist() == [0, 1, 2]
     assert cover._table_boxes(joined).tolist() == [[-20, -10, -5, 0], [0, 0, 1, 1], [20, 0, 30, 20]]
-    assert cover._row_area2(joined).tolist() == [-300, -2, -400]
+    assert _kernel.p7_signed_areas(joined).tolist() == [-300, -2, -400]
     assert _kernel.p7_has_placed_area(joined, [0, 1, 0])
     assert not _kernel.p7_has_placed_area(joined, [0, 0, 0])
     empty = _boxes([])
-    assert cover._row_area2(empty).tolist() == []
+    assert _kernel.p7_signed_areas(empty).tolist() == []
     assert not _kernel.p7_has_placed_area(empty, [])
 
 
 def test_signed_area_wraps_at_int64_without_undefined_arithmetic():
     """Products beyond int64 retain the former array result exactly."""
     table = _boxes([[-2**31, -2**31, 2**31-1, 2**31-1]])
-    assert cover._row_area2(table).tolist() == [2**34-2]
+    assert _kernel.p7_signed_areas(table).tolist() == [2**34-2]
     broken = dict(table, starts=np.array([1]))
     with pytest.raises(ValueError, match="noncontiguous"):
         _kernel.p7_signed_areas(broken)
@@ -220,8 +219,7 @@ def test_commands_match_old_body_and_reach_cell_kernel(tmp_path, monkeypatch, fl
         layout = davinci.Layout(str(path))
         a, b = layout.read_layer(1, 0), layout.read_layer(2, 0)
         monkeypatch.setattr(_kernel, "P7CellCuts", traced)
-        monkeypatch.setattr(cover, "_cell_rings", _fail)
-        monkeypatch.setattr(cover, "_piece_rows", _fail)
+        assert not hasattr(cover, "_cell_rings") and not hasattr(cover, "_piece_rows")
         got = a & b if op == "and" else a - b
         assert got is not None
         if not flat:
@@ -254,8 +252,7 @@ def test_accepted_cell_answers_retain_hierarchy(tmp_path, monkeypatch, op):
         settings.device = "cpu"
         _layout, reads = _open(path)
         monkeypatch.setattr(_kernel, "P7CellCuts", traced)
-        monkeypatch.setattr(cover, "_cell_rings", _fail)
-        monkeypatch.setattr(cover, "_piece_rows", _fail)
+        assert not hasattr(cover, "_cell_rings") and not hasattr(cover, "_piece_rows")
         counter = _cpphier.route_counts()["hier"].get("cover rows in cells", 0)
         got = reads[ACTIV] & reads[PSD] if op == "and" else reads[ACTIV] - reads[PSD]
         assert calls == [op]

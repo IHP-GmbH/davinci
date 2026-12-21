@@ -19,6 +19,15 @@
 #include "port/p5/graph.hpp"
 #include <string>
 namespace davinci::port::p5 {
+// Keep the submitted groups independent of later argument callbacks.
+class NetGroups {
+    std::vector<Column> groups_;
+public:
+    void begin_group() { groups_.emplace_back(); }
+    void append(ColumnView values);
+    Column remap(int64_t nets, int threads) const { return net_remap(nets, groups_, threads); }
+};
+
 struct Fraction { std::string numerator, denominator; double value = 0; };
 struct Operand { Column area, perimeter; Fraction af, pf; };
 struct Diode { Column area; Fraction factor; };

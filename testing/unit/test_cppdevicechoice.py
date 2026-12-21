@@ -62,6 +62,8 @@ def _environment(cache, recalibrate=False):
                  "DAVINCI_LANE_HAND_BACK", "DAVINCI_LANE_NET_HAND_BACK", "DAVINCI_LANE_CALIBRATION_DIVISOR"):
         env.pop(name, None)
     env["DAVINCI_LANE_CALIBRATION_DIVISOR"] = TEST_CALIBRATION_DIVISOR
+    # the fake OpenCL runtime's devices only: a machine's CUDA cards stay out of these choices
+    env["DAVINCI_GPU_ROUTE"] = "opencl"
     if recalibrate:
         env["DAVINCI_OPENCL_RECALIBRATE"] = "1"
     return env
@@ -762,6 +764,40 @@ def test_run_startup_payback(payback_harness, slot_runtime, tmp_path, mode):
     assert ("program:nets" in records) == (mode in {"large", "cumulative", "mixed"})
 
 
+def test_a_run_that_asks_for_the_device_takes_every_eligible_call(payback_harness, slot_runtime, tmp_path):
+    """``settings.device = "gpu"`` (``lane::set_forced_device``): the payback no longer decides.
+
+    The same cached costs that refuse a short run's calls admit every one of
+    them when the run asks for the device; a measured loss, this process's or
+    another's, stops nothing for it (the observation is kept for the report);
+    the widened checks and the relations are not stopped either. Off again,
+    the stops hold.
+    """
+    trace = tmp_path / "trace"
+    env = dict(_environment(tmp_path / "cache"), LD_LIBRARY_PATH=str(slot_runtime), TEST_LANE_TRACE=str(trace))
+    run = subprocess.run([str(payback_harness), "forced"], env=env, capture_output=True, text=True,
+                         timeout=HANG_GUARD_S)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "forced: payback and driver assertions passed" in run.stdout
+    assert "context:" in trace.read_text()
+
+
+def test_several_processes_hold_one_card_and_share_its_room(payback_harness, tmp_path):
+    """The card's slots (``hold_device``): as many holders as slots, the card's room shared.
+
+    With two slots (``DAVINCI_LANE_DEVICE_SLOTS``, the machine's threads
+    otherwise) two processes hold the card at once, each with half of its
+    room, a third finds every slot held and answers on the CPU, a holder
+    that exits gives its share back, and a holder keeps an eighth of its
+    share between calls.
+    """
+    env = dict(_environment(tmp_path), DAVINCI_LANE_DEVICE_SLOTS="2")
+    run = subprocess.run([str(payback_harness), "shared-slots"], env=env, capture_output=True, text=True,
+                         timeout=HANG_GUARD_S)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "shared-slots: slot assertions passed" in run.stdout
+
+
 @pytest.mark.parametrize("op", ["space", "nets"])
 @pytest.mark.parametrize("scenario", ["normal", "wrong"])
 def test_driver_free_cost_cache(choice_harness, tmp_path, op, scenario):
@@ -820,6 +856,56 @@ def test_marker_cost_and_run_feedback(payback_harness, tmp_path, mode):
     run = subprocess.run([str(payback_harness), mode], env=_environment(tmp_path),
                          capture_output=True, text=True, timeout=HANG_GUARD_S)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_run_feedback_learns_the_cpu(payback_harness, tmp_path):
+    """The run feedback judges a device call by the CPU cost its own host calls measured.
+
+    Host calls of one kind teach a line (fixed + slope x the calibration's
+    work); a device call over that line stops its group although it is under
+    the calibration's prediction, one under it does not although it is over;
+    relations, which have no calibration line, are judged only once learned;
+    a stop reaches a forked worker of the run and the worker's back, and the
+    next run in the mapping process starts clean (src/kernel/checks/lane/
+    run_learning.hpp). Admission only: no answer is computed here.
+    """
+    run = subprocess.run([str(payback_harness), "learned-feedback"], env=_environment(tmp_path),
+                         capture_output=True, text=True, timeout=HANG_GUARD_S)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "learned-feedback: run learning assertions passed" in run.stdout
+
+
+def test_relation_declines_before_its_host_work(payback_harness, tmp_path):
+    """A card another process of the run holds refuses a relation before it builds anything.
+
+    The relation path builds its polygon groups and an int32 copy of every
+    vertex before the nets' admission; in a deck's table worker that does not
+    hold the card that work is wasted on every large relation.
+    ``nets_lane_refuses_now`` asks first: the device lock probed and released
+    (a forked worker then takes it and the probe refuses), a lane open in the
+    process or an explicit configuration left to the call's own admission,
+    a measured loss refusing.
+    """
+    run = subprocess.run([str(payback_harness), "relation-early-decline"], env=_environment(tmp_path),
+                         capture_output=True, text=True, timeout=HANG_GUARD_S)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "relation-early-decline: early admission assertions passed" in run.stdout
+
+
+def test_a_holder_child_dies_with_the_harness(payback_harness, tmp_path):
+    """A forked holder of the card dies with the process that forked it.
+
+    The admission harnesses fork children that hold a slot of the card and
+    wait on a pipe; an assertion that aborted the parent left such a child
+    behind, blocked, holding the test's output open until the hang guard.
+    Here the parent exits on purpose without releasing its child, and the run
+    ends at once (a child left behind would hold the output open until
+    ``HANG_GUARD_S``, and this test would time out).
+    """
+    run = subprocess.run([str(payback_harness), "orphaned-holder"], env=_environment(tmp_path),
+                         capture_output=True, text=True, timeout=HANG_GUARD_S)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "orphaned-holder: a holder child" in run.stdout
 
 
 def test_real_marker_calibration_density(tmp_path):

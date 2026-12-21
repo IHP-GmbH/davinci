@@ -119,10 +119,10 @@ def test_the_counts_are_the_resolved_ones(request, tmp_path, pick):
     assert isinstance(chosen.sizes, np.ndarray)
     # the owner the reference names still has no columns: nothing resolved it
     base = object.__getattribute__(chosen, "_ref_base_id")
-    assert base is not None and int(base) in layout.store._pending
+    assert base is not None and layout.store.is_reserved(base)
     # resolved through the owner (which builds its record): the same counts
     assert np.asarray(Layer.sizes.fget(chosen)).tolist() == have
-    assert int(base) not in layout.store._pending
+    assert not layout.store.is_reserved(base)
     if pick != "everything":  # the donut's keyhole is each route's own
         assert _matches(request, have)
 

@@ -33,10 +33,16 @@ def test_c30_variant_cell_identity(variants, monkeypatch):
     plan, core = plan_fixture()
     monkeypatch.setattr(placement, "host_plan", lambda core: plan)
     monkeypatch.setattr(flatness, "host_variant_per_row", lambda layer: np.asarray(variants, dtype=np.int64))
-    monkeypatch.setattr(_cppbent, "_bent_placements", lambda core, plan: ((None,) * 7, None))
+    monkeypatch.setattr(_cppbent, "_bent_placements", lambda core, plan, **kw: ((None,) * 7, None))
     monkeypatch.setattr(cpproute, "_key", lambda layer: 0)
-    monkeypatch.setattr(_kernel, "bent_merge", lambda key, x, y, sizes, cells, *args, **kw: (
-        (x, y, sizes), cells, {}))
+
+    def merged(key, x, y, sizes, cells, *args, **kwargs):
+        if "_frame" in kwargs:
+            assert isinstance(cells, _kernel._PinnedColumn)
+            return (x, y, sizes), cells.export()
+        return (x, y, sizes), cells, {}
+
+    monkeypatch.setattr(_kernel, "bent_merge", merged)
     monkeypatch.setattr(_native_builders, "host_deep_generated", lambda layer, plan, stream, cells: (*stream, cells))
     layer = SimpleNamespace(_layout=core, _host_row_vertices=lambda: (
         np.zeros(len(variants), dtype=np.int32), np.zeros(len(variants), dtype=np.int32),
@@ -67,8 +73,8 @@ def test_c35_deep_merge_concatenation(dtype, empty, monkeypatch):
     monkeypatch.setattr(_native_builders, "host_attributed_rows", lambda layer, plan: cols)
     monkeypatch.setattr(Layer, "from_vertices", lambda layer, datatype, x, y, sizes, **kw: (
         x, y, sizes, np.asarray(kw["polygon_array"].cell_trans_id).astype(np.int64), None))
-    monkeypatch.setattr(_cppresolve, "resolved", lambda comb, halo: comb)
-    monkeypatch.setattr(_kernel, "sized_per_frame", lambda key, x, y, sizes, frame, *args: (
+    monkeypatch.setattr(_cppresolve, "resolved", lambda comb, halo, *, owned=False: comb)
+    monkeypatch.setattr(_kernel, "sized_per_frame", lambda key, x, y, sizes, frame, *args, owned=False: (
         (x, y, sizes), frame, None))
     monkeypatch.setattr(cpproute, "_key", lambda layer: 0)
     monkeypatch.setattr(_native_builders, "host_deep_generated", lambda layer, plan, stream, cells: (*stream, cells))
@@ -111,7 +117,8 @@ def test_c43_clipping_windows(rows, monkeypatch):
 
     values = np.asarray(rows, dtype=np.int64).reshape(-1, 4)
     source = SimpleNamespace(_lay_type="polygon")
-    edges = SimpleNamespace(count=lambda: len(values), rows=lambda: values)
+    # The windows are taken from the edge set itself (PY071), so the edges are a real set.
+    edges = _kernel.Edges.from_rows(1 << 16, values)
     monkeypatch.setattr(_cppcmds, "projected_deep", lambda source: True)
     monkeypatch.setattr(_cppcmds, "_flat_row_count", lambda source: 10**8)
     monkeypatch.setattr(placement, "route_projection", lambda source, **kw: (

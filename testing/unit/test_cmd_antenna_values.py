@@ -15,8 +15,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Exact antenna value branches pinned to the reference implementation.
 
-The subject is the native antenna code (``davinci._port_p5_cmds``, compiled
-in ``_kernel``) on host columns; every expected value is the reference's,
+The subject is the native antenna code (``davinci._kernel``'s ``port_p5_*``
+entry points) on host columns; every expected value is the reference's,
 written here.
 """
 
@@ -24,7 +24,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from davinci._port_p5_cmds import antenna_values, antenna_verdict, net_totals
+from davinci import _kernel
 
 
 def _t(values):
@@ -55,15 +55,15 @@ def test_two_sloped_contours_are_rounded_before_the_net_sum():
     rings = [diamond, [(x + 5000, y) for x, y in diamond]]
     x = _t([x for ring in rings for x, _y in ring])
     y = _t([y for ring in rings for _x, y in ring])
-    area, perimeter = net_totals(
-        x, y, _t([4, 4]), _t([0, 0]), 1, "antenna_check")
+    area, perimeter = _kernel.port_p5_net_geometry(
+        x, y, _t([4, 4]), _t([0, 0]), 1, True, geometry=False)[2:]
     assert area.tolist() == [16_000_000]
     assert perimeter.tolist() == [22_628]
 
 
 def test_zero_limit_with_a_diode_has_no_limit_values():
     """The limit guard encloses both max values in create_antenna_values."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(0), _operand(1_000_000), _operand(16_000_000),
         [(_t([1_000_000]), Fraction(1))], 1000))
     assert got == {"adiodes": "(1)", "agate": "1", "ametal": "16",
@@ -72,7 +72,7 @@ def test_zero_limit_with_a_diode_has_no_limit_values():
 
 def test_a_relative_unchanged_limit_has_no_effective_limit_value():
     """A raise of one on 1e12 is below the reference's relative epsilon."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(10**12), _operand(1_000_000), _operand(2_000_000),
         [(_t([1_000_000]), Fraction(1))], 1000))
     assert got["max_ratio"] == "1e+12"
@@ -81,7 +81,7 @@ def test_a_relative_unchanged_limit_has_no_effective_limit_value():
 
 def test_nondefault_area_only_factors_are_written_on_both_sides():
     """A non-default area-only operand still writes its factor and effective."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(1), _operand(1_000_000, area_factor=2),
         _operand(4_000_000, area_factor=3), [], 1000))
     assert got == {"agate": "1", "agate_eff": "2", "agate_factor": "2",
@@ -91,7 +91,7 @@ def test_nondefault_area_only_factors_are_written_on_both_sides():
 
 def test_a_diode_factor_below_epsilon_skips_the_net():
     """`fabs(factor) < 1e-10` is the reference's zero-factor test."""
-    verdict = antenna_verdict(
+    verdict = _kernel.port_p5_antenna_verdict(
         Fraction(1), _operand(1_000_000), _operand(2_000_000),
         [(_t([1_000_000]), Fraction(1, 10**12))], 1000)
     assert verdict.tolist() == [False]
@@ -101,10 +101,10 @@ def test_effective_area_factors_straddle_the_literal_1e_6_cutoff():
     """Only a factor strictly above the reference's literal 1e-6 counts."""
     below = Fraction(999_999, 10**12)
     above = Fraction(1_000_001, 10**12)
-    quiet = antenna_verdict(
+    quiet = _kernel.port_p5_antenna_verdict(
         Fraction(1), _operand(1_000_000),
         _operand(2_000_000_000_000, area_factor=below), [], 1000)
-    loud = antenna_verdict(
+    loud = _kernel.port_p5_antenna_verdict(
         Fraction(1), _operand(1_000_000),
         _operand(2_000_000_000_000, area_factor=above), [], 1000)
     assert quiet.tolist() == [False]
@@ -115,10 +115,10 @@ def test_diode_factors_straddle_db_epsilon():
     """Below db::epsilon a present diode skips; above it raises the limit."""
     below = Fraction(99, 10**12)
     above = Fraction(101, 10**12)
-    quiet = antenna_verdict(
+    quiet = _kernel.port_p5_antenna_verdict(
         Fraction(1), _operand(1_000_000), _operand(2_000_000),
         [(_t([1_000_000]), below)], 1000)
-    loud = antenna_verdict(
+    loud = _kernel.port_p5_antenna_verdict(
         Fraction(1), _operand(1_000_000), _operand(2_000_000),
         [(_t([1_000_000]), above)], 1000)
     assert quiet.tolist() == [False]
@@ -127,10 +127,10 @@ def test_diode_factors_straddle_db_epsilon():
 
 def test_reported_effective_limits_straddle_db_epsilon():
     """The relative max-ratio change is reported on the >= 1e-10 side."""
-    below = _row(antenna_values(
+    below = _row(_kernel.port_p5_antenna_values(
         Fraction(10**12), _operand(1_000_000), _operand(2_000_000),
         [(_t([99_000_000]), Fraction(1))], 1000))
-    above = _row(antenna_values(
+    above = _row(_kernel.port_p5_antenna_values(
         Fraction(10**12), _operand(1_000_000), _operand(2_000_000),
         [(_t([101_000_000]), Fraction(1))], 1000))
     assert "max_ratio_eff" not in below
@@ -139,7 +139,7 @@ def test_reported_effective_limits_straddle_db_epsilon():
 
 def test_a_sub_epsilon_diode_does_not_raise_a_reported_limit():
     """The diode is listed, but its skip factor never creates max_ratio_eff."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(1), _operand(1_000_000), _operand(2_000_000),
         [(_t([0]), Fraction(1, 10**12))], 1000))
     assert got["diode_factors"] == "(1e-12)"
@@ -149,7 +149,7 @@ def test_a_sub_epsilon_diode_does_not_raise_a_reported_limit():
 
 def test_area_values_follow_the_references_double_operation_order():
     """This integer is on a `%.12g` boundary for divide vs multiply twice."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(1), _operand(1_000_000), _operand(74_306_356_584_650),
         [], 1000))
     assert got["ametal"] == "74306356.5847"
@@ -161,7 +161,7 @@ def test_only_selected_violating_nets_get_value_columns():
     zeros = np.zeros(3, dtype=np.int64)
     gate = (areas, zeros, Fraction(1), Fraction(0))
     metal = (areas * 2, zeros, Fraction(1), Fraction(0))
-    values = antenna_values(
+    values = _kernel.port_p5_antenna_values(
         Fraction(1), gate, metal,
         [(areas, Fraction(1))], 1000, selected=_t([2]))
     assert all(column.shape == (1,) and present.shape == (1,)
@@ -171,7 +171,7 @@ def test_only_selected_violating_nets_get_value_columns():
 
 def test_a_zero_effective_gate_uses_the_nondividing_ratio_branch():
     """The helper retains IEEE NaN for its unreachable zero-gate row."""
-    got = _row(antenna_values(
+    got = _row(_kernel.port_p5_antenna_values(
         Fraction(1), _operand(1_000_000, area_factor=0),
         _operand(2_000_000), [], 1000))
     assert got["agate_eff"] == "0"
@@ -180,9 +180,9 @@ def test_a_zero_effective_gate_uses_the_nondividing_ratio_branch():
 
 def test_an_exact_tie_stays_nonviolating():
     """B12 keeps exact strict `>`; all baked real cases agree at the tie."""
-    tied = antenna_verdict(
+    tied = _kernel.port_p5_antenna_verdict(
         Fraction(25), _operand(1_000_000), _operand(25_000_000), [], 1000)
-    above = antenna_verdict(
+    above = _kernel.port_p5_antenna_verdict(
         Fraction(25), _operand(1_000_000), _operand(25_000_001), [], 1000)
     assert tied.tolist() == [False]
     assert above.tolist() == [True]
@@ -190,7 +190,7 @@ def test_an_exact_tie_stays_nonviolating():
 
 def test_presence_masks_are_boolean():
     """The value store gets explicit boolean masks on every branch."""
-    values = antenna_values(
+    values = _kernel.port_p5_antenna_values(
         Fraction(1), _operand(1_000_000, 4000, 1, Fraction(1, 2)),
         _operand(2_000_000, 6000, 0, Fraction(1, 2)), [], 1000)
     assert all(np.asarray(present).dtype == np.bool_

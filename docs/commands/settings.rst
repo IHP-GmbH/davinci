@@ -4,9 +4,9 @@ Settings
 ========
 
 Every setting is an attribute of :data:`davinci.settings`, one
-:class:`~davinci.Settings` object per process. Five defaults may come from the
-environment -- ``DAVINCI_DEVICE``,
-``DAVINCI_GPU_DISTANCE_MIN_EDGES``, ``DAVINCI_GPU``, ``DAVINCI_GPU_DEVICES`` and
+:class:`~davinci.Settings` object per process. Six defaults may come from the
+environment -- ``DAVINCI_DEVICE``, ``DAVINCI_GPU_DISTANCE_MIN_EDGES``,
+``DAVINCI_GPU``, ``DAVINCI_GPU_DEVICES``, ``DAVINCI_MAX_GPU_MEMORY_GB`` and
 ``DAVINCI_MACHINE_PROBE`` -- and an assignment still wins. ``DAVINCI_FLAT_LOG``
 is not a setting but a log switch, read once at import: on by default, it
 writes ``[FLAT]`` lines for instrumented region and cached host-view builds
@@ -30,7 +30,7 @@ covers the thread and memory ceilings a run is given.
 
    davinci.settings.threads = None
    davinci.settings.max_memory_gb = None
-   davinci.settings.device = "cpu"
+   davinci.settings.device = "auto"
 
 The settings
 ------------
@@ -47,11 +47,12 @@ The settings
    * - setting
      - controls
    * - :attr:`~davinci.Settings.device`
-     - Run device -- ``"cpu"`` (the default), ``"gpu"``, or ``"auto"``, which
-       resolves to the CPU and logs that choice. ``DAVINCI_DEVICE`` sets the
-       default.
+     - Run device -- ``"auto"`` (the default: the OpenCL GPU where it is
+       measured faster, the CPU everywhere else, the same answers), ``"cpu"``
+       (every command on the host) or ``"gpu"`` (asks for the device).
+       ``DAVINCI_DEVICE`` sets the default.
    * - :attr:`~davinci.Settings.gpu_distance_min_edges`
-     - On a GPU run, the merged operand size in edges
+     - On a run that may use the device, the merged operand size in edges
        from which a one-layer distance check (``space``, ``isolated``) runs on
        the C++ kernels' OpenCL device lane, where the cached measurements
        predict a saving; 0 (no size cutoff) by default, ``None`` never.
@@ -78,8 +79,10 @@ The settings
        policy ``"auto"`` (default), ``"on"`` or ``"off"``; device selectors or
        ``None`` (the OpenCL lane also reads them when ``DAVINCI_OPENCL_DEVICE``
        is unset); a positive per-device GiB ceiling or ``None``; machine probe
-       ``"cached"`` (default), ``"measure"`` or ``"skip"``. They do not turn on
-       GPU execution: :attr:`~davinci.Settings.device` does.
+       ``"cached"`` (default), ``"measure"`` or ``"skip"``. The switch also
+       gates GPU execution: ``"off"`` opens no device library and keeps every
+       command on the host whatever :attr:`~davinci.Settings.device` says;
+       ``"on"`` asks for the GPU.
    * - :attr:`~davinci.Settings.flat_ratio_force_flattening`
      - The materialisation threshold of the command bodies that decide on it
        (not every C++ command): flatness strictly above it flattens
@@ -108,7 +111,7 @@ The defaults, and what an assignment refuses:
 
    >>> s = davinci.settings
    >>> s.device, s.threads, s.max_memory_gb, s.mode
-   ('cpu', None, None, 'deep')
+   ('auto', None, None, 'deep')
    >>> s.flat_ratio_force_flattening, s.on_zero_width_path
    (0.9, 'warn')
    >>> s.memory_headroom()                       # no ceiling: nothing to measure against

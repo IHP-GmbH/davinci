@@ -89,7 +89,7 @@ void net_offer(uint gi, int ci, uint gj, int cj, __global const int* band_slot, 
     const bool to_host = net_test_cost(ci, band_slot[gi], cj, band_slot[gj]) > P->max_product;
     const counter_t slot = COUNTER_NEXT(counters + (to_host ? 1 : 0));
     if (slot < (counter_t)(to_host ? P->back_capacity : P->pair_capacity)) {
-        (to_host ? back : candidates)[slot] = (uint2)(gi, gj);
+        (to_host ? back : candidates)[slot] = LANE_UINT2(gi, gj);
     }
 }
 
@@ -123,7 +123,7 @@ bool net_boxes_meet(int4 a, int4 b) {
 
 // The closed box of segment ab.
 int4 net_segment_box(int2 a, int2 b) {
-    return (int4)(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y));
+    return LANE_INT4(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y));
 }
 
 // Whether the ray from p towards +x crosses the edge ab (the half-open rule: the edge
@@ -235,7 +235,7 @@ bool net_rings_meet(__global const int2* v, int pf, int pc, int4 pb, int pband, 
     if (pc == 0 || qc == 0) {
         return false;
     }
-    const int4 clip = (int4)(max(pb.x, qb.x), max(pb.y, qb.y), min(pb.z, qb.z), min(pb.w, qb.w));
+    const int4 clip = LANE_INT4(max(pb.x, qb.x), max(pb.y, qb.y), min(pb.z, qb.z), min(pb.w, qb.w));
     const bool p_walks = pc <= qc;
     const int wf = p_walks ? pf : qf, wc = p_walks ? pc : qc, of = p_walks ? qf : pf, oc = p_walks ? qc : pc;
     const int4 wb = p_walks ? pb : qb, ob = p_walks ? qb : pb;
@@ -321,7 +321,7 @@ __kernel void net_candidates(__global const int* count, __global const int4* box
     if ((long)(cx2 - cx1 + 1) * (cy2 - cy1 + 1) > P.max_walk) {
         const counter_t slot = COUNTER_NEXT(counters + 1);
         if (slot < (counter_t)P.back_capacity) {
-            back[slot] = (uint2)(gi, 0xFFFFFFFFu);
+            back[slot] = LANE_UINT2(gi, 0xFFFFFFFFu);
         }
         return;
     }
@@ -381,6 +381,256 @@ __kernel void net_decide(__global const int2* v, __global const int* first, __gl
                        band_slot[c.y], B)) {
         pairs[COUNTER_NEXT(counters + 2)] = c;
     }
+}
+
+// ------------------------------------------------------------------ the merges' box clusters
+
+// THE BOX CLUSTERS OF A MERGE (bridge/exact_detail.hpp, cluster_boxes): each box labelled with
+// the smallest index of its component of touching closed boxes. The boxes are listed in the
+// join's grid (net_grid_count / net_grid_fill, the boxes as the tree side) and every pair that
+// touches is united in a union-find over `parent`. A link only ever points from a root to a
+// SMALLER root, so a cluster's root is its smallest box whatever order the work-items run in:
+// the labels are the CPU's, by construction. `parent` is read volatile, so a work-item sees
+// the links others made (a stale link is still an ancestor, never a wrong cluster).
+
+// The root of box x's cluster, each link halved on the way.
+int net_cluster_find(volatile __global int* parent, int x) {
+    for (;;) {
+        const int next = parent[x];
+        if (next == x) {
+            return x;
+        }
+        const int grand = parent[next];
+        if (grand != next) {
+            atomic_cmpxchg(parent + x, next, grand);
+        }
+        x = next;
+    }
+}
+
+// Joins the clusters of boxes a and b at the smaller root, retrying a competing join (the
+// CPU's ClusterRoots::unite, step for step).
+void net_cluster_unite(volatile __global int* parent, int a, int b) {
+    for (;;) {
+        a = net_cluster_find(parent, a);
+        b = net_cluster_find(parent, b);
+        if (a == b) {
+            return;
+        }
+        if (a < b) {
+            const int t = a;
+            a = b;
+            b = t;
+        }
+        if (atomic_cmpxchg(parent + a, a, b) == a) {
+            return;
+        }
+    }
+}
+
+// Every box its own cluster.
+__kernel void net_cluster_init(__global int* parent, const NetParams P) {
+    const long k = get_global_id(0);
+    if (k < P.n_tree) {
+        parent[k] = (int)k;
+    }
+}
+
+// One work-item per box i: every wide box (kept out of the grid) and every box j > i listed in
+// a cell its box meets -- each pair tested once, in the cell of the lower-left corner of the
+// two boxes' common part -- united with i where the closed boxes touch.
+__kernel void net_cluster_pairs(__global const int4* boxes, __global const int* starts, __global const int* items,
+                                __global const int* wide, volatile __global int* parent, const NetParams P) {
+    const long r = get_global_id(0);
+    if (r >= P.n_tree) {
+        return;
+    }
+    const int i = (int)r;
+    const int4 a = boxes[i];
+    for (long w = 0; w < P.n_wide; ++w) {
+        const int j = wide[w];
+        if (j != i && net_boxes_meet(a, boxes[j])) {
+            net_cluster_unite(parent, i, j);
+        }
+    }
+    if (!net_in_grid(a, &P)) {
+        return;  // a wide box: the boxes in the grid test it, and it tested the wide ones above
+    }
+    const int cs = (int)P.cs, nx = (int)P.nx, ny = (int)P.ny;
+    const int cx1 = cell_of(a.x, P.gx0, cs, nx), cx2 = cell_of(a.z, P.gx0, cs, nx);
+    const int cy1 = cell_of(a.y, P.gy0, cs, ny), cy2 = cell_of(a.w, P.gy0, cs, ny);
+    for (int cy = cy1; cy <= cy2; ++cy) {
+        for (int cx = cx1; cx <= cx2; ++cx) {
+            const int cell = cy * nx + cx;
+            for (int s = starts[cell]; s < starts[cell + 1]; ++s) {
+                const int j = items[s];
+                if (j <= i) {
+                    continue;
+                }
+                const int4 b = boxes[j];
+                if (!net_boxes_meet(a, b) || cell_of(max(a.x, b.x), P.gx0, cs, nx) != cx ||
+                    cell_of(max(a.y, b.y), P.gy0, cs, ny) != cy) {
+                    continue;
+                }
+                net_cluster_unite(parent, i, j);
+            }
+        }
+    }
+}
+
+// One work-item per box, once every union is done: its label, the root of its cluster.
+__kernel void net_cluster_labels(volatile __global int* parent, const NetParams P) {
+    const long k = get_global_id(0);
+    if (k < P.n_tree) {
+        parent[k] = net_cluster_find(parent, (int)k);
+    }
+}
+
+// ------------------------------------------------------------------ the merges' Manhattan union
+
+// THE UNION OF A CLUSTER OF RECTANGLES ON A COMPRESSED GRID (bridge/manhattan_union.cpp): the
+// boxes arrive as vertex indices of the grid of their distinct x and y values (nx x ny
+// vertices); a difference grid and its two running sums count the boxes over every cell, and
+// the vertices where the union's boundary turns are listed for the host, which walks them into
+// rings. Integers only: the union is exact.
+
+// The launch parameters of one union; every field 8 bytes (lane/driver.cpp, UnionParams).
+typedef struct {
+    long n_boxes, nx, ny, corner_capacity;
+} UnionParams;
+
+// One work-item per box: +1 at its lower-left and upper-right vertex, -1 at the other two.
+__kernel void net_union_mark(__global const int4* boxes, __global int* grid, const UnionParams P) {
+    const long k = get_global_id(0);
+    if (k >= P.n_boxes) {
+        return;
+    }
+    const int4 b = boxes[k];
+    atomic_add(grid + (long)b.y * P.nx + b.x, 1);
+    atomic_add(grid + (long)b.y * P.nx + b.z, -1);
+    atomic_add(grid + (long)b.w * P.nx + b.x, -1);
+    atomic_add(grid + (long)b.w * P.nx + b.z, 1);
+}
+
+// One work-item per row of vertices: the running sum along x.
+__kernel void net_union_rows(__global int* grid, const UnionParams P) {
+    const long j = get_global_id(0);
+    if (j >= P.ny) {
+        return;
+    }
+    __global int* row = grid + j * P.nx;
+    int sum = 0;
+    for (long i = 0; i < P.nx; ++i) {
+        sum += row[i];
+        row[i] = sum;
+    }
+}
+
+// One work-item per column: the running sum along y. Then grid[j * nx + i] counts the boxes
+// over cell (i, j), between vertices i and i + 1 along x and j and j + 1 along y.
+__kernel void net_union_columns(__global int* grid, const UnionParams P) {
+    const long i = get_global_id(0);
+    if (i >= P.nx) {
+        return;
+    }
+    int sum = 0;
+    for (long j = 0; j < P.ny; ++j) {
+        sum += grid[j * P.nx + i];
+        grid[j * P.nx + i] = sum;
+    }
+}
+
+// Whether cell (i, j) is covered: a cell of the grid with a box over it (1) or not (0).
+int net_union_covered(__global const int* grid, long i, long j, const UnionParams* P) {
+    return i >= 0 && j >= 0 && i < P->nx - 1 && j < P->ny - 1 && grid[j * P->nx + i] > 0 ? 1 : 0;
+}
+
+// One work-item per vertex (i, j): listed where the union's boundary turns -- one or three of
+// the four cells around it covered -- as (i, j, cells): bit 0 the cell below-left, 1
+// below-right, 2 above-left, 3 above-right. Two cells covered diagonally (the union touching
+// itself at a point) are counted in counters[1]; counters[0] counts the corners, and a full
+// output keeps counting, so the host sees the room it needs.
+__kernel void net_union_corners(__global const int* grid, __global int4* corners, __global counter_t* counters,
+                                const UnionParams P) {
+    const long v = get_global_id(0);
+    if (v >= P.nx * P.ny) {
+        return;
+    }
+    const long i = v % P.nx, j = v / P.nx;
+    const int a = net_union_covered(grid, i - 1, j - 1, &P), b = net_union_covered(grid, i, j - 1, &P);
+    const int c = net_union_covered(grid, i - 1, j, &P), d = net_union_covered(grid, i, j, &P);
+    const int covered = a + b + c + d;
+    if (covered == 2 && a == d) {
+        COUNTER_NEXT(counters + 1);
+        return;
+    }
+    if (covered != 1 && covered != 3) {
+        return;
+    }
+    const counter_t slot = COUNTER_NEXT(counters);
+    if (slot < (counter_t)P.corner_capacity) {
+        corners[slot] = LANE_INT4((int)i, (int)j, a | (b << 1) | (c << 2) | (d << 3), 0);
+    }
+}
+
+// DENSITY'S WINDOW SUMS (port/p6/density_routed.hpp): a grid of rows x cols int64 cells (row-major)
+// summed over windows of wr x wc cells placed every sr x sc cells, all modulo 2^64 (the host
+// proves no window's sum leaves int64, so the modular sums are the integer ones). Integers only:
+// exact by construction.
+
+// The launch parameters of one window sum; every field 8 bytes (lane/driver.cpp, WindowParams).
+typedef struct {
+    long rows, cols, wr, wc, sr, sc, out_rows, out_cols;
+} WindowParams;
+
+// One work-item per row of cells: the running sum along the row, in place.
+__kernel void net_density_rows(__global ulong* table, const WindowParams P) {
+    const long r = get_global_id(0);
+    if (r >= P.rows) {
+        return;
+    }
+    __global ulong* row = table + r * P.cols;
+    ulong sum = 0;
+    for (long c = 0; c < P.cols; ++c) {
+        sum += row[c];
+        row[c] = sum;
+    }
+}
+
+// One work-item per column: the running sum down the column. Then table[r * cols + c] sums the
+// cells of rows 0..r and columns 0..c (the summed-area table).
+__kernel void net_density_columns(__global ulong* table, const WindowParams P) {
+    const long c = get_global_id(0);
+    if (c >= P.cols) {
+        return;
+    }
+    ulong sum = 0;
+    for (long r = 0; r < P.rows; ++r) {
+        sum += table[r * P.cols + c];
+        table[r * P.cols + c] = sum;
+    }
+}
+
+// One work-item per window (out_rows x out_cols, row-major): its sum from the table's four
+// corners, a row or column before the grid's first counting zero.
+__kernel void net_density_sums(__global const ulong* table, __global ulong* out, const WindowParams P) {
+    const long w = get_global_id(0);
+    if (w >= P.out_rows * P.out_cols) {
+        return;
+    }
+    const long r0 = (w / P.out_cols) * P.sr, c0 = (w % P.out_cols) * P.sc;
+    const long r1 = r0 + P.wr - 1, c1 = c0 + P.wc - 1;
+    ulong sum = table[r1 * P.cols + c1];
+    if (r0 > 0) {
+        sum -= table[(r0 - 1) * P.cols + c1];
+    }
+    if (c0 > 0) {
+        sum -= table[r1 * P.cols + c0 - 1];
+    }
+    if (r0 > 0 && c0 > 0) {
+        sum += table[(r0 - 1) * P.cols + c0 - 1];
+    }
+    out[w] = sum;
 }
 )NETS";
 

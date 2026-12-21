@@ -80,8 +80,13 @@ pytest-xdist>=3.5
 # here and in the three deck repositories is `klayout.db` -- Layout
 # read/write and the report database -- so nothing needs an API newer
 # than the floor it replaces. 0.30.9 ships manylinux x86_64 wheels for
-# cp310 through cp314, which covers CI's 3.12 and the local 3.14
-# environments.
+# cp312 and cp314, which covers CI's 3.12 and 3.14 interpreters.
+#
+# 0.30.9 AGAIN SINCE 2026-12-15 (it was 0.30.14 from 2026-11-29): the
+# project matches KLayout 0.30.9, so the wheel, the deck binaries and the
+# stored answers under testing/ are all 0.30.9 -- one KLayout behind
+# every verdict. The decks move with this pin (their `drc.yml` and
+# requirements-test.txt).
 #
 # THERE ARE FOUR COPIES OF THIS PIN: here, and one per deck
 # requirements-test.txt. To bump it, move all four AND the

@@ -4,11 +4,12 @@ Settings
 ========
 
 One :class:`davinci.Settings` object per process, reachable as
-``davinci.settings``. Assign to its attributes. Five environment variables set
+``davinci.settings``. Assign to its attributes. Six environment variables set
 defaults only, and an assignment still wins: ``DAVINCI_DEVICE``
 (:attr:`~davinci.Settings.device`), ``DAVINCI_GPU``
 (:attr:`~davinci.Settings.gpu`), ``DAVINCI_GPU_DEVICES``
-(:attr:`~davinci.Settings.gpu_devices`), ``DAVINCI_GPU_DISTANCE_MIN_EDGES``
+(:attr:`~davinci.Settings.gpu_devices`), ``DAVINCI_MAX_GPU_MEMORY_GB``
+(:attr:`~davinci.Settings.max_gpu_memory_gb`), ``DAVINCI_GPU_DISTANCE_MIN_EDGES``
 (:attr:`~davinci.Settings.gpu_distance_min_edges`) and
 ``DAVINCI_MACHINE_PROBE`` (:attr:`~davinci.Settings.machine_probe`). The
 device lane and its cache also have runtime environment controls.

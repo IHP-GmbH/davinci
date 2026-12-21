@@ -1,7 +1,7 @@
 # The correctness suite
 
-**503 test modules, 34,815 tests** (`pytest testing/unit --collect-only -q`
-on the 1.3.1 tree, a CPU run; the few tests that carry the `gpu` marker are
+**756 test modules** in the Davinci 1.4.0 tree; **34,815 tests** were collected on
+the 1.3.1 tree, then 503 modules (`pytest testing/unit --collect-only -q`, a CPU run; the few tests that carry the `gpu` marker are
 deselected there, and the hierarchy corpus outside its default selection is not
 collected without `--hier-corpus=full`). Collect the tree you have for its own
 totals. It needs no corpus and no network: every layout it tests against is

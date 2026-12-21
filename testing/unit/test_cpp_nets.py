@@ -244,6 +244,71 @@ def test_a_large_ring_inside_a_large_ring_is_found_by_its_vertex():
     assert got[0] == got[1]
 
 
+def _grid(columns, rows, x0, y0, pitch=10, size=4):
+    """``columns`` x ``rows`` squares of ``size`` on a ``pitch``, row by row."""
+    return [_box(x0 + pitch * i, y0 + pitch * j, x0 + pitch * i + size, y0 + pitch * j + size)
+            for j in range(rows) for i in range(columns)]      # loop-ok: test
+
+
+def test_a_layers_box_tree_goes_after_its_last_searched_join():
+    """A layer that only asks from some join on holds no more than one prepared alone."""
+    big = _grid(200, 100, 0, 0)            # 20,000 squares: the asker of every cross join
+    beside = _grid(50, 100, 4, 0)          # 5,000 squares, each on an edge of a square of `big`
+    further = _grid(50, 100, 504, 0)       # 5,000 more, on the next 50 columns of `big`
+    apart = _grid(50, 100, 100000, 0)      # 5,000 squares touching nothing
+    layers = [_rings(big), _rings(beside), _rings(further), _rings(apart)]
+    pairs = [(k, k) for k in range(4)] + [(0, 1), (0, 2), (0, 3)]  # loop-ok: test
+    got, stats = _kernel.net_components(layers, pairs, 2)
+    _, alone = _kernel.net_components(layers[:1], [(0, 0)], 2)
+    assert stats["nets"] == 20000 + 5000 and stats["touching_pairs"] == 10000
+    labels = got[:20000].reshape(100, 200)
+    assert np.array_equal(got[20000:25000].reshape(100, 50), labels[:, :50])
+    assert np.array_equal(got[25000:30000].reshape(100, 50), labels[:, 50:100])
+    # `big` asks the three cross joins prepared without its tree (12 B a ring) and is
+    # searched by its self join alone, which runs last: the peak is its own full
+    # preparation, standing alone, not that plus a partner's
+    assert stats["peak_prepared_bytes"] == alone["peak_prepared_bytes"] > 0
+
+
+def test_an_asker_only_layers_self_join_runs_after_its_cross_joins():
+    """A layer that asks every cross join has its self join where the least is live: here last."""
+    beside = _grid(50, 100, 4, 0)          # 5,000 squares, each on an edge of a square of `big`
+    further = _grid(50, 100, 504, 0)       # 5,000 more, on the next 50 columns of `big`
+    big = _grid(200, 100, 0, 0)            # 20,000 squares, last in the stack: it asks both cross joins
+    layers = [_rings(beside), _rings(further), _rings(big)]
+    pairs = [(k, k) for k in range(3)] + [(0, 1), (0, 2), (1, 2)]  # loop-ok: test
+    got, stats = _kernel.net_components(layers, pairs, 2)
+    _, alone = _kernel.net_components(layers[2:], [(0, 0)], 2)
+    assert stats["nets"] == 20000 and stats["touching_pairs"] == 10000
+    labels = got[10000:30000].reshape(100, 200)
+    assert np.array_equal(got[:5000].reshape(100, 50), labels[:, :50])
+    assert np.array_equal(got[5000:10000].reshape(100, 50), labels[:, 50:100])
+    # In stack order `big`'s self join would come before its first cross join, its tree
+    # built while `beside` and `further` -- searched by the cross joins after -- stand
+    # prepared with theirs: the three together. Last, after both partners are released,
+    # the tree stands alone: the peak is `big` prepared alone.
+    assert stats["peak_prepared_bytes"] == alone["peak_prepared_bytes"] > 0
+
+
+def test_an_asker_only_layers_self_join_goes_before_a_partner_that_stays_on():
+    """The self join goes first when its one partner lives on into a later join."""
+    big = _grid(200, 100, 0, 0)            # 20,000 squares; asks the cross join with `beside`
+    beside = _grid(50, 100, 4, 0)          # 5,000 squares, each on an edge of a square of `big`
+    below = _grid(50, 1, 5, -2, size=2)    # 50 squares under `beside`'s first row, clear of `big`
+    layers = [_rings(big), _rings(beside), _rings(below)]
+    pairs = [(k, k) for k in range(3)] + [(0, 1), (1, 2)]  # loop-ok: test
+    got, stats = _kernel.net_components(layers, pairs, 2)
+    _, alone = _kernel.net_components(layers[:1], [(0, 0)], 2)
+    assert stats["nets"] == 20000 and stats["touching_pairs"] == 5050
+    labels = got[:20000].reshape(100, 200)
+    assert np.array_equal(got[20000:25000].reshape(100, 50), labels[:, :50])
+    assert np.array_equal(got[25000:], labels[0, :50])
+    # After its one cross join `beside` is still live (its join with `below` follows), so
+    # `big`'s tree would be built beside `beside`'s copies and offsets; before it, nothing
+    # else is prepared: the peak is `big` prepared alone.
+    assert stats["peak_prepared_bytes"] == alone["peak_prepared_bytes"] > 0
+
+
 def test_undeclared_layers_do_not_conduct():
     layers = [_rings([_box(0, 0, 5, 5)]), _rings([_box(2, 2, 3, 3)])]
     got, _ = _kernel.net_components(layers, [], 1)
@@ -428,3 +493,31 @@ def test_a_layout_past_the_coordinate_range_never_reaches_the_kernel(tmp_path):
         conn.nets(comb)
     assert cpproute.route_counts()["fallback"].get("nets", 0) == fell + 1
     assert cpproute.route_counts()["cpp"].get("nets", 0) == routed
+
+
+def test_an_int32_layers_box_tree_holds_half_the_box_bytes():
+    """The leaves of an int32 layer's box tree are 16 B boxes; the labels are the same."""
+    squares = _grid(200, 100, 0, 0)        # 20,000 squares apart from each other: 20,000 nets
+    wide = _rings(squares)
+    narrow = _rings(squares, dtype=np.int32)
+    got_wide, stats_wide = _kernel.net_components([wide], [(0, 0)], 2)
+    got_narrow, stats_narrow = _kernel.net_components([narrow], [(0, 0)], 2)
+    assert np.array_equal(np.asarray(got_wide), np.asarray(got_narrow))
+    assert stats_wide["nets"] == stats_narrow["nets"] == 20000
+    # the same tree (the same levels, the same slots): the leaves alone differ, 32 against 16 B a ring
+    assert stats_wide["peak_prepared_bytes"] - stats_narrow["peak_prepared_bytes"] == 16 * 20000
+
+
+def test_an_int32_layer_joins_a_wide_one_as_a_wide_layer_does():
+    """Touching rings are found across the widths: the int32 tree answers the wide asker and the reverse."""
+    big = _grid(200, 100, 0, 0)
+    beside = _grid(50, 100, 4, 0)          # on an edge of a square of `big`
+    pairs = [(0, 0), (1, 1), (0, 1)]
+    want, want_stats = _kernel.net_components([_rings(big), _rings(beside)], pairs, 2)
+    for layers in (([_rings(big, dtype=np.int32), _rings(beside)]),
+                   ([_rings(big), _rings(beside, dtype=np.int32)]),
+                   ([_rings(big, dtype=np.int32), _rings(beside, dtype=np.int32)])):
+        got, stats = _kernel.net_components(layers, pairs, 2)
+        assert np.array_equal(np.asarray(got), np.asarray(want))
+        assert stats["nets"] == want_stats["nets"] == 20000
+        assert stats["touching_pairs"] == want_stats["touching_pairs"] == 5000

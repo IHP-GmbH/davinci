@@ -15,64 +15,6 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Native columns used by the public facade."""
 
-cdef extern from "port/p8/columns.hpp" namespace "davinci::port::p8" nogil:
-    cdef cppclass P8Column "davinci::port::p8::Column":
-        const void* data
-        int64_t size
-        int64_t stride
-        int type
-        int64_t integer(int64_t) except +
-    cdef cppclass P8Buffer "davinci::port::p8::Buffer":
-        int64_t size
-        int type
-        int64_t integer(int64_t) except +
-        void* data()
-    shared_ptr[P8Buffer] p8_convert "davinci::port::p8::convert"(P8Column, int, P8Column, bint) except +
-    int64_t p8_convert_team_count "davinci::port::p8::convert_teams"()
-    shared_ptr[P8Buffer] p8_sequence "davinci::port::p8::sequence"(int64_t, int, int64_t, bint) except +
-    shared_ptr[P8Buffer] p8_offsets "davinci::port::p8::offsets"(P8Column) except +
-    int64_t p8_reduce "davinci::port::p8::reduction"(P8Column, bint) except +
-    bint p8_fits "davinci::port::p8::fits"(P8Column, int) except +
-    vector[shared_ptr[P8Buffer]] p8_facts "davinci::port::p8::polygon_facts"(P8Column, P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_gather "davinci::port::p8::gather_rings"(P8Column, P8Column, P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_boxes "davinci::port::p8::local_boxes"(P8Column, P8Column, P8Column, P8Column, int64_t) except +
-    vector[shared_ptr[P8Buffer]] p8_graph_cols "davinci::port::p8::graph_columns"(P8Column, P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_graph "davinci::port::p8::graph_info"(P8Column, P8Column, int64_t, P8Column) except +
-    shared_ptr[P8Buffer] p8_scope "davinci::port::p8::scoped_rows"(P8Column, P8Column, P8Column) except +
-
-    vector[shared_ptr[P8Buffer]] p8_matrix "davinci::port::p8::matrix_info"(P8Column, P8Column, P8Column, P8Column, int64_t) except +
-    shared_ptr[P8Buffer] p8_rows "davinci::port::p8::checked_rows"(P8Column, int64_t) except +
-    shared_ptr[P8Buffer] p8_tops "davinci::port::p8::top_rows"(P8Column, int64_t) except +
-
-    int64_t p8_max "davinci::port::p8::maximum"(P8Column) except +
-    shared_ptr[P8Buffer] p8_names "davinci::port::p8::name_rows"(const vector[string]&, const string&) except +
-    vector[shared_ptr[P8Buffer]] p8_split "davinci::port::p8::split_pairs"(const vector[P8Column]&, P8Column, P8Column, int) except +
-    vector[shared_ptr[P8Buffer]] p8_transform "davinci::port::p8::transform_points"(P8Column, P8Column, double, double, bint, int64_t, int64_t) except +
-    shared_ptr[P8Buffer] p8_round "davinci::port::p8::rounded_column"(P8Column, int, bint, P8Column, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_box_ring "davinci::port::p8::box_ring"(const vector[int64_t]&, int) except +
-    bint p8_equal "davinci::port::p8::equal_columns"(P8Column, P8Column) except +
-    shared_ptr[P8Buffer] p8_numpy_take "davinci::port::p8::numpy_take"(P8Column, P8Column, int) except +
-    bint p8_invariant "davinci::port::p8::invariant"(P8Column, P8Column, bint, bint, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_point_boxes "davinci::port::p8::point_boxes"(P8Column, P8Column, int64_t, int64_t, int64_t, int64_t) except +
-    shared_ptr[P8Buffer] p8_missing "davinci::port::p8::missing_column"(int64_t) except +
-    vector[shared_ptr[P8Buffer]] p8_implicit "davinci::port::p8::implicit_edges"(P8Column, P8Column, P8Column, P8Column) except +
-    shared_ptr[P8Buffer] p8_zip "davinci::port::p8::zip_points"(P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_dense "davinci::port::p8::dense_entries"(const vector[P8Column]&, P8Column, P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_csr "davinci::port::p8::graph_csr"(P8Column, P8Column, int64_t) except +
-    vector[shared_ptr[P8Buffer]] p8_reverse "davinci::port::p8::reverse_rings"(P8Column, P8Column, P8Column) except +
-    shared_ptr[P8Buffer] p8_area_weights "davinci::port::p8::area_weights"(const vector[P8Column]&, int64_t, int64_t) except +
-    shared_ptr[P8Buffer] p8_order "davinci::port::p8::stable_order"(P8Column) except +
-    vector[int64_t] p8_union_boxes "davinci::port::p8::union_boxes"(const vector[vector[int64_t]]&) except +
-    vector[shared_ptr[P8Buffer]] p8_cell_seed "davinci::port::p8::cell_box_seed"(const vector[P8Column]&, const vector[P8Column]&) except +
-    cdef cppclass P8ProbeWrite "davinci::port::p8::ProbeWrite":
-        int64_t nanoseconds
-        int error
-    P8ProbeWrite p8_write_probe "davinci::port::p8::write_probe"(int, int64_t, int64_t) except +
-
-_P8_TYPES = {"bool": 0, "uint8": 1, "int32": 2, "uint32": 3,
-             "int64": 4, "uint64": 5, "float64": 6, "int8": 7,
-             "int16": 8, "uint16": 9}
-
 
 def facade_write_probe(int fd, int64_t byte_count, int64_t block_size):
     """Write a bounded deterministic calibration pattern without the interpreter lock."""
@@ -84,26 +26,44 @@ def facade_write_probe(int fd, int64_t byte_count, int64_t block_size):
         raise OSError(answer.error, os.strerror(answer.error))
     return answer.nanoseconds
 
+cdef class _P8Admission:
+    def __dealloc__(self):
+        self.pin = CheckedView()
+        if self.acquired:
+            PyBuffer_Release(&self.external)
+
+
 cdef P8Column _p8_column(object value, list keep) except *:
+    cdef _P8Admission source = _P8Admission.__new__(_P8Admission)
+    cdef _PinnedColumn token
+    cdef P8Column out
+    keep.append(source)
+    if isinstance(value, _PinnedColumn):
+        token = value
+        source.token = token
+        source.pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        return admitted_column(source.pin)
     if hasattr(value, "cpu"):
         value = value.cpu().numpy()
     arr = np.asarray(value)
     if arr.ndim != 1 or arr.dtype.name not in _P8_TYPES:
         raise TypeError("expected a one-dimensional numeric column")
-    keep.append(arr)
-    cdef P8Column out
-    out.data = <const void*><size_t>arr.ctypes.data
-    out.size = arr.size
-    out.stride = arr.strides[0]
+    PyObject_GetBuffer(arr, &source.external, PyBUF_STRIDES)
+    source.acquired = True
+    out.data = source.external.buf
+    out.size = source.external.shape[0]
+    out.stride = source.external.strides[0]
     out.type = _P8_TYPES[arr.dtype.name]
+    if not arr.dtype.isnative:
+        with nogil:
+            source.normalized = native_byte_order(out)
+        PyBuffer_Release(&source.external)
+        source.acquired = False
+        return buffer_column(source.normalized.get()[0])
     return out
 
-cdef class _P8Owner:
-    cdef shared_ptr[P8Buffer] _buffer
-    cdef Py_ssize_t _shape
-    cdef Py_ssize_t _stride
-    cdef bytes _format
 
+cdef class _P8Owner:
     def __getbuffer__(self, Py_buffer* buffer, int flags):
         buffer.buf = self._buffer.get().data()
         buffer.obj = self
@@ -120,19 +80,31 @@ cdef class _P8Owner:
     def __releasebuffer__(self, Py_buffer* buffer):
         pass
 
-cdef object _p8_view(shared_ptr[P8Buffer] value):
+from cpython.tuple cimport PyTuple_New, PyTuple_SET_ITEM
+from cpython.ref cimport Py_INCREF
+
+
+cdef object _p8_view(const shared_ptr[P8Buffer]& value, bint native=False, bytes fmt=None):
+    if native:
+        return pinned_column_v1(None, buffer_span(value))
     cdef _P8Owner owner = _P8Owner.__new__(_P8Owner)
+    cdef P8Column column = buffer_column(value.get()[0])
     owner._buffer = value
-    cdef int t = value.get().type
-    cdef int itemsize = (1, 1, 4, 4, 8, 8, 8, 1, 2, 2)[t]
-    cdef bytes fmt = (b"?", b"B", b"i", b"I", b"q", b"Q", b"d", b"b", b"h", b"H")[t]
-    owner._shape = value.get().size
-    owner._stride = itemsize
-    owner._format = fmt
+    owner._shape = column.size
+    owner._stride = column.stride
+    owner._format = _p8_formats[column.type] if fmt is None else fmt
     return np.asarray(owner)
 
-cdef tuple _p8_views(vector[shared_ptr[P8Buffer]] values):
-    return tuple(_p8_view(values[i]) for i in range(values.size()))
+
+cdef tuple _p8_views(const vector[shared_ptr[P8Buffer]]& values, bint native=False):
+    # Each entry is a result field, independent of the number of rows.
+    cdef tuple fields = PyTuple_New(values.size())
+    cdef size_t i
+    for i in range(values.size()):
+        field = _p8_view(values[i], native)
+        Py_INCREF(field)
+        PyTuple_SET_ITEM(fields, i, field)
+    return fields
 
 
 def port_p8_convert_teams():
@@ -140,7 +112,7 @@ def port_p8_convert_teams():
     return p8_convert_team_count()
 
 
-def facade_column(value, dtype=None, rows=None):
+def facade_column(value, dtype=None, rows=None, *, bint _native=False):
     """Convert or gather a column into C++-owned storage."""
     cdef list keep = []
     cdef P8Column col = _p8_column(value, keep)
@@ -152,10 +124,10 @@ def facade_column(value, dtype=None, rows=None):
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_convert(col, t, idx, gather)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-def facade_cell_box_seed(boxes, variants):
+def facade_cell_box_seed(boxes, variants, *, bint _native=False):
     """Prepare transient cell-box variants without changing the layout registry."""
     cdef list keep = []
     cdef vector[P8Column] bb, vv
@@ -166,26 +138,26 @@ def facade_cell_box_seed(boxes, variants):
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_cell_seed(bb, vv)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_sequence(int64_t size, dtype="int64", int64_t value=0, bint increment=False):
+def facade_sequence(int64_t size, dtype="int64", int64_t value=0, bint increment=False, *, bint _native=False):
     """Build a constant or consecutive C++ column."""
     cdef int t = _P8_TYPES[np.dtype(dtype).name]
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_sequence(size, t, value, increment)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-def facade_offsets(sizes):
+def facade_offsets(sizes, *, bint _native=False):
     """Exclusive scan with the total appended, owned by C++."""
     cdef list keep = []
     cdef P8Column col = _p8_column(sizes, keep)
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_offsets(col)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
 def facade_reduce(value, bint unique=False):
@@ -209,105 +181,112 @@ def facade_fits(value, dtype):
     return answer
 
 
-def facade_polygon_facts(x, y, sizes):
+def facade_polygon_facts(x, y, sizes, *, bint _native=False):
     """Return orthogonal and repeated-vertex flags as native views."""
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep), ss = _p8_column(sizes, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_facts(xx, yy, ss)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_gather_rings(x, y, sizes, rows):
+def facade_gather_rings(x, y, sizes, rows, *, bint _native=False):
     """Gather selected ragged rows in one native call."""
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep), ss = _p8_column(sizes, keep), rr = _p8_column(rows, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_gather(xx, yy, ss, rr)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_local_boxes(x, y, sizes, variant, int64_t count):
+def facade_local_boxes(x, y, sizes, variant, int64_t count, *, bint _native=False):
     """Reduce polygons into per-variant native bounding boxes."""
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep), ss = _p8_column(sizes, keep), vv = _p8_column(variant, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_boxes(xx, yy, ss, vv, count)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_graph_columns(cell, child, parent):
+def facade_graph_columns(cell, child, parent, *, bint _native=False):
     """Map variant graph endpoints into cell ids."""
     cdef list keep = []
     cdef P8Column cc = _p8_column(cell, keep), ch = _p8_column(child, keep), pp = _p8_column(parent, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_graph_cols(cc, ch, pp)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_graph_info(child, parent, int64_t count, tops=()):
+def facade_graph_info(child, parent, int64_t count, tops=(), *, bint _native=False):
     """Native tops, cycle members, BFS depths, reach and heights."""
     cdef list keep = []
-    cdef P8Column ch = _p8_column(child, keep), pp = _p8_column(parent, keep), tt = _p8_column(np.asarray(tops, dtype=np.int64), keep)
+    cdef P8Column ch = _p8_column(child, keep), pp = _p8_column(parent, keep), tt
+    if isinstance(tops, _PinnedColumn):
+        tt = _p8_column(tops, keep)
+    else:
+        tt = _p8_column(np.asarray(tops, dtype=np.int64), keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_graph(ch, pp, count, tt)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_scoped_rows(reachable, cell, variant):
+def facade_scoped_rows(reachable, cell, variant, *, bint _native=False):
     """Select stored rows in the chosen top's reachable subtree."""
     cdef list keep = []
     cdef P8Column rr = _p8_column(reachable, keep), cc = _p8_column(cell, keep), vv = _p8_column(variant, keep)
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_scope(rr, cc, vv)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-def facade_matrix_info(angle, mag, mirror, cell, int64_t count):
+def facade_matrix_info(angle, mag, mirror, cell, int64_t count, *, bint _native=False):
     """Build orthogonal codes, nonorthogonal indices and cell identities."""
     cdef list keep = []
     cdef P8Column aa = _p8_column(angle, keep), gg = _p8_column(mag, keep), mm = _p8_column(mirror, keep), cc = _p8_column(cell, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_matrix(aa, gg, mm, cc, count)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_checked_rows(rows, int64_t size):
+def facade_checked_rows(rows, int64_t size, *, bint _native=False):
     """Validate an ascending unique row index in C++."""
     cdef list keep = []
     cdef P8Column rr = _p8_column(rows, keep)
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_rows(rr, size)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-def facade_tops(child, int64_t count):
+def facade_tops(child, int64_t count, *, bint _native=False):
     """Find unreferenced cells in C++."""
     cdef list keep = []
     cdef P8Column cc = _p8_column(child, keep)
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_tops(cc, count)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-
-def facade_name_rows(names, str wanted):
+def facade_name_rows(names, str wanted, *, bint _native=False):
     """Match cell names in C++."""
-    cdef vector[string] nn = [n.encode("utf-8") for n in names]
+    cdef vector[string] imported
+    cdef const vector[string]* nn = _retained_text(names)
+    if nn == NULL:
+        imported = encoded_names(names)
+        nn = &imported
     cdef string ww = wanted.encode("utf-8")
     cdef shared_ptr[P8Buffer] answer
     with nogil:
-        answer = p8_names(nn, ww)
-    return _p8_view(answer)
+        answer = p8_names(nn[0], ww)
+    return _p8_view(answer, _native)
 
 
 def facade_max(value):
@@ -320,32 +299,86 @@ def facade_max(value):
     return answer
 
 
-def facade_split_pairs(columns, symmetric, rows, int side):
+def _p8_packed_pair_owner(array):
+    """Borrow whole packed rows while the facade still holds them."""
+    from davinci.arrays import EdgePairArray
+
+    cdef PairRows owner = None
+    if type(array) is PairRows:
+        owner = array
+    elif type(array) is EdgePairArray and type(array._native_pairs) is PairRows:
+        owner = array._native_pairs
+    if owner is None or (owner.size and owner._coords.packed_data() == NULL):
+        return None
+    return owner
+
+
+def _p8_packed_pair_edges(PairRows owner not None, rows, int side, *, bint gather=False):
+    """Split the packed owner before its facade has published mutable columns."""
+    from davinci.arrays import EdgeArray
+
+    cdef int dtype = _P8_TYPES[owner.dtype.name]
+    cdef list keep = []
+    cdef vector[int64_t] positions
+    cdef P8Column labels
+    cdef const P8Column* index = NULL
+    if rows is not None:
+        if gather:
+            # Keep the reference positions stable through validation and the parallel gather.
+            _p1_load(positions, rows)
+            labels = _p8_indices(positions.data(), positions.size())
+        else:
+            labels = _p8_column(rows, keep)
+        index = &labels
+    cdef _P4EdgeColumns edges = _P4EdgeColumns.__new__(_P4EdgeColumns)
+    with nogil:
+        edges.buffers = split_packed_pairs(owner._coords, owner.size, dtype, index, side, gather)
+    edges.size = edges.buffers[0].get().size
+    edges.dtype = owner.dtype
+    return EdgeArray._from_native(edges)
+
+
+def _p8_pair_edge_array(array, rows, int side):
+    """Split the facade's aligned columns with their original row labels."""
+    from davinci.arrays import EdgeArray
+
+    owner = _p8_packed_pair_owner(array)
+    if owner is not None:
+        return _p8_packed_pair_edges(owner, rows, side)
+    columns = (array.a_x1, array.a_y1, array.a_x2, array.a_y2,
+               array.b_x1, array.b_y1, array.b_x2, array.b_y2)
+    return EdgeArray(*facade_split_pairs(columns, array.symmetric, rows, side))
+
+
+def facade_split_pairs(columns, symmetric, rows, int side, *, bint _native=False):
     """Canonical first, second or interleaved pair edges."""
     cdef list keep = []
     cdef vector[P8Column] cols
     for col in columns:
         cols.push_back(_p8_column(col, keep))
+    cdef P8Column ss
     if symmetric is None:
-        symmetric = facade_sequence(len(columns[0]), "bool")
-    cdef P8Column ss = _p8_column(symmetric, keep), rr = _p8_column(rows, keep)
+        ss = false_column(len(columns[0]))
+    else:
+        ss = _p8_column(symmetric, keep)
+    cdef P8Column rr = _p8_column(rows, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_split(cols, ss, rr, side)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_transform(x, y, double degrees=0, double mag=1, bint mirror=False, int64_t dx=0, int64_t dy=0):
+def facade_transform(x, y, double degrees=0, double mag=1, bint mirror=False, int64_t dx=0, int64_t dy=0, *, bint _native=False):
     """Transform whole coordinate columns, checking the run width."""
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_transform(xx, yy, degrees, mag, mirror, dx, dy)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_round(value, dtype, bint up, has=None):
+def facade_round(value, dtype, bint up, has=None, *, bint _native=False):
     """Round a bound outward and check its coordinate width."""
     cdef list keep = []
     cdef P8Column col = _p8_column(value, keep)
@@ -357,17 +390,17 @@ def facade_round(value, dtype, bint up, has=None):
     cdef shared_ptr[P8Buffer] answer
     with nogil:
         answer = p8_round(col, t, up, valid, masked)
-    return _p8_view(answer)
+    return _p8_view(answer, _native)
 
 
-def facade_box_ring(coords, dtype):
+def facade_box_ring(coords, dtype, *, bint _native=False):
     """Build one clockwise rectangle or an empty native ring stream."""
     cdef vector[int64_t] cc = [] if coords is None else coords
     cdef int t = _P8_TYPES[np.dtype(dtype).name]
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_box_ring(cc, t)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
 def facade_equal(first, second):
@@ -380,33 +413,48 @@ def facade_equal(first, second):
     return answer
 
 
-cdef extern from "port/p8/notes.hpp" namespace "davinci::port::p8" nogil:
-    void p8_gather_props "davinci::port::p8::gather_properties"(const vector[vector[double]]&, const vector[vector[string]]&, const vector[vector[uint8_t]]&, int64_t, P8Column, vector[vector[double]]&, vector[vector[string]]&, vector[vector[uint8_t]]&) except +
-    string p8_escape_note "davinci::port::p8::escape_note_text"(const string&) except +
-    vector[shared_ptr[P8Buffer]] p8_pack_rows "davinci::port::p8::pack_note_rows"(const vector[vector[string]]&, P8Column, bint) except +
-    shared_ptr[P8Buffer] p8_note_buffer "davinci::port::p8::note_buffer"(P8Column, int, const vector[int64_t]&, const vector[int64_t]&, int64_t, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_pack "davinci::port::p8::pack_encoded"(const vector[string]&, P8Column, P8Column, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_selected_notes "davinci::port::p8::pack_selected"(const vector[string]&, P8Column, P8Column, bint, P8Column, bint) except +
-    vector[string] p8_strings "davinci::port::p8::select_strings"(const vector[string]&, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_plain_notes "davinci::port::p8::plain_notes"(const vector[string]&, const vector[uint8_t]&, P8Column, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_tagged "davinci::port::p8::tagged_notes"(const vector[string]&, const vector[P8Column]&, const vector[vector[string]]&, const vector[vector[uint8_t]]&, const vector[int]&, int64_t, P8Column, bint) except +
+cdef bint _p8_string_keys(NumericProps store):
+    return store._foreign is None
 
 
-def facade_pack_encoded(encoded, counts, kinds=None, rows=None):
-    """Pack UTF-8 notes and item boundaries into native buffers."""
-    cdef list keep = []
-    cdef vector[string] lines = encoded
-    cdef P8Column cc = _p8_column(counts, keep), kk, rr
+cdef bint _p8_direct_notes(object props, object rows):
+    # Custom accessors and array conversions can run user code. Retain their
+    # original ordering and snapshot the columns before invoking them.
+    return ((type(props) is NumericProps or type(props) is P2Props)
+            and (rows is None or type(rows) is np.ndarray) and _p8_string_keys(props))
+
+
+def facade_store_notes(props, names, rows=None):
+    """Format owned columns in name order, borrowing their UTF-8 and validity vectors."""
+    cdef NumericProps store
+    cdef vector[size_t] slots
+    cdef vector[string] tags
+    cdef vector[int] kinds
+    cdef P8Column rr
+    cdef Py_ssize_t k
     cdef bint subset = rows is not None
-    if subset:
-        rr = _p8_column(rows, keep)
-    cdef bint has_kinds = kinds is not None
-    if has_kinds:
-        kk = _p8_column(np.asarray(kinds, dtype=np.uint8), keep)
-    cdef vector[shared_ptr[P8Buffer]] answer
-    with nogil:
-        answer = p8_selected_notes(lines, cc, kk, has_kinds, rr, subset)
-    return _p8_views(answer)
+    cdef list keep = []
+    if type(names) is list and _p8_direct_notes(props, rows) and all(type(name) is str for name in names):
+        store = props
+        for name in names:
+            k = store._slot(name)
+            if k < 0:
+                break
+            slots.push_back(k)
+            kinds.push_back(store._store.textual(k))
+            if kinds.back():
+                if store._store.text[k].size() != <size_t>store.size or not valid_text(store._store.text[k]):
+                    break
+        else:
+            tags = [name.encode("utf-8") for name in names]
+            if subset:
+                rr = _p8_column(rows, keep)
+            # Keep the lock while the formatter reads the mutable store.
+            return _p8_views(tagged_store(tags, slots, kinds, store._store.numbers, store._store.text,
+                                          store._store.present, store.size, rr, subset))
+    columns = [props.column(name) for name in names]
+    types = [props.kind(name) for name in names]
+    return facade_tagged_notes(names, columns, types, rows)
 
 
 def facade_tagged_notes(names, columns, kinds, rows=None):
@@ -479,7 +527,11 @@ def facade_pack_lists(per_item, rows=None):
 
 def facade_sequence_notes(notes, int64_t size, rows, int64_t n_written):
     """Resolve one-row versus per-item note sequences at the compiled boundary."""
-    cdef list seq = list(notes)
+    return _facade_admitted_notes(list(notes), size, rows, n_written)
+
+
+def _facade_admitted_notes(list seq, int64_t size, rows, int64_t n_written):
+    """Pack an eagerly admitted, privately owned list of note rows."""
     cdef bint strings = bool(seq)
     for item in seq:
         if not isinstance(item, str):
@@ -567,14 +619,53 @@ def facade_invariant(angle, mag, bint ortho=False, bint norot=False, bint unit=F
     return answer
 
 
-def facade_point_boxes(x, y, int64_t left, int64_t bottom, int64_t right, int64_t top):
-    """Build untidied rectangle columns around whole point columns."""
+cdef vector[shared_ptr[P8Buffer]] _point_box_stream(x, y, int64_t left, int64_t bottom, int64_t right, int64_t top):
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep)
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_point_boxes(xx, yy, left, bottom, right, top)
-    return _p8_views(answer)
+    return answer
+
+
+def facade_point_boxes(x, y, int64_t left, int64_t bottom, int64_t right, int64_t top):
+    """Build untidied rectangle columns around whole point columns."""
+    return _p8_views(_point_box_stream(x, y, left, bottom, right, top))
+
+
+def _checked_label_boxes(x, y, int64_t left, int64_t bottom, int64_t right, int64_t top):
+    """Validate the grown native stream before the layer supplies its output width."""
+    cdef vector[shared_ptr[P8Buffer]] answer = _point_box_stream(x, y, left, bottom, right, top)
+    from davinci._hostforms import COORD_BOUND
+    from davinci._command_bodies.labels import _label_window_error, _require_window
+    cdef int side
+    if type(COORD_BOUND) is int and 0 <= COORD_BOUND <= 0x7fffffffffffffff:
+        side = first_box_outside(answer, COORD_BOUND)
+        if side >= 0:
+            _label_window_error(("x0", "x1", "y0", "y1")[side])
+        return _p8_views(answer)
+    xx, yy, sizes = _p8_views(answer)
+    _require_window(x0=xx[::4], x1=xx[1::4], y0=yy[::4], y1=yy[2::4])
+    return xx, yy, sizes
+
+
+def _label_i64(value, bint coordinate=True):
+    """Snapshot each placement column before admitting the next one."""
+    arr = _coordinate_words(value) if coordinate else np.asarray(value)
+    if arr.ndim == 1 and arr.dtype in (np.int32, np.uint32):
+        return facade_column(arr, np.int64)
+    return arr.astype(np.int64)
+
+
+def _label_outside(col, bound):
+    """Read signed native coordinates in place, including strided box sides."""
+    cdef list keep = []
+    if (type(col) is np.ndarray and col.ndim == 1 and col.dtype in (np.int32, np.int64)
+            and type(bound) is int and 0 <= bound <= 0x7fffffffffffffff):
+        return not inside_label_window(_p8_column(col, keep), bound)
+    if col.shape[0] and (int(col.max()) > bound or int(col.min()) < -bound):
+        return True
+    return False
 
 
 def facade_implicit_edges(x, y, offsets, rows):
@@ -597,7 +688,7 @@ def facade_points(x, y):
     return _p8_view(answer).reshape((xx.size, 2))
 
 
-def facade_dense_entries(entries, quarter, mirror, ortho):
+def facade_dense_entries(entries, quarter, mirror, ortho, *, bint _native=False):
     """Restore exact integer quarter-turn entries around skewed coefficients."""
     cdef list keep = []
     cdef vector[P8Column] ee
@@ -607,17 +698,24 @@ def facade_dense_entries(entries, quarter, mirror, ortho):
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_dense(ee, qq, mm, oo)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_graph_csr(child, parent, int64_t count):
-    """Sort and reduce cell edges into native CSR columns."""
+def facade_store_note_column(props, name, rows=None):
+    """Pack a named native column, retaining the public decoder for foreign bytes."""
+    cdef NumericProps store
+    cdef Py_ssize_t pos
     cdef list keep = []
-    cdef P8Column cc = _p8_column(child, keep), pp = _p8_column(parent, keep)
-    cdef vector[shared_ptr[P8Buffer]] answer
-    with nogil:
-        answer = p8_csr(cc, pp, count)
-    return _p8_views(answer)
+    cdef P8Column rr
+    cdef bint subset = rows is not None
+    if _p8_direct_notes(props, rows) and type(name) is str:
+        store = props
+        pos = store._slot(name)
+        if pos >= 0 and store._store.text[pos].size() == <size_t>store.size and valid_text(store._store.text[pos]):
+            if subset:
+                rr = _p8_column(rows, keep)
+            return _p8_views(p8_plain_notes(store._store.text.at(pos), store._store.present.at(pos), rr, subset))
+    return facade_note_column(props.column(name), rows)
 
 
 def facade_note_column(column, rows=None):
@@ -638,15 +736,125 @@ def facade_note_column(column, rows=None):
     return _p8_views(answer)
 
 
-def facade_callback_notes(callback, positions):
-    """Marshal explicit user callbacks at the compiled argument boundary."""
+cdef extern from "port/report/note_format.hpp" namespace "davinci::port::report":
+    void report_note_fields "davinci::port::report::note_format_fields"(
+        const string&, vector[string]&, vector[string]&) except +
+    vector[vector[double]] report_note_measures "davinci::port::report::note_measures"(
+        int, const vector[int]&, const vector[P8Column]&, int64_t, P8Column, bint, int64_t) except +
+    vector[shared_ptr[P8Buffer]] report_format_notes "davinci::port::report::format_notes"(
+        const string&, const vector[int]&, const vector[size_t]&, const vector[vector[double]]&,
+        const vector[vector[string]]&, const vector[vector[uint8_t]]&, int64_t, const vector[vector[double]]&,
+        P8Column, bint) except +
+
+
+# What a notes format may name besides the layer's properties: the written row's
+# position, and its geometry measured in microns (shape: the measure's kind code).
+_NOTE_MEASURES = {"left": 0, "bottom": 1, "right": 2, "top": 3, "area": 4, "length": 5, "distance": 6}
+_NOTE_GEOMETRY = {"polygon": ("left", "bottom", "right", "top", "area"),
+                  "edge": ("left", "bottom", "right", "top", "length"),
+                  "edge_pair": ("left", "bottom", "right", "top", "distance")}
+_NOTE_SHAPES = {"polygon": 0, "edge": 1, "edge_pair": 2}
+_NOTE_PAIR_COLUMNS = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2")
+
+
+def facade_note_format_fields(str spec):
+    """Parse a notes format in C++: each placeholder's name and text, in order."""
+    cdef string text = spec.encode("utf-8")
+    cdef vector[string] names, texts
+    report_note_fields(text, names, texts)
+    return ([name.decode("utf-8") for name in names], [part.decode("utf-8") for part in texts])
+
+
+def _note_geometry(layer, str kind):
+    """The layer's row geometry columns for the note measures (one export each)."""
+    if kind == "polygon":
+        return (layer.x, layer.y, layer.starts, layer.sizes)
+    if kind == "edge":
+        edges = layer.edge_array
+        return (edges.x1, edges.y1, edges.x2, edges.y2)
+    pairs = layer.edge_pair_array
+    return tuple(getattr(pairs, name) for name in _NOTE_PAIR_COLUMNS)
+
+
+def facade_format_notes(layer, str spec, rows, int64_t dbu):
+    """Fill a notes format per written row in C++.
+
+    Each placeholder's name is resolved in order: a property of the layer, else
+    ``row``, else a measure of the layer's kind; an unknown name raises ValueError and
+    a conversion that does not fit the value's kind raises TypeError, both naming the
+    placeholder, before any row is read.
+    """
+    names, texts = facade_note_format_fields(spec)
+    lay_type = layer.lay_type
+    cdef str kind = lay_type[:-4] if lay_type.endswith("_ref") else lay_type
+    props = getattr(layer, "_props", None)
+    cdef NumericProps store = None
+    if props is not None:
+        store = props if isinstance(props, NumericProps) else facade_props(props)
+    cdef tuple measurable = _NOTE_GEOMETRY.get(kind, ())
+    cdef vector[int] sources, measures
+    cdef vector[size_t] slots
+    cdef dict measured_at = {}
+    cdef Py_ssize_t slot
+    cdef int source
+    for name, text in zip(names, texts):
+        slot = store._slot(name) if store is not None else -1
+        if slot >= 0:
+            source, at = (1 if store._store.textual(slot) else 0), slot
+        elif name == "row":
+            source, at = 3, 0
+        elif name in measurable:
+            if name not in measured_at:
+                measured_at[name] = measures.size()
+                measures.push_back(_NOTE_MEASURES[name])
+            source, at = 2, measured_at[name]
+        else:
+            raise ValueError(f"notes_format: {text} names {name!r}, which is neither a property of the layer "
+                             f"nor one of {', '.join(('row',) + measurable)}")
+        if (source == 1) != (text[-1] == "s"):
+            raise TypeError(f"notes_format: {text}: {name!r} is "
+                            + ("text; write it with s" if source == 1
+                               else "a number; write it with d, i, f, F, e, E, g or G"))
+        sources.push_back(source)
+        slots.push_back(at)
     cdef list keep = []
-    cdef P8Column rows = _p8_column(positions, keep)
-    cdef list lines = []
-    cdef int64_t i
-    for i in range(rows.size):
-        lines.append(callback(rows.integer(i)))
-    return facade_pack_lists(lines)
+    cdef P8Column rr
+    cdef bint subset = rows is not None
+    if subset:
+        rr = _p8_column(rows, keep)
+    cdef int64_t size = layer.size
+    cdef vector[P8Column] geometry
+    cdef vector[vector[double]] measured
+    if measures.size():
+        for column in _note_geometry(layer, kind):
+            geometry.push_back(_p8_column(column, keep))
+        measured = report_note_measures(_NOTE_SHAPES[kind], measures, geometry, size, rr, subset, dbu)
+    cdef string encoded = spec.encode("utf-8")
+    cdef vector[vector[double]] no_numbers
+    cdef vector[vector[string]] no_text
+    cdef vector[vector[uint8_t]] no_present
+    # The store stays locked while the formatter reads it, as the tagged notes do.
+    if store is None:
+        return _p8_views(report_format_notes(encoded, sources, slots, no_numbers, no_text, no_present, size,
+                                             measured, rr, subset))
+    return _p8_views(report_format_notes(encoded, sources, slots, store._store.numbers, store._store.text,
+                                         store._store.present, size, measured, rr, subset))
+
+
+def facade_check_labels(strings, want, glob):
+    """Evaluate observable label checks before the unsupported-command refusal."""
+    import fnmatch
+    import operator
+
+    if want is None:
+        len(strings)
+    elif glob:
+        for value in strings:
+            bool(fnmatch.fnmatchcase(value, want))
+    else:
+        for value in strings:
+            if type(want) is not str or type(value) is not str:
+                bool(operator.eq(value, want))
 
 
 def facade_strings(values, rows):
@@ -684,22 +892,14 @@ def facade_area_weights(plan):
     return _p8_view(answer)
 
 
-def facade_stable_order(keys):
-    """Native stable row order for an integer key column."""
-    cdef list keep = []
-    cdef P8Column col = _p8_column(keys, keep)
-    cdef shared_ptr[P8Buffer] answer
-    with nogil:
-        answer = p8_order(col)
-    return _p8_view(answer)
-
-
 def facade_props(props, rows=None):
     """Copy or gather numeric and nullable string properties in C++."""
     if props is None:
         return None
     cdef NumericProps source
-    cdef NumericProps out
+    cdef Py_ssize_t previous
+    cdef size_t slot
+    cdef bint textual
     if isinstance(props, NumericProps):
         source = props
     else:
@@ -707,65 +907,79 @@ def facade_props(props, rows=None):
         # columns; string encoding is argument marshaling, with no row algebra.
         source = NumericProps(props.size)
         for name in props.names():
-            source._positions[name] = source._values.size()
-            source._values.push_back(vector[double]())
-            source._text.push_back(vector[string]())
-            source._present.push_back(vector[uint8_t]())
-            if props.kind(name) == "string":
-                source._string_names.add(name)
-                for value in props.column(name):
-                    source._text.back().push_back(b"" if value is None else value.encode("utf8"))
-                    source._present.back().push_back(value is not None)
+            previous = source._slot(name)
+            textual = props.kind(name) == "string"
+            # A repeated name keeps its string tag after a numeric declaration.
+            slot = source._allocate_slot(name, textual or (previous >= 0 and source._store.textual(previous)))
+            if textual:
+                import_property_words(props.column(name), source.size,
+                                      source._store.text[slot], source._store.present[slot])
             else:
-                source._values.back().resize(source.size)
+                source._store.numbers[slot].resize(source.size)
                 column = props.column(name)
-                _p8_copy_numbers(column, source._values.back())
+                _p8_copy_numbers(column, source._store.numbers[slot])
+        if rows is None:
+            return source
     if rows is None:
         return source.copy()
     cdef list keep = []
     cdef P8Column idx = _p8_column(rows, keep)
-    out = NumericProps(idx.size)
-    out._positions = dict(source._positions)
-    out._string_names = set(source._string_names)
-    with nogil:
-        p8_gather_props(source._values, source._text, source._present, source.size, idx,
-                        out._values, out._text, out._present)
-    return out
+    return _p8_gather_properties(source, idx, True)
+
+
+cdef P8Column _p8_indices(const int64_t* data, size_t count) noexcept:
+    cdef P8Column col
+    col.data = data
+    col.size = count
+    col.stride = sizeof(int64_t)
+    col.type = 4
+    return col
+
+
+cdef NumericProps _p8_gather_properties(NumericProps source, P8Column idx, bint exact):
+    return source._gather(idx, exact)
 
 
 cdef void _p8_copy_numbers(object values, vector[double]& out) except *:
     cdef list keep = []
     cdef P8Column column = _p8_column(values, keep)
-    cdef shared_ptr[P8Buffer] converted
-    cdef P8Column empty
-    if column.size != <int64_t>out.size():
-        raise ValueError("property column length differs")
     with nogil:
-        converted = p8_convert(column, 6, empty, False)
-        if out.size():
-            memcpy(out.data(), converted.get().data(), out.size() * sizeof(double))
-
-
-cdef extern from "port/p8/calibration.hpp" namespace "davinci::port::p8" nogil:
-    vector[string] p8_calibration_widths "davinci::port::p8::calibration_widths"(const string&) except +
-    vector[vector[size_t]] p8_calibration_orders "davinci::port::p8::calibration_orders"(size_t) except +
-    string p8_calibration_median "davinci::port::p8::calibration_median"(const vector[string]&) except +
-    string p8_calibration_select "davinci::port::p8::calibration_select"(
-        const vector[string]&, const vector[string]&, const string&, bint, const string&, const string&) except +
-    ctypedef int (*P8FormatProbe)(void*, int64_t, int64_t, int64_t*, uint64_t*) noexcept
-    cdef cppclass P8FormatMeasurements "davinci::port::p8::FormatMeasurements":
-        vector[int64_t] widths
-        vector[vector[int64_t]] samples
-        vector[int64_t] medians
-        uint64_t bytes
-        bint ok
-    P8FormatMeasurements p8_calibration_measure "davinci::port::p8::calibration_measure"(
-        const vector[int64_t]&, int64_t, P8FormatProbe, void*) except +
+        import_numbers(column, out)
 
 
 cdef string _p8_integer(object value) except *:
     # Hex encoding has no decimal digit limit and accepts integer subclasses.
     return format(int(value), "x").encode("ascii")
+
+
+cdef vector[string] _p8_integers(object values) except *:
+    cdef list keep
+    cdef P8Column column
+    cdef vector[string] result
+    if (isinstance(values, _PinnedColumn) or
+            (type(values) is np.ndarray and values.ndim == 1 and values.dtype.name in _P8_TYPES)):
+        keep = []
+        column = _p8_column(values, keep)
+        with nogil:
+            result = calibration_integers(column)
+    else:
+        for value in values:
+            result.push_back(_p8_integer(value))
+    return move(result)
+
+
+cdef class _P8FormatRecord:
+    def export(self):
+        """Return independently mutable diagnostics from the native timing record."""
+        samples = {}
+        medians = {}
+        cdef size_t at
+        for at in range(self.measured.widths.size()):
+            width = self.measured.widths[at]
+            samples[width] = self.measured.samples[at]
+            medians[width] = self.measured.medians[at]
+        return {"items": self.items, "bytes": self.measured.bytes,
+                "median_ns": medians, "samples_ns": samples}
 
 
 def facade_calibration_widths(cap):
@@ -789,7 +1003,7 @@ def facade_calibration_orders(widths):
 
 def facade_calibration_median(values):
     """Reduce one integer sample column without narrowing Python integers."""
-    cdef vector[string] column = [_p8_integer(value) for value in values]
+    cdef vector[string] column = _p8_integers(values)
     cdef string answer
     with nogil:
         answer = p8_calibration_median(column)
@@ -798,16 +1012,27 @@ def facade_calibration_median(values):
 
 def facade_calibration_select(formatted, storage, tolerance):
     """Select the smallest qualifying width using exact native integer policy."""
-    medians = formatted["median_ns"]
-    cdef vector[string] widths = [_p8_integer(width) for width in medians]
-    cdef vector[string] times = [_p8_integer(elapsed) for elapsed in medians.values()]
+    cdef _P8FormatRecord record = None
+    cdef vector[string] widths, times
+    if isinstance(formatted, _P8FormatRecord):
+        record = formatted
+    else:
+        medians = formatted["median_ns"]
+        widths = _p8_integers(medians)
+        times = _p8_integers(medians.values())
     cdef bint durable = bool(storage.get("ok"))
-    cdef string byte_count = _p8_integer(formatted["bytes"] if durable else 0)
+    cdef string byte_count
+    if record is None:
+        byte_count = _p8_integer(formatted["bytes"] if durable else 0)
     cdef string rate = _p8_integer(storage["durable_bytes_s"] if durable else 1)
     cdef string percent = _p8_integer(tolerance)
     cdef string answer
-    with nogil:
-        answer = p8_calibration_select(widths, times, byte_count, durable, rate, percent)
+    if record is not None:
+        with nogil:
+            answer = select_measurements(record.measured, durable, rate, percent)
+    else:
+        with nogil:
+            answer = p8_calibration_select(widths, times, byte_count, durable, rate, percent)
     if answer.empty():
         return min(())
     return int(answer, 16)
@@ -826,36 +1051,32 @@ cdef int _p8_format_probe(void* context, int64_t width, int64_t items,
         return -1
 
 
-def facade_calibration_measure(widths, int64_t items, probe):
-    """Run the whole balanced schedule natively and box the small diagnostic record."""
-    cdef vector[int64_t] candidates = widths
-    cdef P8FormatMeasurements answer
+def facade_calibration_measure(widths, int64_t items, probe, *, bint _native=False):
+    """Run balanced measurements and retain native diagnostics until export."""
+    cdef vector[int64_t] candidates
+    cdef P8Column column
+    cdef list keep
+    if isinstance(widths, _PinnedColumn):
+        keep = []
+        column = _p8_column(widths, keep)
+        with nogil:
+            candidates = calibration_candidates(column)
+    else:
+        candidates = widths
+    cdef _P8FormatRecord record = _P8FormatRecord.__new__(_P8FormatRecord)
+    record.items = items
     cdef object context = (probe, [])
     cdef void* address = <void*>context
     with nogil:
-        answer = p8_calibration_measure(candidates, items, _p8_format_probe, address)
-    if not answer.ok:
+        record.measured = p8_calibration_measure(candidates, items, _p8_format_probe, address)
+    if not record.measured.ok:
         raise context[1][0]
-    samples = {}
-    medians = {}
-    cdef size_t at
-    for at in range(answer.widths.size()):
-        samples[answer.widths[at]] = answer.samples[at]
-        medians[answer.widths[at]] = answer.medians[at]
-    return {"items": items, "bytes": answer.bytes,
-            "median_ns": medians, "samples_ns": samples}
-
-
-cdef extern from "port/p8/calibration.hpp" namespace "davinci::port::p8" nogil:
-    string p8_calibration_availability "davinci::port::p8::calibration_availability"(const vector[string]&) except +
-    string p8_calibration_cap "davinci::port::p8::calibration_cap"(const string&, const string&, const string&) except +
-    string p8_calibration_required "davinci::port::p8::calibration_required"(const string&, const string&) except +
-    string p8_calibration_rate "davinci::port::p8::calibration_rate"(const string&, const string&, const string&) except +
+    return record if _native else record.export()
 
 
 def facade_calibration_availability(counts):
     """Reduce the CPU metadata supplied by the filesystem interface."""
-    cdef vector[string] values = [_p8_integer(value) for value in counts]
+    cdef vector[string] values = _p8_integers(counts)
     cdef string answer
     with nogil:
         answer = p8_calibration_availability(values)
@@ -894,12 +1115,6 @@ def facade_calibration_rate(byte_count, write_ns, sync_ns):
     return int(answer, 16)
 
 
-cdef extern from "port/p8/builders.hpp" namespace "davinci::port::p8" nogil:
-    string p8_length_dbu "davinci::port::p8::length_dbu"(const string&, const string&) except +
-    vector[shared_ptr[P8Buffer]] p8_attributed_rows "davinci::port::p8::attributed_rows"(P8Column, P8Column, int64_t, bint) except +
-    vector[shared_ptr[P8Buffer]] p8_generated_rows "davinci::port::p8::generated_rows"(P8Column, P8Column, P8Column, P8Column, P8Column, int) except +
-
-
 def facade_length_dbu(str value, str dbu):
     """Parse decimal/fraction distances and round exactly in compiled code."""
     cdef string text = value.encode("utf-8"), scale = dbu.encode("utf-8"), answer
@@ -913,7 +1128,7 @@ def facade_length_dbu(str value, str dbu):
     return answer.decode("ascii")
 
 
-def facade_attributed_rows(sizes, variants, int64_t top):
+def facade_attributed_rows(sizes, variants, int64_t top, *, bint _native=False):
     """Build host row counts and attribution in one compiled call."""
     cdef list keep = []
     cdef P8Column ss = _p8_column(sizes, keep), vv
@@ -923,10 +1138,10 @@ def facade_attributed_rows(sizes, variants, int64_t top):
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_attributed_rows(ss, vv, top, generated)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-def facade_generated_rows(x, y, sizes, ident, frames, int threads):
+def facade_generated_rows(x, y, sizes, ident, frames, int threads, *, bint _native=False):
     """Tidy and attribute a generated ring stream in one compiled call."""
     cdef list keep = []
     cdef P8Column xx = _p8_column(x, keep), yy = _p8_column(y, keep)
@@ -935,59 +1150,203 @@ def facade_generated_rows(x, y, sizes, ident, frames, int threads):
     cdef vector[shared_ptr[P8Buffer]] answer
     with nogil:
         answer = p8_generated_rows(xx, yy, ss, ii, ff, threads)
-    return _p8_views(answer)
+    return _p8_views(answer, _native)
 
 
-cdef extern from "port/p4/expressions.hpp" namespace "davinci::port::p4" nogil:
-    void p8_expression_kind "davinci::port::p4::value_kind"(CP4Column&, bint, bint, bint)
-    void p8_expression_object_number "davinci::port::p4::object_number"(CP4Column&, double)
-    bint p8_expression_scalar "davinci::port::p4::scalar_value"(const CP4Column&)
-    bint p8_expression_boolean "davinci::port::p4::boolean_value"(const CP4Column&)
-    vector[uint8_t] p8_expression_truth "davinci::port::p4::truth_column"(const CP4Column&, int64_t) except +
+from cython.operator cimport preincrement
 
 
-def facade_expression_truth(value, int64_t size):
-    """Convert scalar or column expression values to a native boolean column."""
+def facade_expression_truth(value, int64_t size, *, bint _native=False):
+    """Evaluate a truth column and retain its native storage across commands."""
     cdef CP4Column column = _p8_expression_value(value)
-    cdef vector[uint8_t] answer
+    cdef TypedSpan result
     with nogil:
-        answer = p8_expression_truth(column, size)
-    return _copy8(answer).view(np.bool_)
+        result = expression_truth_span(column, size)
+    cdef _PinnedColumn token = pinned_column_v1(None, result)
+    return token if _native else token.export()
+
+
+cdef void _p8_numeric_argument(object values, CP4Column& out) except *:
+    cdef list keep = []
+    cdef P8Column source = _p8_column(values, keep)
+    with nogil:
+        out = expression_numbers(source)
+
+
+cdef void _p8_vm_argument(object value, CP4Column& out) except *:
+    # The VM admits scalars directly. Foreign arrays are consulted here after
+    # their first conversion has selected expression kind and mixed-object mode.
+    if value is None or isinstance(value, (str, int, float, np.number)):
+        out = _p4_vm_value(value)
+        return
+    data = np.asarray(value)
+    if data.ndim == 0:
+        _p8_vm_argument(data.item(), out)
+        return
+    if data.dtype.kind not in "biuf":
+        out = import_expression_objects(data, len(data), False, data.ndim == 1 and data.dtype == object)
+        return
+    if data.ndim == 1 and data.dtype.name in _P8_TYPES:
+        _p8_numeric_argument(data, out)
+        return
+    # NumPy owns conversion of external floating widths and the typed-buffer
+    # diagnostic for a multidimensional argument.
+    cdef const double[::1] converted = np.require(data, dtype=np.float64, requirements=["C", "A"])
+    if converted.shape[0]:
+        out.numbers.assign(&converted[0], &converted[0] + converted.shape[0])
 
 
 cdef CP4Column _p8_expression_value(object value):
     cdef CP4Column out
-    cdef int64_t i
-    values = np.asarray(value)
-    if values.ndim == 1 and values.dtype == object:
-        out.text = True
-        for i in range(len(values)):
-            if values[i] is None:
-                out.missing()
-            elif isinstance(values[i], str):
-                out.string(values[i].encode("utf-8"))
-            else:
-                p8_expression_object_number(out, float(values[i]))
+    if isinstance(value, _PinnedColumn):
+        _p8_numeric_argument(value, out)
     else:
-        out = _p4_vm_value(value)
-    p8_expression_kind(out, values.ndim == 0, isinstance(value, str), values.dtype.kind == "b")
-    return out
+        values = np.asarray(value)
+        if values.ndim == 1 and values.dtype == object:
+            out = import_expression_objects(values, len(values), True, True)
+        else:
+            _p8_vm_argument(value, out)
+        p8_expression_kind(out, values.ndim == 0, isinstance(value, str), values.dtype.kind == "b")
+    return move(out)
 
 
 cdef object _p8_expression_output(const CP4Column& value):
-    out = _p4_vm_output(value, p8_expression_scalar(value))
-    return np.asarray(out, dtype=np.bool_) if p8_expression_boolean(value) else out
+    cdef size_t count = value.size()
+    cdef bint scalar = count == 1 and p8_expression_scalar(value)
+    cdef bint boolean = p8_expression_boolean(value)
+    cdef object out
+    cdef uint8_t[::1] bytes_view
+    if scalar:
+        out = expression_text_item(value, 0) if value.text else value.numbers[0]
+        return np.asarray(out, dtype=np.bool_) if boolean else out
+    if value.text:
+        out = np.empty(count, dtype=object)
+        export_expression_text(value, out)
+        return np.asarray(out, dtype=np.bool_) if boolean else out
+    if boolean:
+        out = np.empty(count, dtype=np.bool_)
+        if count:
+            bytes_view = out.view(np.uint8)
+            with nogil:
+                export_expression_bools(value, &bytes_view[0])
+        return out
+    return _copy_double(value.numbers)
 
 
-cdef int _p8_expression_input(CP4Program& program, object name, object value):
+cdef int _p8_expression_input(CP4Program& program, object name, object value) except -1:
     cdef CP4Column column = _p8_expression_value(value)
-    cdef vector[int] children
     cdef string key = name.encode("utf-8")
-    program.input(key, column)
-    return program.add(b"input", b"", key, children, CP4Column())
+    with nogil:
+        return bind_expression_input(program, key, column)
+
+
+cdef extern from "port/p8/expression_inputs.hpp" namespace "davinci::port::p8":
+    cdef cppclass P8ExpressionInputs "davinci::port::p8::ExpressionInputs":
+        map[string, CP4Column] variables, scalars, shape
+        map[string, map[string, CP4Column]] keyed
+    cppbool p8_bind_name "davinci::port::p8::bind_name"(
+        CP4Program&, const P8ExpressionInputs&, const string&) except +
+    cppbool p8_bind_keyed "davinci::port::p8::bind_keyed"(
+        CP4Program&, const P8ExpressionInputs&, const string&, const string&, const string&, int&) except +
+    cppbool p8_bind_shape "davinci::port::p8::bind_shape"(
+        CP4Program&, const P8ExpressionInputs&, const string&, const string&, int&) except +
+
+
+cdef class _P8Inputs:
+    """A context's values as native columns, admitted once before its program binds."""
+    cdef P8ExpressionInputs native
+    # Names only, for the refusals' "have [...]" lists: secondary names per function, measure names.
+    cdef dict keyed_names
+    cdef tuple shape_names
+    # The engine's own stores: the row properties and the layer's measures (each measured when named).
+    cdef object props, measures
+
+
+cdef string _p8_secondary_key(object key):
+    # The secondary names a call can spell: text, or None for any other argument.
+    return b"n" if key is None else b"s" + (<str>key).encode("utf-8", "surrogatepass")
+
+
+cdef void _p8_admit_table(object table, map[string, CP4Column]* out, str where, bint secondary) except *:
+    # Each entry a node can name is converted once, in the table's order; text names only (and
+    # None for a secondary, the one other key a call spells).
+    from davinci.expressions import Deferred
+    cdef CP4Column column
+    cdef string key_bytes
+    for key, value in table.items():
+        if not isinstance(key, str) and not (secondary and key is None):
+            continue
+        if isinstance(value, Deferred):
+            raise TypeError(f"an expression context holds values, not computations: {where}[{key!r}]")
+        column = _p8_expression_value(value)
+        key_bytes = _p8_secondary_key(key) if secondary else (<str>key).encode("utf-8", "surrogatepass")
+        out[0][key_bytes] = column
+
+
+cdef _P8Inputs _p8_admit(object context):
+    # Every value a program may name becomes a native column here, before binding starts.
+    from davinci.evaluate import _Shape
+    cdef _P8Inputs inputs = _P8Inputs.__new__(_P8Inputs)
+    cdef string function
+    props, shape = context.props, context.shape
+    if props is not None and type(props) is not NumericProps and type(props) is not P2Props:
+        raise TypeError(f"an expression reads a layer's own properties, got {type(props).__name__}")
+    if type(shape) is not _Shape and type(shape) is not dict:
+        raise TypeError(f"an expression measures a layer's own shapes, got {type(shape).__name__}")
+    _p8_admit_table(context.variables, &inputs.native.variables, "variables", False)
+    _p8_admit_table(context.scalars, &inputs.native.scalars, "scalars", False)
+    inputs.keyed_names = {}
+    for name, table in context.keyed.items():
+        if isinstance(name, str):
+            function = (<str>name).encode("utf-8", "surrogatepass")
+            _p8_admit_table(table, &inputs.native.keyed[function], f"keyed[{name!r}]", True)
+            inputs.keyed_names[name] = tuple(table)
+    inputs.props = props
+    if type(shape) is _Shape:
+        inputs.measures = shape._columns
+        inputs.shape_names = _Shape.KEYS
+    else:
+        _p8_admit_table(shape, &inputs.native.shape, "shape", False)
+        inputs.shape_names = tuple(shape)
+    return inputs
+
+
+cdef int _p8_shape_input(CP4Program& program, object node, _P8Inputs inputs) except -1:
+    # A dotted access names one of the layer's measures: shape.<measure>.
+    from davinci import expressions as ex
+    cdef string name = ("@shape:" + ex._spell(node)).encode("utf-8")
+    cdef int added = -1
+    path = ex._path(node)
+    if path is None or path[0] != "shape":
+        raise ex.ExpressionError(f"{ex._spell(node)} is not something this expression language provides")
+    key = ".".join(path[1:])
+    if key in inputs.shape_names:
+        if inputs.measures is not None:
+            return _p8_expression_input(program, "@shape:" + ex._spell(node), inputs.measures.column(key))
+        if p8_bind_shape(program, inputs.native, key.encode("utf-8", "surrogatepass"), name, added):
+            return added
+    have = ["shape." + k for k in sorted(inputs.shape_names)]
+    raise ex.ExpressionError(f"shape.{key} is not a measurement this engine provides -- have {have}")
+
+
+cdef int _p8_keyed_input(CP4Program& program, object node, _P8Inputs inputs) except -1:
+    # area(m) / perimeter(m): one admitted measure of the named secondary layer.
+    from davinci import expressions as ex
+    cdef string name = ("@keyed:" + repr(node)).encode("utf-8")
+    cdef int added = -1
+    argument = node[2][0]
+    key = argument[1] if argument[0] in ("name", "str") else None
+    names = inputs.keyed_names[node[1]]
+    if key in names and p8_bind_keyed(program, inputs.native, (<str>node[1]).encode("utf-8", "surrogatepass"),
+                                      _p8_secondary_key(key), name, added):
+        return added
+    raise ex.ExpressionError(f"{node[1]}({key!r}): no secondary layer was given that name -- have {sorted(names)}")
+
 
 cdef int _p8_expression_node(CP4Program& program, object node, object ctx, set local_names) except -1:
+    # ctx holds the context's admitted inputs: binding reads native columns and the tree only.
     from davinci import expressions as ex
+    cdef _P8Inputs inputs = <_P8Inputs?>ctx
     cdef vector[int] children
     cdef CP4Column column
     cdef string kind = node[0].encode("utf-8"), name = b"", op = b""
@@ -996,25 +1355,28 @@ cdef int _p8_expression_node(CP4Program& program, object node, object ctx, set l
         column = _p8_expression_value(node[1])
         kind = b"const"
     elif tag == "attr":
-        return _p8_expression_input(program, "@shape:" + ex._spell(node), ex._attr(node, ctx))
+        return _p8_shape_input(program, node, inputs)
     elif tag == "name":
         name = node[1].encode("utf-8")
-        if node[1] not in local_names:
-            if node[1] in ctx.locals:
-                program.input(name, _p8_expression_value(ctx.locals[node[1]]))
-            elif node[1] in ctx.variables:
-                program.input(name, _p8_expression_value(ctx.variables[node[1]]))
-            elif node[1] in ctx.scalars:
-                program.input(name, _p8_expression_value(ex._column(ctx.scalars, node[1])))
-            elif node[1] != "skip" and ctx.props is not None and ctx.props.column(node[1]) is not None:
-                program.input(name, _p8_expression_value(ctx.props.column(node[1])))
+        if node[1] not in local_names and not p8_bind_name(program, inputs.native, name) and node[1] != "skip":
+            if _p4_owned_property(inputs.props, node[1], column, True):
+                program.input(name, column)
+                column = CP4Column()
+            elif inputs.props is not None:
+                value = inputs.props.column(node[1])
+                if value is not None:
+                    program.input(name, _p8_expression_value(value))
     elif tag == "call":
         if node[1] in ("value", "put", "skip"):
             if node[1] == "value":
                 if len(node[2]) != 1:
                     raise ValueError("value(name) takes exactly one name")
                 key = ex._literal(node[2][0], "value")
-                value = None if ctx.props is None else ctx.props.column(key)
+                if _p4_owned_property(inputs.props, key, column, True):
+                    name = ("@property:" + key).encode("utf-8")
+                    program.input(name, column)
+                    return program.add(b"input", b"", name, children, CP4Column())
+                value = None if inputs.props is None else inputs.props.column(key)
                 if value is None:
                     column.number(float("nan"))
                     return program.add(b"missing", b"", b"", children, column)
@@ -1030,10 +1392,10 @@ cdef int _p8_expression_node(CP4Program& program, object node, object ctx, set l
                 if node[2]:
                     children.push_back(_p8_expression_node(program, node[2][0], ctx, local_names))
             kind = node[1].encode("utf-8")
-        elif node[1] in ctx.keyed:
+        elif node[1] in inputs.keyed_names:
             if len(node[2]) != 1:
                 raise ValueError(f"{node[1]}(symbol) takes exactly one symbol")
-            return _p8_expression_input(program, "@keyed:" + repr(node), ex._keyed(ctx, node[1], node[2][0]))
+            return _p8_keyed_input(program, node, inputs)
         else:
             raise ValueError(f"{node[1]}() is not part of the expression language this engine implements")
     elif tag == "seq":
@@ -1055,43 +1417,41 @@ cdef int _p8_expression_node(CP4Program& program, object node, object ctx, set l
 
 
 def facade_expression_program(tree, context):
-    """Bind expression metadata once and execute all row columns in C++."""
+    """Admit the context's values as native columns once, then bind and execute the program in C++."""
+    from davinci import expressions as ex
+    if type(context) is not ex.Context:
+        raise TypeError(f"an expression runs in a davinci.expressions.Context, got {type(context).__name__}")
     cdef CP4Program program = CP4Program(context.size)
     cdef object key, value
+    cdef CP4Column local_value
     for key, value in context.locals.items():
-        program.locals[key.encode("utf-8")] = _p8_expression_value(value)
+        if isinstance(value, ex.Deferred):
+            raise TypeError(f"an expression context holds values, not computations: locals[{key!r}]")
+        local_value = _p8_expression_value(value)
+        program.local(key.encode("utf-8"), local_value)
     cdef const uint8_t[::1] previous = np.ascontiguousarray(context.skipped, dtype=np.uint8)
-    if previous.shape[0] != context.size:
+    if previous.shape[0] != context.size or <size_t>previous.shape[0] != program.skipped.size():
         raise ValueError("expression column has the wrong row count")
-    cdef int64_t i
-    with nogil:
-        for i in range(previous.shape[0]):
-            program.skipped[i] = previous[i]
-    cdef int root = _p8_expression_node(program, tree, context, set())
+    if previous.shape[0]:
+        memcpy(program.skipped.data(), &previous[0], previous.shape[0])
+    cdef _P8Inputs inputs = _p8_admit(context)
+    cdef int root = _p8_expression_node(program, tree, inputs, set())
     cdef CP4Column result
-    cdef pair[string, CP4Column] entry
+    cdef map[string, CP4Column].iterator entry
     try:
         with nogil:
             result = program.run(root)
     finally:
-        for entry in program.written:
-            context.written[entry.first.decode("utf-8")] = _p8_expression_output(entry.second)
-        for entry in program.locals:
-            context.locals[entry.first.decode("utf-8")] = _p8_expression_output(entry.second)
+        entry = program.written.begin()
+        while entry != program.written.end():
+            context.written[deref(entry).first.decode("utf-8")] = _p8_expression_output(deref(entry).second)
+            preincrement(entry)
+        entry = program.locals.begin()
+        while entry != program.locals.end():
+            context.locals[deref(entry).first.decode("utf-8")] = _p8_expression_output(deref(entry).second)
+            preincrement(entry)
         context.skipped = _copy8(program.skipped).view(np.bool_)
     return _p8_expression_output(result)
-
-
-cdef extern from "port/p8/preparation.hpp" namespace "davinci::port::p8" nogil:
-    vector[shared_ptr[P8Buffer]] p8_selection "davinci::port::p8::selection_rows"(P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_members "davinci::port::p8::array_members"(const vector[P8Column]&) except +
-    vector[shared_ptr[P8Buffer]] p8_bent "davinci::port::p8::bent_placements"(const vector[P8Column]&, const vector[P8Column]&, const vector[P8Column]&, int64_t) except +
-    shared_ptr[P8Buffer] p8_edge_windows "davinci::port::p8::edge_windows"(P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_split_masks "davinci::port::p8::split_masks"(P8Column, P8Column) except +
-    shared_ptr[P8Buffer] p8_split_combine "davinci::port::p8::split_combine"(P8Column, P8Column, P8Column) except +
-    shared_ptr[P8Buffer] p8_wanted_rows "davinci::port::p8::wanted_rows"(P8Column, P8Column) except +
-    vector[shared_ptr[P8Buffer]] p8_queries "davinci::port::p8::prepare_queries"(P8Column, P8Column, P8Column) except +
-    string p8_placed_points "davinci::port::p8::placed_points"(P8Column, P8Column, P8Column) except +
 
 
 cdef vector[P8Column] _p8_arrays(dict plan, list keep):
@@ -1121,7 +1481,7 @@ def facade_array_members(dict plan):
     return _p8_views(out)
 
 
-def facade_bent_placements(dict plan, single_ids, array_ids):
+def facade_bent_placements(dict plan, single_ids, array_ids, *, bint _native=False):
     """Prepare cluster placements with the lowest parent and stable instance/member order."""
     cdef list keep = []
     cdef vector[P8Column] variants, singles, arrays
@@ -1136,7 +1496,7 @@ def facade_bent_placements(dict plan, single_ids, array_ids):
     cdef vector[shared_ptr[P8Buffer]] out
     with nogil:
         out = p8_bent(variants, singles, arrays, cells)
-    result = _p8_views(out)
+    result = _p8_views(out, _native)
     return result[:7], result[7]
 
 

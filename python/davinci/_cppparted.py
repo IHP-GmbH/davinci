@@ -224,31 +224,22 @@ def parted_union(layer, name, mine, theirs):
         module notes) or a part's polygons cannot be stitched, and the
         caller computes it as before.
     """
+    from davinci._kernel import _operand_parted_gate, _operand_parted_overlap
     from davinci.cpproute import count_route
 
-    if _PARTED_MIN is None or mine.is_empty() or theirs.is_empty():
+    picked = _operand_parted_gate(mine, theirs, _PARTED_MIN)
+    if picked is None:
         return None
-    whole, other = (mine, theirs) if int(mine.count()) >= int(theirs.count()) else (theirs, mine)
-    total = int(whole.count())
-    if total < _PARTED_MIN or not whole.is_rectilinear() or not other.is_rectilinear():
-        return None
+    whole, other, total = picked
     if _ONLY_WHEN_MEMORY_BINDS and _union_fits(whole, other):
-        return None
-    rows = whole.rows_near(other)
-    if int(rows.shape[0]) > total * _NEAR_SHARE:
         return None
     # A & B is (A_near) & B: B first, so its rectangles are sorted against
     # A_near's edges -- inside or apart answered as they stand, only those
     # an edge crosses clipped, each against the edges near it
-    near = whole.select(rows)
-    del rows
-    pieces, merged = other.boolean_split(near, "and")
-    del near
-    overlap = pieces if merged is None else merged
-    del pieces, merged
-    terms = [] if overlap.is_empty() else [(overlap, -1)]
-    if not whole.exportable() or not other.exportable():
+    parts = _operand_parted_overlap(whole, other, _NEAR_SHARE, total)
+    if parts is None:
         return None
+    terms = [] if parts[1] is None else [(parts[1], -1)]
     count_route(name)
     return PartedUnion.over(layer, (mine, theirs), _PartedRegion(whole, other, terms))
 

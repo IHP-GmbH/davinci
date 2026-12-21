@@ -17,16 +17,30 @@
  */
 #pragma once
 #include "port/p5/graph.hpp"
+#include "port/p8/columns.hpp"
 #include <map>
 #include <string>
 namespace davinci::port::p5 {
-struct Expr { std::string kind, text; double number = 0; std::vector<Expr> children; };
+struct Expr {
+    std::string kind, text;
+    double number = 0;
+    std::vector<Expr> children;
+    Expr& append() { return children.emplace_back(); }
+};
 struct Value { std::vector<double> numbers; std::vector<std::string> strings; bool textual = false; bool object_kind = false; Column string_mask; };
 struct NetMeasure { std::string name; Column area, boundary; };
 struct ExpressionResult { std::map<std::string, Value> written; Column skipped; };
 ExpressionResult evaluate_nets(const Expr& program, ColumnView net, ColumnView area,
     ColumnView boundary, const std::vector<NetMeasure>& secondary, int64_t dbu,
     const std::map<std::string, Value>& variables);
+void property_text(const std::vector<std::string>& values, ColumnView mask, ColumnView ids,
+                   std::vector<std::string>& text, std::vector<uint8_t>& present);
+void check_property_rows(ColumnView ids, size_t count);
+void property_numbers(const double* values, ColumnView mask, ColumnView ids, double* out);
+void import_variable(p8::Column input, Value& out);
+void gather_property_numbers(p8::Column input, ColumnView mask, ColumnView ids, double* out);
+bool prepare_written(const Value& value, std::vector<double>& numbers, std::vector<std::string>& text,
+                     std::vector<uint8_t>& present);
 Column lookup_keys(ColumnView keys, ColumnView ids);
 bool same_rings(ColumnView ax, ColumnView ay, ColumnView as,
                  ColumnView bx, ColumnView by, ColumnView bs);

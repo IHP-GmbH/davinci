@@ -17,13 +17,14 @@
  */
 
 #pragma once
+#include "port/p5/graph.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
 namespace davinci::port::p6 {
 std::string fixed3(const std::string& numerator, const std::string& denominator);
-std::vector<int64_t> polygon_boxes(const int64_t* rings, const int64_t* vertices,
-    const int64_t* x, const int64_t* y, int64_t count);
+std::vector<int64_t> polygon_boxes(p5::ColumnView rings, p5::ColumnView vertices,
+    p5::ColumnView x, p5::ColumnView y, int64_t count);
 std::vector<std::string> local_notes(const double* num, const double* den,
     const double* lo, const double* hi, const double* mode,
     const int64_t* x1, const int64_t* y1, const int64_t* x2, const int64_t* y2,

@@ -35,6 +35,7 @@
 
 #include "checks/pair_rules.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -935,9 +936,41 @@ void marker_connectors(Segment f, Segment s, Segment& c1, Segment& c2) {
     c2 = {s.end, f.start};
 }
 
-// Where the shield q meets the closed segment c, on the grid: the crossing point rounded
-// from q's start (half away from it); for a shield running along c, the end of their
-// common piece nearest q's start. False when they do not meet.
+// An endpoint projects onto the connector and lies strictly under half a dbu from its line.
+bool connector_contains(const Segment& c, const Point& p) {
+    const Vector dir = direction_of(c);
+    const Vector offset = vector_between(c.start, p);
+    const i128 along = dot(offset, dir);
+    const i128 length2 = dot(dir, dir);
+    const i128 twice_across = 2 * cross(offset, dir);
+    return along >= 0 && along <= length2 &&
+           compare_products(twice_across, twice_across, 1, length2) < 0;
+}
+
+// A shield crossing rounds a half-dbu tie to the lower coordinate. Measure
+// from the larger end so a half always rounds away from that end.
+i64 meeting_coord(i64 start, i64 end, const Parameter& t) {
+    const i64 hi = std::max(start, end);
+    const i64 span = hi - std::min(start, end);
+    const i128 n = start == hi ? t.numerator : t.denominator - t.numerator;
+    if (fits_62_bits(n)) {
+        return hi - static_cast<i64>((n * span + t.denominator / 2) / t.denominator);
+    }
+    // For wide coordinates n * span can exceed 128 bits. Find the largest
+    // grid offset whose half-step threshold the exact crossing reaches.
+    i64 lo = 0, limit = span;
+    while (lo < limit) {
+        const i64 mid = lo + (limit - lo + 1) / 2;
+        if (compare_products(2 * n, span, 2 * static_cast<i128>(mid) - 1, t.denominator) >= 0)
+            lo = mid;
+        else
+            limit = mid - 1;
+    }
+    return hi - lo;
+}
+
+// Where the shield q meets the closed connector c on the grid. For a proper
+// crossing, resolve ties down. Endpoint and collinear meetings are handled below.
 bool meeting_point(const Segment& q, const Segment& c, Point& at) {
     const int o1 = orientation(q.start, q.end, c.start);
     const int o2 = orientation(q.start, q.end, c.end);
@@ -950,7 +983,21 @@ bool meeting_point(const Segment& q, const Segment& c, Point& at) {
     const Vector cd = direction_of(c);
     const i128 denominator = cross(qd, cd);
     if (denominator != 0) {
-        at = point_at(q, exact_parameter(cross(vector_between(q.start, c.start), cd), denominator));
+        // When a connector endpoint lies on the shield line, the reference takes
+        // the first shield endpoint contained by the connector (dbEdge.h,
+        // intersect_point). A one-dbu shield can supply two different meetings.
+        if (o1 == 0 || o2 == 0) {
+            if (connector_contains(c, q.start)) {
+                at = q.start;
+                return true;
+            }
+            if (connector_contains(c, q.end)) {
+                at = q.end;
+                return true;
+            }
+        }
+        const Parameter t = exact_parameter(cross(vector_between(q.start, c.start), cd), denominator);
+        at = {meeting_coord(q.start.x, q.end.x, t), meeting_coord(q.start.y, q.end.y, t)};
         return true;
     }
     // parallel: they meet only when collinear (or one of them is a point lying on the other)
@@ -1027,6 +1074,37 @@ bool on_line_of(const Point& p, const Segment& c) {
         return same_point(p, c.start);
     }
     return orientation(c.start, c.end, p) == 0;
+}
+
+// Whether the shield q runs along the marker part `part` in the part's own direction --
+// collinear with it, sharing a piece of positive length, pointing the same way -- while the
+// marker's `other` part lies on `part`'s EMPTY side (left of it; no end strictly on the
+// material side, at least one strictly on the empty side). Such a q bounds material on the
+// part's own material side, behind the part and not between the two parts: it hides nothing
+// (spec s.6.2, amendment A2; the contract in pair_rules.hpp). A q or part of zero length,
+// or a pair that measures across material (`other` on the material side) or touches along
+// the line: false, and the connector rule decides as before. O(1), exact.
+bool runs_behind(const Segment& q, const Segment& part, const Segment& other) {
+    if (same_point(q.start, q.end) || same_point(part.start, part.end) ||
+        orientation(part.start, part.end, q.start) != 0 || orientation(part.start, part.end, q.end) != 0) {
+        return false;
+    }
+    const Vector pd = direction_of(part);
+    if (dot(direction_of(q), pd) <= 0) {
+        return false;
+    }
+    // positions along part: part runs over [0, |part|^2], q over [lo, hi]; they must share length
+    const i128 length_squared = dot(pd, pd);
+    const i128 t_start = dot(vector_between(part.start, q.start), pd);
+    const i128 t_end = dot(vector_between(part.start, q.end), pd);
+    const i128 lo = t_start < t_end ? t_start : t_end;
+    const i128 hi = t_start < t_end ? t_end : t_start;
+    if ((hi < length_squared ? hi : length_squared) <= (lo > 0 ? lo : 0)) {
+        return false;
+    }
+    const int o_start = orientation(part.start, part.end, other.start);
+    const int o_end = orientation(part.start, part.end, other.end);
+    return o_start >= 0 && o_end >= 0 && (o_start > 0 || o_end > 0);
 }
 
 // Defined after PairRules::find_marker, its only caller (below).
@@ -1161,9 +1239,17 @@ bool shields_marker(const Marker& marker, const Edge& shield) {
     if (!meeting_point(q, c1, meets_c1) || !meeting_point(q, c2, meets_c2)) {
         return false;
     }
+    // A shield running along a part in the part's own direction, the other part on the
+    // part's empty side, bounds material BEHIND the part: it hides nothing (amendment A2;
+    // the twin edge of a layer derived from the first -- metal1 against its own wide parts
+    // -- which KLayout 0.30.14 lets hide the pair flat, and deep wherever the hierarchy
+    // leaves that edge whole: test_separation_twin_edge).
+    if (runs_behind(q, f, s) || runs_behind(q, s, f)) {
+        return false;
+    }
     // a shield lying along one of the marker's parts over a positive length and reaching
-    // beyond it hides the marker (test_cpproute_distance's coincident boxes, vertical and
-    // horizontal, and its enclosed point pair); one that only covers the part does not (its
+    // beyond it hides the marker (test_cpproute_distance's enclosed point pair, and its
+    // coincident boxes before amendment A2); one that only covers the part does not (its
     // enclosed-ring, where the two layers share the ring's edges exactly)
     if (!same_point(meets_c1, meets_c2) || extends_along(q, f) || extends_along(q, s)) {
         return true;
@@ -1185,6 +1271,9 @@ Shielding shielding_of(const Marker& marker, const Edge& shield) {
     Point meets_c1{}, meets_c2{};
     if (!meeting_point(q, c1, meets_c1) || !meeting_point(q, c2, meets_c2)) {
         return Shielding::None;
+    }
+    if (runs_behind(q, f, s) || runs_behind(q, s, f)) {
+        return Shielding::None;  // amendment A2, as in shields_marker: in either order
     }
     if (!same_point(meets_c1, meets_c2) || extends_along(q, f) || extends_along(q, s)) {
         return Shielding::Always;

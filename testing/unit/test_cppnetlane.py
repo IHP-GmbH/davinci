@@ -49,6 +49,10 @@ from davinci.settings import settings
 #: Host bytes the device's transfers may pin: far more than these scenes need.
 BUDGET = 1 << 30
 
+#: The lane is set up on a real device here, so a CPU run (--device=cpu) DESELECTS this module
+#: (conftest: the gpu marker) and never touches the card; unitsgpu-full (--device=gpu) runs it.
+pytestmark = pytest.mark.gpu
+
 
 @pytest.fixture(autouse=True, scope="module")
 def _lane():
@@ -261,8 +265,21 @@ def test_without_a_threshold_the_device_is_not_asked():
 class TestTheRequest:
     """``_cppgpu.nets_request``: which extractions a run sends to the device."""
 
+    @pytest.fixture(autouse=True)
+    def _gpu_path(self, monkeypatch):
+        """These tests name the GPU path: a CPU session runs with the switch "off"."""
+        monkeypatch.setattr(settings, "gpu", "on")
+
     def test_a_cpu_run_never_asks(self, monkeypatch):
         monkeypatch.setattr(settings, "device", "cpu")
+        assert _cppgpu.nets_request(10 ** 7) == (0, 0)
+
+    @pytest.mark.parametrize("device", ["gpu", "auto"])
+    def test_the_switch_off_never_asks(self, monkeypatch, device):
+        """``gpu = "off"`` keeps the extraction on the host, whatever the device word."""
+        monkeypatch.setattr(settings, "device", device)
+        monkeypatch.setattr(settings, "gpu", "off")
+        monkeypatch.setenv("DAVINCI_GPU_NETS_MIN_RINGS", "1")
         assert _cppgpu.nets_request(10 ** 7) == (0, 0)
 
     def test_a_gpu_run_asks_from_the_threshold(self, monkeypatch):

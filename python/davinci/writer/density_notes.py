@@ -38,7 +38,7 @@ def fixed3(value):
     return _kernel.port_p6_fixed3(value.numerator, value.denominator)
 
 
-def polygon_boxes(arrays):
+def polygon_boxes(arrays, *, _native=False):
     """Get each report polygon's native bounding box.
 
     Returns
@@ -46,7 +46,7 @@ def polygon_boxes(arrays):
     tuple
         Four coordinate columns.
     """
-    return _kernel.port_p6_boxes(arrays)
+    return _kernel.port_p6_boxes(arrays, _native=_native)
 
 
 def local_density_notes(props, boxes, dbu):
@@ -57,9 +57,20 @@ def local_density_notes(props, boxes, dbu):
     numpy.ndarray
         Eight text columns per window.
     """
-    columns = (props.column("density_num2"), props.column("density_den2"),
-               props.column("density_lo_ppm"), props.column("density_hi_ppm"),
-               props.column("density_mode"))
+    return _local_density_notes(props, boxes, dbu, packed=False)
+
+
+def _local_density_notes(props, boxes, dbu, packed):
+    """Format the selected density windows for the grid or report interface.
+
+    Returns
+    -------
+    numpy.ndarray or tuple
+        The public text grid or the four writer buffers.
+    """
+    columns = _kernel._port_p6_note_columns(props)
+    if packed:
+        return _kernel._port_p6_packed_notes(columns, boxes, int(dbu), _native=True)
     return _kernel.port_p6_local_notes(columns, boxes, int(dbu))
 
 

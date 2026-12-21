@@ -130,9 +130,9 @@ def test_hierarchy_facades_call_native_cursor(monkeypatch):
     monkeypatch.setattr(_kernel, "p7_owned_box_count", _fail)
     monkeypatch.setattr(np, "array", _fail)
     assert _cpphier.HierCppLayer._hier_count(view) == 2
-    assert _cpphier_join._DeferredHierJoin._gathered_images(
-        view, native.clean(), [[-1, -1, 13, 3]], 1).tolist() == [[0, 0, 2, 2], [10, 0, 12, 2]]
-    assert calls == ["cursor", "cursor"]
+    # The gathered-images helper had no caller at 67173255 and is gone (PY077).
+    assert not hasattr(_cpphier_join._DeferredHierJoin, "_gathered_images")
+    assert calls == ["cursor"]
 
 
 @pytest.mark.parametrize("flat", [True, False])

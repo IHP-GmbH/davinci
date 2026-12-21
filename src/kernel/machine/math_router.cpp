@@ -27,13 +27,19 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <ranges>
 
 #include "machine/library_backend.hpp"
 #include "machine/machine_profile.hpp"
 #include "machine/math.hpp"
+#include "machine/forms.hpp"
+#include "machine/npu.hpp"
+#include "machine/router_arrays.hpp"
+#include "port/geom/geometry_columns.hpp"
 #include "machine/checked_shape.hpp"
 #include <stdexcept>
 #include "machine/atomic_file.hpp"
@@ -259,6 +265,224 @@ bool Router::dense_gemm_on(const std::string& id, std::int64_t m, std::int64_t n
     if (!gemm_is_exact(a, ac, b, bc, k)) { why = "the product is not provably exact"; return false; }
     return pinned(*this, id, Op::DenseGemm, why,
                   [&](Backend& backend, std::string& reason) { return backend.dense_gemm(m, n, k, a, b, c, reason); });
+}
+
+// ------------------------------------------------------------------ public array calls
+
+std::pair<std::string, std::string> router_forms(const ResourceBudget& budget, const Router& router,
+                                                 bool lane, bool allow_cpu_lane, double scale) {
+    LaneCalibration calibration;
+    if (lane) calibration = calibrate_lane(budget.threads, scale, allow_cpu_lane);
+    return {build_forms(budget, router, calibration).to_json(), to_json(calibration)};
+}
+
+std::string router_sort_keys(Router* router, std::int64_t* private_keys, std::int64_t n) {
+    std::string backend;
+    if (n) router->sort_keys(private_keys, n, &backend);
+    return backend;
+}
+
+std::pair<bool, bool> npu_window_sum_exact(const std::int64_t* grid, const WindowSpec& spec) {
+    if (!spec.rows || !spec.cols) return {true, true};
+    return {npu::window_sum_exact_fp16(grid, spec), npu::window_sum_exact_int8(grid, spec)};
+}
+
+namespace {
+struct OutputAllocationError : std::bad_alloc {
+    std::int64_t rows, cols;
+    const char* dtype;
+    OutputAllocationError(std::int64_t rows, std::int64_t cols, const char* dtype) noexcept
+        : rows(rows), cols(cols), dtype(dtype) {}
+};
+}
+
+bool router_allocation_failure(std::int64_t& rows, std::int64_t& cols, const char*& dtype) noexcept {
+    const auto error = std::current_exception();
+    if (!error) return false;
+    try {
+        std::rethrow_exception(error);
+    } catch (const OutputAllocationError& allocation) {
+        rows = allocation.rows;
+        cols = allocation.cols;
+        dtype = allocation.dtype;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+namespace {
+bool unaligned_key(const void* data) {
+    return reinterpret_cast<std::uintptr_t>(data) % alignof(std::int64_t) != 0;
+}
+}  // namespace
+
+void RouterKeys::table(const std::int64_t* data, std::int64_t rows, std::int64_t cols) {
+    rows_ = rows;
+    count_ = static_cast<int>(std::min<std::int64_t>(cols, kMaxSortKeys + 1));
+    if (!rows || count_ > kMaxSortKeys) return;
+    if (unaligned_key(data)) {
+        unaligned_table_ = data;
+        unaligned_count_ = count_;
+        return;
+    }
+    std::ranges::transform(std::views::iota(0, count_), columns_.begin(), [&](int c) {
+        return KeyColumn{data + c, cols};
+    });
+}
+
+void RouterKeys::append(const std::int64_t* data, std::int64_t rows) {
+    if (count_ && rows_ != rows) throw std::invalid_argument("key columns differ in length");
+    rows_ = rows;
+    if (count_ < kMaxSortKeys) {
+        columns_[count_] = {data, 1};
+        unaligned_count_ += unaligned_key(data);
+    }
+    if (count_ <= kMaxSortKeys) ++count_;
+}
+
+void RouterKeys::require_columns() const {
+    if (!count_) throw std::invalid_argument("at least one key column");
+}
+
+void RouterKeys::align_columns() {
+    if (!unaligned_count_ || count_ > kMaxSortKeys) return;
+    // Only the byte-offset inputs need storage. Read them after all user argument conversions.
+    std::int64_t words;
+    if (!product(rows_, unaligned_count_, words) || !count_fits(words)) throw std::bad_alloc();
+    aligned_storage_ = std::make_unique_for_overwrite<std::int64_t[]>(static_cast<std::size_t>(words));
+    auto* next = aligned_storage_.get();
+    if (unaligned_table_) {
+        std::memcpy(next, unaligned_table_, static_cast<std::size_t>(words) * sizeof(*next));
+        std::ranges::transform(std::views::iota(0, count_), columns_.begin(), [&](int c) {
+            return KeyColumn{next + c, count_};
+        });
+    } else {
+        for (int c = 0; c < count_; ++c) {
+            auto& column = columns_[c];
+            if (!unaligned_key(column.data)) continue;
+            std::memcpy(next, column.data, static_cast<std::size_t>(rows_) * sizeof(*next));
+            column.data = next;
+            next += rows_;
+        }
+    }
+    unaligned_count_ = 0;
+}
+
+void RouterArray::allocate(DType dtype, std::int64_t row_count, std::int64_t column_count) {
+    // Check strides as well as total bytes: a zero-sized axis still has a representable shape.
+    std::int64_t nonzero_extent;
+    if (!product(std::max<std::int64_t>(1, row_count), std::max<std::int64_t>(1, column_count), nonzero_extent) ||
+        !count_fits(nonzero_extent, dtype.width)) {
+        throw std::invalid_argument(
+            "array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum possible size.");
+    }
+    // calloc leaves untouched pages demand-zero, including a product with zero inner dimension.
+    // Empty exports still carry an aligned, non-null base address.
+    const auto count = row_count && column_count ? static_cast<std::size_t>(nonzero_extent) : 1;
+    storage_.reset(std::calloc(count, dtype.width));
+    if (!storage_) throw OutputAllocationError(row_count, column_count, dtype.name);
+    rows = row_count;
+    cols = column_count;
+}
+
+void RouterArray::exclusive_scan(Router* router, const std::int64_t* values, std::int64_t n) {
+    allocate(i64, n);
+    if (n) router->exclusive_scan(values, static_cast<std::int64_t*>(data()), n, &backend);
+}
+
+void RouterArray::window_sum_2d(Router* router, const std::int64_t* grid, const WindowSpec& spec) {
+    if (std::min({spec.window_rows, spec.window_cols, spec.step_rows, spec.step_cols}) < 1) {
+        throw std::invalid_argument("windows and steps must be positive");
+    }
+    allocate(i64, spec.out_rows(), spec.out_cols());
+    if (rows && cols) router->window_sum_2d(grid, spec, static_cast<std::int64_t*>(data()), &backend);
+}
+
+void RouterArray::orientation_signs(Router* router, const std::int32_t* segments, std::int64_t nsegments,
+                                    const std::int32_t* points, std::int64_t npoints) {
+    if (nsegments != npoints) throw std::invalid_argument("one point per segment");
+    allocate(i8, nsegments);
+    if (rows) router->orientation_signs(segments, points, rows, static_cast<std::int8_t*>(data()), &backend);
+}
+
+void RouterArray::arg_sort(Router* router, RouterKeys& keys, bool wide) {
+    allocate(wide ? i64 : u32, keys.rows_);
+    if (!rows) return;
+    if (wide || rows <= UINT32_MAX) keys.align_columns();
+    if (wide) {
+        router->arg_sort_wide(keys.columns_.data(), keys.count_, rows, static_cast<std::int64_t*>(data()), &backend);
+    } else {
+        router->arg_sort(keys.columns_.data(), keys.count_, rows, static_cast<std::uint32_t*>(data()), &backend);
+    }
+}
+
+void check_csr(const std::int64_t* starts, std::int64_t start_count, const std::uint32_t* columns,
+               std::int64_t entries, std::int64_t value_count, bool ids_fit) {
+    if (!start_count || starts[0] != 0 || starts[start_count - 1] != entries) {
+        throw std::invalid_argument("row_start must run from 0 to len(column)");
+    }
+    if (!ids_fit || !port::geom::indices_below(columns, entries, value_count)) {
+        throw std::invalid_argument("a column indexes past x");
+    }
+}
+
+void RouterArray::prepare_segmented(const std::int64_t* starts, std::int64_t start_count, const std::uint32_t* columns,
+                                    std::int64_t entries, std::int64_t value_count, bool ids_fit) {
+    check_csr(starts, start_count, columns, entries, value_count, ids_fit);
+    allocate(i64, start_count - 1);
+}
+
+void RouterArray::record_pin(const std::string* pin) {
+    if (pin && answered) backend = *pin;
+}
+
+void RouterArray::segmented_sum(Router* router, const std::int64_t* starts, const std::uint32_t* columns,
+                                const std::int64_t* x, const std::string* pin) {
+    auto* out = static_cast<std::int64_t*>(data());
+    if (rows) {
+        if (pin) answered = router->segmented_sum_on(*pin, starts, rows, columns, x, out, backend);
+        else router->segmented_sum(starts, rows, columns, x, out, &backend);
+    }
+    record_pin(pin);
+}
+
+void check_vertices(std::int64_t n, const std::uint32_t* edges, std::int64_t edge_values, bool ids_fit) {
+    if (edge_values % 2 || !ids_fit || !port::geom::indices_below(edges, edge_values, n)) {
+        throw std::invalid_argument("pairs must be (k, 2) vertex numbers below `vertices`");
+    }
+    if (n > UINT32_MAX) throw std::invalid_argument("invalid connected_components shape");
+    if (n < 0) throw std::invalid_argument("negative dimensions are not allowed");
+}
+
+void RouterArray::prepare_components(std::int64_t n, const std::uint32_t* edges, std::int64_t edge_values, bool ids_fit) {
+    check_vertices(n, edges, edge_values, ids_fit);
+    allocate(u32, n);
+}
+
+void RouterArray::connected_components(Router* router, const std::uint32_t* edges, std::int64_t edge_values,
+                                       const std::string* pin) {
+    auto* out = static_cast<std::uint32_t*>(data());
+    if (rows) {
+        if (pin) answered = router->connected_components_on(*pin, rows, edges, edge_values / 2, out, backend);
+        else router->connected_components(rows, edges, edge_values / 2, out, &backend);
+    }
+    record_pin(pin);
+}
+
+void RouterArray::prepare_gemm(std::int64_t m, std::int64_t left_k, std::int64_t right_k, std::int64_t n) {
+    if (left_k != right_k) throw std::invalid_argument("inner dimensions differ");
+    allocate(f64, m, n);
+}
+
+void RouterArray::dense_gemm(Router* router, const double* a, const double* b, std::int64_t k,
+                             const std::string* pin) {
+    auto* out = static_cast<double*>(data());
+    if (rows && cols && k) {
+        if (pin) answered = router->dense_gemm_on(*pin, rows, cols, k, a, b, out, backend);
+        else answered = router->dense_gemm(rows, cols, k, a, b, out, &backend);
+    }
+    record_pin(pin);
 }
 
 // ------------------------------------------------------------------ calibration

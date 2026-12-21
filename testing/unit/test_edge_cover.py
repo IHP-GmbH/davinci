@@ -175,9 +175,9 @@ def _params():
     for record in _RECORDS:  # loop-ok: parametrisation
         marks = ()
         if (record["case"], record["form"], record["method"]) in _RAW_REPEATS:
-            marks = pytest.mark.xfail(strict=True, reason="raw(): the reference reports a repeated edge once")
+            marks = pytest.mark.xfail(strict=True, reason="KI-U-03 (docs/KNOWN_DIFFERENCES.md): raw(): the reference reports a repeated edge once")
         if record["case"] in _OFF_GRID_CROSSINGS and record["method"] in ("outside", "not_outside"):
-            marks = pytest.mark.xfail(strict=True, reason="the reference drops an off-grid crossing")
+            marks = pytest.mark.xfail(strict=True, reason="KI-U-02 (docs/KNOWN_DIFFERENCES.md): the reference drops an off-grid crossing")
         out.append(pytest.param(record, id=_record_id(record), marks=marks))
     return out
 

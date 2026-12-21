@@ -103,7 +103,8 @@ metrics, projection windows, zero-distance modes, ``negative``, the rectangle
 error filter, ``filtering_option``, ``foreign`` and the property constraints
 included, and a check reads its operands **merged**, as the reference does. A
 distance past ``2**30`` database units and a check on a ``raw()`` layer are
-refused. On a GPU run a large one-layer check may be handed to the C++ kernels'
+refused. On a run that may use the device (``device`` ``"auto"``, the default, or
+``"gpu"``) a large one-layer check may be handed to the C++ kernels'
 OpenCL device lane, at or above
 :attr:`~davinci.Settings.gpu_distance_min_edges` edges and the lane's measured
 crossover; see :doc:`hardware`.
@@ -193,13 +194,18 @@ edges can round a unit apart. The recorded point-touch cases (two pieces touchin
 at a single vertex) now merge exactly as the reference does; the active entries in
 ``testing/unit/_flatdivergence.py`` list what still differs.
 
-**Which edge is first** is the producer's convention. A two-layer check puts
-the receiver's edge first on both engines (``a.separation(b, d).first_edges()``
-are ``a``'s). A symmetric check -- ``width``, ``space``, ``isolated`` on polygons -- has
-no first edge in the reference beyond the order its scanner happened to visit,
-which its own report does not keep; Davinci answers the **lesser** edge, the one
-both engines report the pair with first, and ``second_edges`` the greater. Either
-way each pair contributes exactly one edge to each, and the two together are
+**Which edge is first** is the pair's own order, as the reference hands it out
+(KLayout 0.30.9). A two-layer check puts the receiver's edge first on both engines
+(``a.separation(b, d).first_edges()`` are ``a``'s). A one-layer check puts first the
+edge the reference's box scanner reports first. For two edges of one polygon
+(``width``, ``notch``, a ``space`` notch) that is the edge earlier in the polygon's
+stored order -- the outer contour, then the holes by edge count and then by their
+points, each contour from its lowest, then leftmost, vertex -- when the polygon
+has at most 100 edges, and the scanner's sweep order above that; a hierarchical
+run picks it in the frame the polygon is held in, as the reference's deep mode
+does in the cell's frame. For two polygons (``space``, ``isolated``) the polygon met
+first gives the first edge, a fixed pick the reference's own may differ from.
+Either way each pair contributes exactly one edge to each, and the two together are
 every edge of the pairs. An edge taken from a pair carries the **pair's row** as
 its ``poly_id`` and the pair layer as its owner, and the report attributes it to
 the top cell as it attributes the pair.

@@ -69,6 +69,19 @@ VERDICTS = ("davinci_defect", "klayout_not_correct", "convention",
 RETIRED = (
     dict(
         command="polygons",
+        case="layer_262_0",
+        was="convention",
+        resolved="2026-12-07",
+        how=("`a.space(0.501).polygons(0.05).merged`: the enlarged pairs of "
+             "the 45-degree bars overlap along sloped edges and their "
+             "irrational crossing was rounded a unit apart by the two "
+             "merges (300 dbu^2 of 9.5 million). Decision 309 named the "
+             "rounding: the merge rounds and snaps as KLayout's edge "
+             "processor does (geometry/merge_snap.hpp), and the C++ route "
+             "answers the reference's 9,509,509 dbu^2 exactly."),
+    ),
+    dict(
+        command="polygons",
         case="layer_218_0",
         was="convention",
         resolved="2026-09-16",
@@ -336,7 +349,7 @@ DIVERGENCES = (
         verdict="convention",
         predicts=None,
         davinci=(24236296, [-50, -50, 206050, 8050]),
-        klayout=(24237512, [-50, -71, 206050, 8050]),
+        klayout=(24237513, [-50, -71, 206050, 8050]),   # KLayout 0.30.9 re-run (native build and wheel agree), 15 Dec 2026
         why=("`a.width(0.5, angle_limit(180)).polygons(0.05).merged`: "
              "one raw ring -- exact on both engines -- is a SELF-"
              "INTERSECTING quad, because the 50 dbu enlargement of a "
@@ -360,27 +373,6 @@ DIVERGENCES = (
     ),
     dict(
         command="polygons",
-        case="layer_262_0",
-        verdict="convention",
-        predicts=None,
-        davinci=9509809,
-        klayout=9509509,
-        why=("`a.space(0.501).polygons(0.05).merged`: the enlarged pairs "
-             "of the 45-degree bars overlap along sloped edges, and the "
-             "intersection of two sloped edges is IRRATIONAL. No integer "
-             "vertex is exactly right, so the construction cannot prefer "
-             "either answer."),
-        reasoning=("Every raw ring is exact; the two merges round the "
-                   "crossing point a database unit apart, 300 dbu^2 in "
-                   "area out of 9.5 million, same count, same bbox. The "
-                   "same class as `sized` 25/0, where the octagon cap's "
-                   "irrational cut point lands one unit apart."),
-        changes_my_mind=("A rule naming the rounding direction of a merged "
-                         "intersection would make one answer wrong; none "
-                         "is documented."),
-    ),
-    dict(
-        command="polygons",
         case="layer_266_0",
         verdict="convention",
         predicts=None,
@@ -392,39 +384,38 @@ DIVERGENCES = (
         reasoning=("Same count (8), same bbox; the reference rounds the "
                    "crossing one way and davinci's union the other, 500 "
                    "dbu^2 of 4.5 million. Both raw quads are exact."),
-        changes_my_mind=("As for layer_262_0: a rule naming the rounding "
-                         "direction of a merged intersection."),
+        changes_my_mind=("A rule naming the rounding direction of a merged "
+                         "intersection (as decision 309 did for layer_262_0)."),
     ),
     dict(
         command="first_edges",
         case="symmetric_split",
         verdict="convention",
         predicts=None,
-        davinci="the LESSER edge of all 225 symmetric pairs, the edge the pair "
-                "is reported with first on both engines",
-        klayout="the box scanner's first edge: the lesser on 130 of 225 and "
-                "the greater on 95, differing between space and isolated "
-                "over the same two edges",
-        why=("A symmetric pair has no first edge: the reference's own "
-             "identity for one is `lesser|greater` and its RDB writes it "
-             "so. `m_first` is which edge its scanner visited first -- "
-             "measured to flip between `space` and `isolated` over the "
-             "same geometry -- and the DRC guide's claim that `first_edges` "
-             "yields BOTH edges of a symmetric pair is contradicted by "
-             "0.30.9, which yields exactly one per pair (1,034 hand-built "
-             "pairs, 225 corpus pairs)."),
-        reasoning=("Nothing a deck computes from the split depends on it: "
-                   "the thirteen `first_edges` sites intersect the same "
-                   "edges with BOTH halves and subtract both. Davinci's "
-                   "answer is deterministic and is the reported order; the "
-                   "reference's is an implementation detail its own report "
-                   "does not preserve, so no fixture can carry it as a "
-                   "target. The union of first and second is compared "
-                   "exactly on every category."),
-        changes_my_mind=("A documented rule for which edge of a symmetric "
-                         "pair is first -- the guide's sentence, if it "
-                         "described the code, would be one, and it does "
-                         "not."),
+        davinci="for a pair of TWO polygons (space, isolated) the edge of the "
+                "polygon met first; for one polygon's two edges the reference's "
+                "own pick (since decision 349)",
+        klayout="the box scanner's first edge: for two polygons the one its "
+                "local processor visits first, differing between space and "
+                "isolated over the same two edges",
+        why=("KLayout keeps as a pair's first edge the object its box scanner "
+             "reports first. For two edges of ONE polygon that is the edge "
+             "earlier in the polygon's stored order (up to 100 edges) or the "
+             "scanner's sweep order (above), and davinci replays it exactly "
+             "(checks/pipeline.cpp, one_polygon_order; test_first_edges_pick "
+             "holds it on scenes that tell the rules apart). For two "
+             "polygons the order follows the reference's local processor -- "
+             "which subject it visits first -- measured to flip between "
+             "`space` and `isolated` over the same geometry."),
+        reasoning=("The owner ruled any fixed pick fine for a two-polygon "
+                   "pair (15 Dec 2026: 'for space, it should randomly pick "
+                   "one and give the other'); no deck reads the split of a "
+                   "space or isolated pair. The union of first and second is "
+                   "compared exactly on every category, and the one-polygon "
+                   "split exactly against the reference's own lists."),
+        changes_my_mind=("A rule for the reference's visiting order of two "
+                         "polygons that holds on its own answers -- then the "
+                         "two-polygon split follows it too."),
     ),
     dict(
         command="first_edges",
@@ -448,13 +439,19 @@ DIVERGENCES = (
         case="symmetric_split",
         verdict="convention",
         predicts=None,
-        davinci="the GREATER edge of all 225 symmetric pairs",
-        klayout="the box scanner's second edge: the greater on 130 of 225",
-        why=("The other half of first_edges/symmetric_split."),
+        davinci="for two polygons the edge of the polygon met second; for one "
+                "polygon's two edges the reference's own pick",
+        klayout="the box scanner's second edge: for two polygons the one its "
+                "local processor visits second",
+        why=("The other half of first_edges/symmetric_split: the edge the "
+             "reference's scanner reports second, which for two polygons "
+             "follows its local processor's visiting order."),
         reasoning=("As for first_edges/symmetric_split: one edge per pair, "
-                   "the reported order, the union exact."),
-        changes_my_mind=("As for first_edges/symmetric_split: a documented "
-                         "rule for which edge of such a pair is first."),
+                   "the one-polygon split exact against the reference's own "
+                   "lists, the two-polygon split a fixed pick the owner ruled "
+                   "fine, the union of the two sides exact on every category."),
+        changes_my_mind=("As for first_edges/symmetric_split: a rule for the "
+                         "reference's visiting order of two polygons."),
     ),
     dict(
         command="second_edges",

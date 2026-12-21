@@ -1461,3 +1461,22 @@ def test_this_machine_can_be_detected():
     assert facts["os"]["machine"]
     assert facts["cpu"]["threads"] >= 1
     plan.render(facts, plan.decide(facts, _options()))
+
+
+def test_tune_reaches_the_build_the_plan_and_the_saved_answers(tmp_path):
+    """--tune: TUNE=1 for install.sh, ", tuned" in the plan, tune = on saved; off by default."""
+    system = _laptop(tmp_path)
+    facts = hwdetect.detect(system)
+    assert plan._parser().parse_args(["plan", "--tune"]).tune is True
+    assert plan._parser().parse_args(["plan"]).tune is False
+    plain = plan.decide(facts, _options(runtimes={"opencl": "skip"}), system)
+    assert _shell(plan.shell_lines(plain))["TUNE"] == "0"
+    assert "tune" not in plan.answers_of(plain)
+    tuned = plan.decide(facts, _options(runtimes={"opencl": "skip"}, tune=True), system)
+    assert _shell(plan.shell_lines(tuned))["TUNE"] == "1"
+    assert plan.answers_of(tuned)["tune"] == "on"
+    if tuned["engine"]["kind"] == "source":
+        assert ", tuned" in plan.render(facts, tuned)
+    path = tmp_path / "conf" / "tuned.conf"
+    plan.write_config(str(path), plan.answers_of(tuned))
+    assert plan.read_config(str(path))["tune"] == "on"

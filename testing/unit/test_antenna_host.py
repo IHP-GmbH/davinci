@@ -21,7 +21,7 @@ was computed once and is frozen in ``data/frozen/test_antenna_host.json``
 (see ``_frozen``); those bodies were removed, so the file is the only form
 of it left.
 
-The native ``host_antenna_verdict`` is ``antenna_verdict`` net for net over random
+The native verdict (``port_p5_antenna_verdict``) is ``antenna_verdict`` net for net over random
 totals and factors (ties, zero areas, bare and scaled diodes, a factor under
 the effective cutoff); each layer's per-net areas on ``data/antenna_stack``
 (the ``_native_totals`` the check reads) are the frozen ``_totals`` areas,
@@ -37,7 +37,7 @@ import numpy as np
 import pytest
 
 import _cmdantenna as ca
-from davinci import _port_p5_cmds as P5
+from davinci import _kernel
 from davinci.settings import settings
 
 pytestmark = pytest.mark.host
@@ -63,7 +63,7 @@ FACTORS = [Fraction(1), Fraction(0), Fraction(3, 2), Fraction(1, 10**7), Fractio
 
 @pytest.mark.parametrize("seed", range(6))
 def test_the_host_verdict_is_the_1_2_0_verdict(request, seed):
-    """The native verdict (``_port_p5_cmds.host_antenna_verdict``) is release
+    """The native verdict (``_kernel.port_p5_antenna_verdict``) is release
     1.2.0's ``antenna_verdict``'s, frozen in ``data/frozen/test_antenna_host.json``."""
     from _frozen import Frozen
 
@@ -78,8 +78,8 @@ def test_the_host_verdict_is_the_1_2_0_verdict(request, seed):
               (columns[4], Fraction(int(rng.integers(0, 3)), 2))]
     for count in (0, 1, 2):                           # loop-ok: three
         zero = np.zeros(n, dtype=np.int64)
-        got = P5.host_antenna_verdict(ratio, (columns[0], zero, af, Fraction(0)),
-                                      (columns[1], zero, mf, Fraction(0)), diodes[:count], 1000)
+        got = _kernel.port_p5_antenna_verdict(ratio, (columns[0], zero, af, Fraction(0)),
+                                              (columns[1], zero, mf, Fraction(0)), diodes[:count], 1000)
         mine, want = frozen.expect(request, got.tolist(), str(count))
         assert mine == want
 
@@ -88,11 +88,11 @@ def test_a_tie_does_not_violate():
     one = np.array([1_000_000], dtype=np.int64)       # 1 um^2 at dbu 1000
     zero = np.zeros(1, dtype=np.int64)
     metal = one * 25
-    got = P5.host_antenna_verdict(Fraction(25), (one, zero, Fraction(1), Fraction(0)),
-                                  (metal, zero, Fraction(1), Fraction(0)), [], 1000)
+    got = _kernel.port_p5_antenna_verdict(Fraction(25), (one, zero, Fraction(1), Fraction(0)),
+                                          (metal, zero, Fraction(1), Fraction(0)), [], 1000)
     assert got.tolist() == [False]
-    got = P5.host_antenna_verdict(Fraction(25), (one, zero, Fraction(1), Fraction(0)),
-                                  (metal + 1, zero, Fraction(1), Fraction(0)), [], 1000)
+    got = _kernel.port_p5_antenna_verdict(Fraction(25), (one, zero, Fraction(1), Fraction(0)),
+                                          (metal + 1, zero, Fraction(1), Fraction(0)), [], 1000)
     assert got.tolist() == [True]
 
 

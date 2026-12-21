@@ -17,6 +17,11 @@
  */
 
 #include "port/p2/operations.hpp"
+#include "port/p2/frame_sizing.hpp"
+#include "port/p2/clip_columns.hpp"
+#include "port/geom/geometry_columns.hpp"
+#include "port/p8/builders.hpp"
+#include "port/p2/row_projection.hpp"
 #include "bridge/rings.hpp"
 #include "bridge/edge_boolean.hpp"
 #include "bridge/edge_lines.hpp"
@@ -43,6 +48,98 @@ namespace davinci::operations::detail {
 std::unique_ptr<api::EdgeSet> compute_intersections(api::EdgeSet&,api::EdgeSet&,bool);
 }
 namespace davinci::port::p2 {
+FrameSizing sized_per_frame(uint32_t key, stream::StreamColumn x, stream::StreamColumn y,
+                            stream::StreamColumn sizes, stream::StreamColumn frames, bool narrow,
+                            int64_t dx, int64_t dy, int32_t mode) {
+    stream::StreamBuffer xs, ys, ss, fs;
+    const size_t width = narrow ? sizeof(int32_t) : sizeof(int64_t);
+    xs.assign(x, width);
+    ys.assign(y, width);
+    ss.assign(sizes, sizeof(int64_t));
+    fs.assign(frames, sizeof(int64_t));
+    FrameSizing result;
+    result.fallbacks_before = bridge::strip_merge_fallbacks_count();
+    result.fallen_rings_before = bridge::strip_merge_fallback_rings_count();
+    auto size = [&](auto coordinate) {
+        using Coord = decltype(coordinate);
+        return bridge::sized_rings_per_frame(key, static_cast<const Coord*>(xs.data()),
+            static_cast<const Coord*>(ys.data()), static_cast<const int64_t*>(ss.data()), sizes.count,
+            x.count, static_cast<const int64_t*>(fs.data()), dx, dy, mode, result.answers, result.frames);
+    };
+    result.refusal = narrow ? size(int32_t{}) : size(int64_t{});
+    return result;
+}
+
+FrameStream gather_sized_frames(std::vector<bridge::RingStream>& answers,
+                               const std::vector<int64_t>& frames, bool narrow) {
+    const auto total = geom::frame_lengths(answers);
+    FrameStream out;
+    int64_t *sizes, *owners;
+    out.sizes = allocate_column(total.rings, sizes);
+    out.frames = allocate_column(total.rings, owners);
+    auto gather = [&](auto coordinate) {
+        using Coord = decltype(coordinate);
+        Coord *x, *y;
+        out.x = allocate_column(total.vertices, x);
+        out.y = allocate_column(total.vertices, y);
+        geom::gather_frames(answers, frames, x, y, sizes, owners);
+    };
+    if (narrow) gather(int32_t{});
+    else gather(int64_t{});
+    return out;
+}
+
+PlacementColumns pack_placement_edges(const int64_t* table, RowSpan variants, int64_t count) {
+    const size_t n = variants.size();
+    int64_t *x, *y, *starts, *sizes;
+    uint32_t* owners;
+    PlacementColumns columns{allocate_column(2*n, x), allocate_column(2*n, y),
+                             allocate_column(n, starts), allocate_column(n, sizes), allocate_column(n, owners)};
+    // Use the size buffer for the submitted IDs until pack_edges validates
+    // them and replaces them with the fixed two-vertex counts.
+    if (n) {
+        std::copy(variants.begin(), variants.end(), sizes);
+        std::copy_n(sizes, n, owners);
+        pack_edges(table, RowSpan(sizes, n), count, x, y, starts, sizes);
+    }
+    return columns;
+}
+
+WindowColumns packed_windows(RowSpan x, RowSpan y, RowSpan starts, RowSpan sizes) {
+    if (x.size() != y.size() || starts.size() != sizes.size())
+        throw std::invalid_argument("ring column length mismatch");
+    std::vector<RingWindow> windows;
+    std::vector<int64_t> counts(sizes.begin(), sizes.end());
+    const auto count = window_offsets(starts, counts, x.size(), windows);
+    int64_t *px, *py;
+    WindowColumns out{allocate_column(count, px), allocate_column(count, py),
+                      own_column(std::move(counts))};
+    gather_windows(x, y, windows, px, py);
+    return out;
+}
+
+WindowColumns packed_narrow_windows(const int32_t* x, const int32_t* y, size_t vertices,
+                                    RowSpan starts, RowSpan sizes) {
+    if (starts.size() != sizes.size())
+        throw std::invalid_argument("ring column length mismatch");
+    std::vector<RingWindow> windows;
+    std::vector<int64_t> counts(sizes.begin(), sizes.end());
+    const auto count = window_offsets(starts, counts, vertices, windows);
+    int32_t *px, *py;
+    WindowColumns out{allocate_column(count, px), allocate_column(count, py),
+                      own_column(std::move(counts))};
+    #pragma omp parallel for if(sizes.size() >= 2 && count >= 65536) schedule(static)
+    for (size_t row = 0; row < sizes.size(); ++row) {
+        const auto [source, destination] = windows[row];
+        const auto length = windows[row+1].destination - destination;
+        if (length) {
+            std::copy_n(x + source, length, px + destination);
+            std::copy_n(y + source, length, py + destination);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> split_contract(const std::string& command, const std::string& kind) {
     struct Split { const char* name; const char* positive; const char* negative; };
     static constexpr Split splits[] = {
@@ -56,6 +153,109 @@ std::vector<std::string> split_contract(const std::string& command, const std::s
     for (const auto& split : splits)
         if (command == split.name) return {split.positive, split.negative, kind + "_ref"};
     throw std::invalid_argument("unknown native split command");
+}
+
+void projection_columns(api::PolygonSet& region, int64_t variant, bridge::RingStream& rings,
+                        std::vector<int64_t>& starts, std::vector<uint32_t>& owners) {
+    bridge::rings_from_polygon_set(region, rings);
+    if (variant < 0 || variant > UINT32_MAX)
+        throw std::invalid_argument("region projection variant is outside its registry");
+    starts.resize(rings.sizes.size());
+    owners.resize(rings.sizes.size());
+    region_columns(rings.sizes, static_cast<uint32_t>(variant), starts.data(), owners.data());
+}
+
+bool rows_sloped(const connectivity::RingSpan& rings, size_t available) {
+    if (rings.wide)
+        return bridge::rings_have_sloped_edge(static_cast<const int64_t*>(rings.x),
+                                              static_cast<const int64_t*>(rings.y), rings.sizes, rings.rings, available);
+    return bridge::rings_have_sloped_edge(static_cast<const int32_t*>(rings.x),
+                                          static_cast<const int32_t*>(rings.y), rings.sizes, rings.rings, available);
+}
+
+LabelledMerge labelled_merge(uint32_t key, const connectivity::RingSpan& rings,
+                             RowSpan frames, RowSpan rows, RowSpan labels, int threads, bool immutable_metadata) {
+    // Caller-owned sizes, sort keys and gather indices can change between
+    // passes. The resolver's read-only columns own their sole allocation.
+    RowSpan sizes(rings.sizes, rings.rings);
+    std::vector<int64_t> counts, frame_keys, row_ids;
+    if (!immutable_metadata) {
+        counts.assign(sizes.begin(), sizes.end());
+        frame_keys.assign(frames.begin(), frames.end());
+        row_ids.assign(rows.begin(), rows.end());
+        sizes = counts;
+        frames = frame_keys;
+        rows = row_ids;
+    }
+    if (rings.wide)
+        return labelled_merge_per_frame(key, static_cast<const int64_t*>(rings.x),
+                                        static_cast<const int64_t*>(rings.y), sizes.data(), rings.rings,
+                                        rings.vertices, frames.data(), rows.data(), labels.data(), labels.size(), threads);
+    return labelled_merge_per_frame(key, static_cast<const int32_t*>(rings.x),
+                                    static_cast<const int32_t*>(rings.y), sizes.data(), rings.rings,
+                                    rings.vertices, frames.data(), rows.data(), labels.data(), labels.size(), threads);
+}
+
+bool take_resolved_coordinate(std::vector<int64_t>& values, bool narrow, hierarchy::TypedSpan& out) {
+    if (!narrow) {
+        out = take_column(values);
+        return true;
+    }
+    if (!geom::fits_i32(values.data(), values.size())) return false;
+    int32_t* data;
+    out = allocate_column(values.size(), data);
+    if (!values.empty()) geom::copy_i32(values.data(), values.size(), data);
+    std::vector<int64_t>().swap(values);
+    return true;
+}
+
+namespace {
+
+p8::Column words(const hierarchy::CheckedView& span) {
+    return {span.data, static_cast<int64_t>(span.length), span.stride * static_cast<int64_t>(span.width), p8::I64};
+}
+
+template<typename T>
+hierarchy::TypedSpan pin_generated(std::shared_ptr<p8::Buffer> buffer) {
+    struct Storage {
+        hierarchy::OwnerGeneration generation{hierarchy::OwnerType::KernelColumn, 1};
+        std::shared_ptr<p8::Buffer> buffer;
+    };
+    auto storage = std::make_shared<Storage>();
+    storage->buffer = std::move(buffer);
+    return hierarchy::TypedSpan::from_buffer(hierarchy::OwnerToken(
+        std::shared_ptr<const hierarchy::OwnerGeneration>(storage, &storage->generation)),
+        std::span(static_cast<T*>(storage->buffer->data()), static_cast<size_t>(storage->buffer->size)));
+}
+
+}  // namespace
+
+GeneratedColumns finish_labelled_rows(const hierarchy::TypedSpan& x, const hierarchy::TypedSpan& y,
+                                      const hierarchy::TypedSpan& sizes, RowSpan ident,
+                                      const hierarchy::TypedSpan& frames, bool narrow, int threads) {
+    const auto view = [](const hierarchy::TypedSpan& column) {
+        return column.view(hierarchy::ColumnKind::Int64, sizeof(int64_t), 0, column.length());
+    };
+    const auto xs = view(x), ys = view(y), ss = view(sizes), fs = view(frames);
+    auto xx = words(xs), yy = words(ys);
+    std::shared_ptr<p8::Buffer> narrow_x, narrow_y;
+    if (narrow) {
+        try {
+            narrow_x = p8::convert(xx, p8::I32, {}, false);
+            narrow_y = p8::convert(yy, p8::I32, {}, false);
+        } catch (const std::overflow_error&) {
+            throw std::overflow_error("frame sizing: coordinate exceeds run width");
+        }
+        xx = {narrow_x->data(), narrow_x->size, sizeof(int32_t), p8::I32};
+        yy = {narrow_y->data(), narrow_y->size, sizeof(int32_t), p8::I32};
+    }
+    const p8::Column identities{ident.data(), static_cast<int64_t>(ident.size()), sizeof(int64_t), p8::I64};
+    auto rows = p8::generated_rows(xx, yy, words(ss), identities, words(fs), threads);
+    auto offsets = p8::offsets({rows[2]->data(), rows[2]->size, sizeof(int64_t), p8::I64});
+    return {narrow ? pin_generated<int32_t>(std::move(rows[0])) : pin_generated<int64_t>(std::move(rows[0])),
+            narrow ? pin_generated<int32_t>(std::move(rows[1])) : pin_generated<int64_t>(std::move(rows[1])),
+            pin_generated<int64_t>(std::move(rows[2])), pin_generated<uint32_t>(std::move(rows[3])),
+            pin_generated<uint32_t>(std::move(rows[4])), pin_generated<int64_t>(std::move(offsets))};
 }
 
 int64_t single_cell(const int64_t* first, size_t n_first, const int64_t* second, size_t n_second,
@@ -208,6 +408,13 @@ std::unique_ptr<api::EdgeSet> edges(api::EdgeSet& a, api::EdgeSet& b,
     if (op == "and") return bridge::edge_sets_boolean(a, b, bridge::EdgeBooleanKeep::Both);
     if (op == "not") return bridge::edge_sets_boolean(a, b, bridge::EdgeBooleanKeep::FirstOnly);
     if (op == "or") return operations::boolean_edges(a,b,operations::EdgeBooleanOp::Or);
+    if (op == "xor") {
+        // a - b, then b - a, then their union: the same three operations, in the same order, as the
+        // layer boolean composed them one call each
+        const auto left = bridge::edge_sets_boolean(a, b, bridge::EdgeBooleanKeep::FirstOnly);
+        const auto right = bridge::edge_sets_boolean(b, a, bridge::EdgeBooleanKeep::FirstOnly);
+        return operations::boolean_edges(*left, *right, operations::EdgeBooleanOp::Or);
+    }
     throw std::invalid_argument("unknown edge operation");
 }
 namespace {
@@ -752,6 +959,25 @@ std::unique_ptr<api::EdgeSet> edge_relation(api::EdgeSet& a, api::PolygonSet& b,
     if (op == "not_interacting") return a.not_interacting(b, lo, hi);
     throw std::invalid_argument("relation is unavailable for edges");
 }
+std::vector<int64_t> edge_windows(api::EdgeSet& edges) {
+    // The rows Edges.rows() reads (edges_from_edge_set, the product's
+    // direction), each as its closed box x0 y0 x1 y1 -- p8::edge_windows'
+    // min/max of the endpoints -- widened to int64, row for row.
+    std::vector<int32_t> rows;
+    bridge::edges_from_edge_set(edges, true, rows);
+    std::vector<int64_t> out(rows.size());
+    const int64_t n = static_cast<int64_t>(rows.size() / 4);
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < n; ++i) {
+        const int32_t* e = rows.data() + 4 * i;
+        int64_t* w = out.data() + 4 * i;
+        w[0] = std::min(e[0], e[2]);
+        w[1] = std::min(e[1], e[3]);
+        w[2] = std::max(e[0], e[2]);
+        w[3] = std::max(e[1], e[3]);
+    }
+    return out;
+}
 std::unique_ptr<api::PolygonSet> source_boolean(api::PolygonSet& a, api::PolygonSet& b,
                                                const std::string& op, bool swap_and) {
     // A boolean with a raw or reference side. Its ANSWER is KLayout deep's:
@@ -791,5 +1017,25 @@ std::unique_ptr<api::PolygonSet> source_boolean(api::PolygonSet& a, api::Polygon
     if (bridge::has_sloped_edge(a) || bridge::has_sloped_edge(b))
         return std::move(bridge::boolean_contour_split(a, b, *mine, *theirs, code).first);
     return std::move(bridge::boolean_exact_split(*mine, *theirs, code).first);
+}
+std::pair<std::unique_ptr<api::PolygonSet>, std::unique_ptr<api::PolygonSet>>
+source_andnot(api::PolygonSet& a, api::PolygonSet& b) {
+    // source_boolean's "and" then its "not", answer for answer, from ONE merge of
+    // each operand: the boolean kernels read the merged operands and leave them
+    // as they were, so the second boolean needs no second merge of either side.
+    const uint32_t key = a.layer() << 16 | a.datatype();
+    if (bridge::polygon_count(a) == 0)
+        return {std::make_unique<api::PolygonSet>(key), std::make_unique<api::PolygonSet>(key)};
+    if (bridge::polygon_count(b) == 0)
+        return {std::make_unique<api::PolygonSet>(key), a.dup()};
+    // four whole-layer engine calls whatever the row count (counted for scaling tests)
+    source_boolean_engine_calls.fetch_add(4, std::memory_order_relaxed);
+    auto mine = bridge::merged_exact(a), theirs = bridge::merged_exact(b);
+    if (bridge::has_sloped_edge(a) || bridge::has_sloped_edge(b)) {
+        auto inside = std::move(bridge::boolean_contour_split(a, b, *mine, *theirs, 1).first);
+        return {std::move(inside), std::move(bridge::boolean_contour_split(a, b, *mine, *theirs, 2).first)};
+    }
+    auto inside = std::move(bridge::boolean_exact_split(*mine, *theirs, 1).first);
+    return {std::move(inside), std::move(bridge::boolean_exact_split(*mine, *theirs, 2).first)};
 }
 }

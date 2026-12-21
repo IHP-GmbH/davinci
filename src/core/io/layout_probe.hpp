@@ -109,7 +109,7 @@ struct ProbedPlacement {
 // box is a fair footprint) from a sprawling one (a power grid or a routing
 // layer, whose box covers the design and must never stand for its shapes).
 //
-// 72 bytes per (cell, layer) pair the file actually uses.
+// 104 bytes per (cell, layer) pair the file actually uses.
 struct LayerTally {
     uint32_t key = 0;               // (layer << 16) | datatype
     uint64_t polygons = 0;
@@ -120,6 +120,16 @@ struct LayerTally {
     int64_t x1 = 0;
     int64_t y1 = 0;
     double shape_box_area = 0.0;
+    // THE REFERENCE'S BOX of this layer's shapes in this cell (its
+    // Shapes::bbox, what its DRC `extent` is built from), empty while kx0 > kx1:
+    // every boundary of three or more points as written (zero area included),
+    // every path's outline box by the reference's own rule (square ends, round
+    // ones too; zero width included) -- not the read's yield above. GDS only;
+    // an OASIS layout's comes from its index (hierarchy/klayout_extent).
+    int64_t kx0 = 1;
+    int64_t ky0 = 1;
+    int64_t kx1 = 0;
+    int64_t ky1 = 0;
 
     // Widen the box to cover [bx0, bx1] x [by0, by1]. O(1).
     void cover(int64_t bx0, int64_t by0, int64_t bx1, int64_t by1) noexcept {
@@ -132,6 +142,18 @@ struct LayerTally {
         if (by0 < y0) y0 = by0;
         if (bx1 > x1) x1 = bx1;
         if (by1 > y1) y1 = by1;
+    }
+    // The same for the reference's box. O(1).
+    void cover_k(int64_t bx0, int64_t by0, int64_t bx1, int64_t by1) noexcept {
+        if (bx0 > bx1 || by0 > by1) return;
+        if (kx0 > kx1) {
+            kx0 = bx0; ky0 = by0; kx1 = bx1; ky1 = by1;
+            return;
+        }
+        if (bx0 < kx0) kx0 = bx0;
+        if (by0 < ky0) ky0 = by0;
+        if (bx1 > kx1) kx1 = bx1;
+        if (by1 > ky1) ky1 = by1;
     }
 };
 
@@ -215,6 +237,23 @@ private:
 struct LabelTally {
     uint32_t key = 0;               // (layer << 16) | texttype
     uint64_t texts = 0;
+    // The texts' points' box (the reference counts a text as its point),
+    // empty while kx0 > kx1. GDS only, as LayerTally's.
+    int64_t kx0 = 1;
+    int64_t ky0 = 1;
+    int64_t kx1 = 0;
+    int64_t ky1 = 0;
+    void cover_k(int64_t bx0, int64_t by0, int64_t bx1, int64_t by1) noexcept {
+        if (bx0 > bx1 || by0 > by1) return;
+        if (kx0 > kx1) {
+            kx0 = bx0; ky0 = by0; kx1 = bx1; ky1 = by1;
+            return;
+        }
+        if (bx0 < kx0) kx0 = bx0;
+        if (by0 < ky0) ky0 = by0;
+        if (bx1 > kx1) kx1 = bx1;
+        if (by1 > ky1) ky1 = by1;
+    }
 };
 
 // Estimated outline points of a stroked path whose centre line has

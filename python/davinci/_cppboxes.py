@@ -25,7 +25,7 @@ from __future__ import annotations
 from davinci import _kernel
 
 
-def _cover_boxes(x, y, sizes):
+def _cover_boxes(x, y, sizes, *, _native=False):
     """Boxes that together cover a merged ring stream's area, thin where it is.
 
     Parameters
@@ -48,10 +48,10 @@ def _cover_boxes(x, y, sizes):
     and each pair gives the box from the smaller x either edge reaches in the
     slab to the larger. A frame becomes its bars. O(v^2) for v vertices.
     """
-    return _kernel.p7_ring_boxes(x, y, sizes, cover=True)
+    return _kernel.p7_ring_boxes(x, y, sizes, cover=True, _native=_native)
 
 
-def _box_rings(boxes):
+def _box_rings(boxes, *, _native=False):
     """Boxes as a clockwise ring stream.
 
     Parameters
@@ -64,10 +64,10 @@ def _box_rings(boxes):
     tuple of numpy.ndarray
         ``(x, y, sizes)``, int64, four vertices a box.
     """
-    return _kernel.p7_box_rings(boxes)
+    return _kernel.p7_box_rings(boxes, _native=_native)
 
 
-def _ring_boxes(x, y, sizes):
+def _ring_boxes(x, y, sizes, *, _native=False):
     """Each ring's box.
 
     Parameters
@@ -80,10 +80,10 @@ def _ring_boxes(x, y, sizes):
     numpy.ndarray
         ``(rings, 4)`` int64 boxes x0, y0, x1, y1 (16 B a ring, 32 B kept).
     """
-    return _kernel.p7_ring_boxes(x, y, sizes)
+    return _kernel.p7_ring_boxes(x, y, sizes, _native=_native)
 
 
-def _boxes_by_tile(boxes, xs, ys, halo):
+def _boxes_by_tile(boxes, xs, ys, halo, *, _native=False):
     """The boxes within a halo of each tile of a grid, as a compressed table.
 
     Parameters
@@ -110,4 +110,4 @@ def _boxes_by_tile(boxes, xs, ys, halo):
     than the boxes), so a tile then reads only its own entries instead of
     scanning every box.
     """
-    return _kernel.p7_boxes_by_tile(boxes, xs, ys, halo)
+    return _kernel.p7_boxes_by_tile(boxes, xs, ys, halo, _native=_native)

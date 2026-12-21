@@ -75,6 +75,7 @@ _SHIPPED_ALLOWLIST = frozenset((
     'davinci._cppresolve',
     'davinci._flatlog',
     'davinci._hostforms',
+    'davinci._kernelparts',
     'davinci._native_guard',
     'davinci._port_p1_cmds',
     'davinci._port_p2_cmds',

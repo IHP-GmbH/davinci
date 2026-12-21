@@ -43,7 +43,8 @@ GPU off (`DAVINCI_GPU=off`) when the machine has no GPU with a compute driver, a
 temporary folder on disk (`TMPDIR`) when `/tmp` is in RAM. With `--yes` they are recorded in
 `machine-profile.json` and not applied.
 
-Davinci is built from source for **this machine's CPU** (`-march=native`). A release
+Davinci is built from source for **this machine's CPU** (`-march=native`). `--tune` asks for a
+tuned build (this CPU by name, link-time optimisation; same answers). A release
 bundle's prebuilt wheels run on any x86-64 CPU instead.
 
 Without a terminal, or with `--yes`, nothing is asked: way **a**, with the enabled
@@ -60,7 +61,7 @@ them on any run. Replay them later without questions:
 ```
 
 The file holds `key = value` lines (`route`, `sources`, `opencl`, `prefix`, `python`,
-`march`, `link_bin`, and the engine defaults `engine_gpu = off|auto`,
+`march`, `tune`, `link_bin`, and the engine defaults `engine_gpu = off|auto`,
 `engine_tmp = FOLDER|default`) and the devices seen, as comments. The installer reads it; it never runs it.
 Way **c** saves its answers in `~/.config/davinci/install.conf`, so the second run asks
 nothing already answered.
@@ -71,11 +72,19 @@ nothing already answered.
 source ~/davinci/activate              # the install's last lines name it; way b: /opt/davinci/activate
 ```
 
-A rule deck goes into the same place. With another folder (`--prefix`), give
-`install_pdk.sh` the same `--prefix`, and the same `--link-bin` if you chose one:
+A rule deck goes into the same environment. Install it with pip from its git tag:
 
 ```bash
-git clone https://github.com/mabrains/davinci_IHP_PDK.git ../davinci_IHP_PDK
+python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"     # adds davinci-drc-ihp
+```
+
+The GF180MCU deck (`davinci-drc-gf180`) is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new).
+
+From a deck checkout, `install_pdk.sh` does the same and also links the deck's command where
+`install.sh` linked Davinci's. With another folder (`--prefix`), give it the same `--prefix`, and
+the same `--link-bin` if you chose one:
+
+```bash
 ./install_pdk.sh ../davinci_IHP_PDK                    # adds davinci-drc-ihp
 ./install_pdk.sh --prefix /scratch/me/davinci ../davinci_IHP_PDK   # a custom folder
 ```
@@ -114,9 +123,9 @@ image from an unpacked release bundle with the same `install.sh`. An image runs 
 machines, so they build generic (`--march generic`) when they build from source.
 
 ```bash
-docker build -f installer/container/Dockerfile -t davinci:1.3.1 .
-docker run --rm davinci:1.3.1                 # prints the Davinci version
-apptainer build davinci-1.3.1.sif installer/container/davinci.def
+docker build -f installer/container/Dockerfile -t davinci:1.4.0 .
+docker run --rm davinci:1.4.0                 # prints the Davinci version
+apptainer build davinci-1.4.0.sif installer/container/davinci.def
 ```
 
 </details>

@@ -170,8 +170,16 @@ class _PlacedRings:
         ----------
         sizes, x, y : numpy.ndarray
             As :func:`_table_rings` answers them.
+
+        Notes
+        -----
+        ``sizes`` comes back as it is when it is int64 already, else
+        widened in one native pass (``numpy.asarray(sizes, dtype=int64)``'s
+        answer).
         """
-        self.sizes, self.x, self.y = np.asarray(sizes, dtype=np.int64), np.asarray(x), np.asarray(y)
+        from davinci import _kernel
+
+        self.sizes, self.x, self.y = _kernel.port_netstack_int64(sizes, name="sizes"), np.asarray(x), np.asarray(y)
         self._source = source
 
     def near(self, like, mine):
@@ -228,12 +236,19 @@ def _table(x, y, sizes, cell, owner):
     -------
     dict
         The columns, ``starts`` added (int64 per row).
+
+    Notes
+    -----
+    The int64 columns come back as they are when they are int64 already,
+    else widened in one native pass each (``numpy.asarray(c, dtype=int64)``'s
+    answer); the vertices are the engine's own contiguous columns.
     """
     from davinci import _kernel
 
-    sizes = np.asarray(sizes, dtype=np.int64)
+    sizes = _kernel.port_netstack_int64(sizes, name="sizes")
     return {"x": np.ascontiguousarray(x), "y": np.ascontiguousarray(y), "sizes": sizes,
-            "cell": np.asarray(cell, dtype=np.int64), "owner": np.asarray(owner, dtype=np.int64),
+            "cell": _kernel.port_netstack_int64(cell, name="cell"),
+            "owner": _kernel.port_netstack_int64(owner, name="owner"),
             "starts": _kernel.p7_starts(sizes)}
 
 
@@ -339,8 +354,6 @@ def _table_rings(core, table):
         The layout.
     table : dict
         A row table.
-    log : bool, optional
-        False when the whole cover build logs its final merged result.
 
     Returns
     -------
@@ -439,8 +452,6 @@ def _rows_index(core, table):
         The layout.
     table : dict
         A row table.
-    log : bool, optional
-        False when the whole cover build logs its final merged result.
 
     Returns
     -------
@@ -848,60 +859,6 @@ def _partner_rows(other, core):
     return out
 
 
-def _cell_rings(like, table, rows):
-    """Some rows of one cell, merged in the cell's frame, as a region.
-
-    Parameters
-    ----------
-    like : Layer
-        The layer whose key the region takes.
-    table : dict
-        A row table.
-    rows : numpy.ndarray
-        int64 rows, all of one cell.
-
-    Returns
-    -------
-    davinci._kernel.Region
-        Their merge.
-    """
-    from davinci import _kernel
-    from davinci.cpproute import _key
-
-    part = _take(table, rows)
-    return _kernel.Region.from_rings(_key(like), part["x"].astype(np.int64),
-                                     part["y"].astype(np.int64), part["sizes"])
-
-
-def _piece_rows(region, cell, owner, width):
-    """A cell-frame region's polygons as row-table columns, or None if one has a hole.
-
-    Parameters
-    ----------
-    region : davinci._kernel.Region
-        Pieces in the cell's frame.
-    cell, owner : int
-        The cell and the identity variant they are projected through.
-    width : numpy.dtype
-        The coordinate width of the table they join.
-
-    Returns
-    -------
-    dict or None
-        A row table of the pieces (hulls clockwise); None when a piece has
-        a hole (a hole ring as a row of its own could be kept apart from
-        its hull).
-    """
-    x, y, sizes = region.hull_and_hole_rings()
-    if sizes.shape[0] != int(region.count()):
-        return None
-    from davinci import _kernel
-
-    n = sizes.shape[0]
-    return _table(x.astype(width), y.astype(width), sizes, _kernel.p7_constant(n, cell),
-                  _kernel.p7_constant(n, owner))
-
-
 def _cut_in_cells(like, table, cut, partner, op):
     """The cut rows' answer in each cell from the partner rows that cell owns.
 
@@ -1079,15 +1036,23 @@ def _partner_regions(other, op):
         later boolean against it pays none); otherwise the partner's merged
         region alone. An empty list for an empty partner; None when a
         region cannot be read.
+
+    Notes
+    -----
+    Two phases, as before: every leaf's region is read in the leaves'
+    order (one native call each; the first that cannot be read answers
+    None, and the leaves after it are not read), then the empty regions
+    are dropped in one native pass over the handles.
     """
+    from davinci import _kernel
     from davinci.cpproute import region_of
 
     leaves = _leaves(other) if op == "not" else [other]
     try:
-        regions = [region_of(leaf) for leaf in leaves]  # loop-ok: join leaves
+        regions = [region_of(leaf) for leaf in leaves]  # loop-ok: join leaves, read in order
     except NotImplementedError:
         return None
-    return [region for region in regions if not region.is_empty()]  # loop-ok: leaves
+    return _kernel.p7_nonempty_regions(regions)
 
 
 def _usable_partner(layer, other):
@@ -1665,7 +1630,9 @@ class HierCoverLayer(CppLayer):
         neither the merged region nor a second copy of the images is ever
         held. Memory: the kept rows' vertices are the table's own (no copy
         when there is no part); the part's rows are copied once at the
-        table's width.
+        table's width. The widened vertices (an int32 table beside a part
+        past int32) and the uint32 variants are cast in one native pass
+        each.
         """
         from davinci import _kernel
 
@@ -1676,11 +1643,12 @@ class HierCoverLayer(CppLayer):
             part = _table(np.asarray(px), np.asarray(py), psizes,
                           _kernel.p7_constant(n, 0), _kernel.p7_constant(n, top_variant))
             if _kernel.p7_stream_needs_wide(part["x"], part["y"], table["x"].dtype == np.int64):
-                table = _table(table["x"].astype(np.int64), table["y"].astype(np.int64),
+                table = _table(_kernel.port_netstack_int64(table["x"], name="x"),
+                               _kernel.port_netstack_int64(table["y"], name="y"),
                                table["sizes"], table["cell"], table["owner"])
             table = _joined_tables(table, part)
         return (table["x"], table["y"], table["starts"], table["sizes"],
-                table["owner"].astype(np.uint32))
+                _kernel.port_netstack_uint32(table["owner"], name="owner"))
 
     def net_rows(self):
         """The layer the connectivity reads: every image and the part's pieces, unmerged.
@@ -1754,26 +1722,6 @@ class HierCoverLayer(CppLayer):
             self._invalidate()
             return True
         return CppLayer.forget(self)
-
-
-def _row_area2(table):
-    """Twice each row's signed area (shoelace), int64.
-
-    Parameters
-    ----------
-    table : dict
-        A row table.
-    log : bool, optional
-        False when the whole cover build logs its final merged result.
-
-    Returns
-    -------
-    numpy.ndarray
-        int64 per row; 0 for a degenerate row.
-    """
-    from davinci import _kernel
-
-    return _kernel.p7_signed_areas(table)
 
 
 def _handle_built(layer):

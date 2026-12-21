@@ -141,10 +141,8 @@ def weighted_flat_totals(plan, cell, a2):
     magnification -- are applied as integers, so the doubled area is
     summed exactly rather than through a 53-bit mantissa a large corpus
     would overflow. Only a fractional magnification takes the float
-    route, and then it rounds ONCE (``_core.native_weighted_total``).
+    route, and then it rounds once in ``hierarchy::scalar_weighted_sum``.
     """
-    from davinci import _core, _kernel
+    from davinci import _kernel
 
-    count = _kernel.p7_row_count(flat_multiplicity(plan), cell)
-    area = _core.native_weighted_total(a2, cell, flat_area_weight(plan))
-    return int(count), int(area)
+    return _kernel.placement_weighted_totals(plan, cell, a2)

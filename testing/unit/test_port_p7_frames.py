@@ -120,13 +120,13 @@ def test_projection_uses_native_frame_assembly(tmp_path, monkeypatch, flat):
     want = _deep_layout(path, flat)
     before = settings.device
     settings.device = "cpu"
-    original, calls = _kernel.p7_resolve_frames, []
+    original, calls = _kernel.placement_resolve, []
 
     def traced(*args):
         calls.append("native")
         return original(*args)
 
-    monkeypatch.setattr(_kernel, "p7_resolve_frames", traced)
+    monkeypatch.setattr(_kernel, "placement_resolve", traced)
     monkeypatch.setattr(placement, "_merged_in_own_frames", _fail)
     monkeypatch.setattr(placement, "_exclusive_sum", _fail)
     try:

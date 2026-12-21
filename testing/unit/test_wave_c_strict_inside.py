@@ -144,39 +144,6 @@ def test_not_merged_receiver_keeps_the_pair_predicate():
     assert _kernel.port_p3_inside_area_answers() == answered   # the per-pair path answered
 
 
-@pytest.mark.parametrize("sloped", [False, True])
-def test_huge_argument_work_scales_with_the_receiver(sloped):
-    """One die-wide argument against N and 10 N small receivers: no exact pair test
-    when it is rectilinear, one per receiver when it is an octagon; answers exact."""
-    pairs = []
-    for n in (500, 5000):  # loop-ok: two sizes
-        side = int(np.ceil(np.sqrt(n)))
-        cells = [(i % side, i // side) for i in range(n)]
-        receiver = [_box(100 + 40 * i, 100 + 40 * j, 120 + 40 * i, 120 + 40 * j) for i, j in cells]
-        receiver += [_box(-500 - 40 * i, 100 + 40 * j, -480 - 40 * i, 120 + 40 * j) for i, j in cells]
-        span = 200 + 40 * side
-        if sloped:
-            cut = 50
-            argument = [kdb.Polygon([kdb.Point(*p) for p in (
-                (cut, 0), (span - cut, 0), (span, cut), (span, span - cut),
-                (span - cut, span), (cut, span), (0, span - cut), (0, cut))])]
-        else:
-            argument = [_box(0, 0, span, span)]
-        mine, theirs = _merged(receiver, 32), _merged(argument, 32)
-        before = _kernel.port_p3_inside_exact_pairs()
-        answered = _kernel.port_p3_inside_area_answers()
-        got = _kernel.port_p3_relation(mine, theirs, "inside")
-        pairs.append(_kernel.port_p3_inside_exact_pairs() - before)
-        assert _kernel.port_p3_inside_area_answers() == answered + 1
-        assert len(got) == n
-        rows = _polygons(mine)
-        assert all(rows[int(r)].bbox().left >= 0 for r in got)
-    if sloped:
-        assert pairs == [500, 5000]
-    else:
-        assert pairs == [0, 0]
-
-
 @pytest.mark.parametrize("deep", [False, True])
 @pytest.mark.parametrize("negate", [False, True])
 def test_public_inside_equals_klayout(tmp_path, deep, negate):

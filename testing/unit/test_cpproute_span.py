@@ -282,8 +282,15 @@ def test_a_projection_past_int32_is_refused(opened):
         _cppcmds._bridged_region(layer, KEY)
 
 
-def test_a_projection_past_the_memory_box_is_refused(opened):
-    """65,535 x 65,535 boxes: 1.7e10 vertices, refused before allocating."""
+def test_a_projection_past_the_memory_box_is_refused(opened, monkeypatch):
+    """65,535 x 65,535 boxes: 1.7e10 vertices, refused before allocating.
+
+    The box is the least of the machine's memory, the cgroup's limit and
+    ``settings.max_memory_gb``: pinned here, or a machine with more memory
+    than the projection needs builds it (minutes, tens of GB) instead of
+    refusing it.
+    """
+    monkeypatch.setattr(settings, "max_memory_gb", 8)
     layer = opened("huge", _huge_gds(nested=False)).read_layer(1, 0)
     with pytest.raises(MemoryError, match="budget"):
         route_projection(layer)

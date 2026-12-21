@@ -15,10 +15,10 @@
 # unconditionally available.
 #
 # THE WHOLE SUITE, ONCE. The engine has one compute route, the C++ one, so
-# the suite runs in ONE pytest session on the CPU, which is what a user's
-# run and every deck run take; a step checks that the default device on
-# this runner is the CPU. No GPU framework is installed anywhere here, and
-# the device tests (testing/gpu/) are not collected on a CPU run.
+# the suite runs in ONE pytest session on the CPU path, named explicitly
+# (the gpu switch off, in the workflow's environment); a step checks that
+# it is in force. No GPU framework is installed anywhere here, and the
+# device tests (testing/gpu/) are not collected on a CPU run.
 #
 # BUILT ONCE PER CONTENT, NEVER PER JOB. The engine used to be compiled in
 # every job that needed it -- five times a push at ~55 s each, here and in
@@ -64,6 +64,11 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   # ccache keeps its folder below this size, so the carried cache stays small.
   CCACHE_MAXSIZE: "500M"
+  # THE CPU PATH, NAMED. The engine's defaults are device "auto" and gpu
+  # "auto": the GPU wherever the machine has one and it is measured faster.
+  # Every job here names the path it tests: the CPU path, with the gpu switch
+  # off (no device library is opened and every command stays on the host).
+  DAVINCI_GPU: "off"
 
 jobs:
   # LINT: flake8 (py3.12, as it always ran), pylint --errors-only
@@ -268,15 +273,15 @@ jobs:
           python -c "import davinci; print(davinci.__version__, davinci.__file__)"
           python -c "import davinci; print(davinci.__all__)"
 
-      # THE DEFAULT DEVICE IS THE CPU. The session below names no device,
-      # and the deck runs this CI dispatches name none either: both take
-      # the settings' default, which is the CPU unless DAVINCI_DEVICE in the
-      # runner's environment says otherwise. This step refuses such an
-      # environment rather than test a GPU run under the CPU's name.
-      - name: The default device
+      # THE CPU PATH IS IN FORCE. The session below tests the CPU path, so
+      # the workflow's environment turns the gpu switch off (above); this
+      # step refuses a runner whose environment says otherwise (a
+      # DAVINCI_DEVICE=gpu or a switch left on) rather than test a GPU run
+      # under the CPU's name.
+      - name: The CPU path
         working-directory: ${{ runner.temp }}
         run: |
-          python -c "import davinci; d = davinci.settings.device; print('default device', d); assert d == 'cpu', d"
+          python -c "import davinci; from davinci import _cppgpu; s = davinci.settings; print('device', s.device, 'gpu', s.gpu); assert s.gpu == 'off' and not _cppgpu.uses_device(), (s.device, s.gpu)"
 
       # ONE SESSION, ONE WORKER PER CPU OF THE RUNNER. The pool is sized
       # here rather than by the suite's own `-n auto`, which counts the CPUs

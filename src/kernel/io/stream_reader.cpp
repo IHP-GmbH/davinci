@@ -63,12 +63,17 @@ namespace davinci::io {
 
 #if HAS_MMAP
         fp.reset();
-        m_fd = open(filepath.c_str(), O_RDONLY);
+        m_fd = open(filepath.c_str(), O_RDONLY | O_CLOEXEC);
         if (m_fd != -1 && m_size > 0) {
             void* mapped = mmap(nullptr, m_size, PROT_READ, MAP_PRIVATE, m_fd, 0);
             if (mapped != MAP_FAILED) {
                 m_data = static_cast<uint8_t*>(mapped);
                 m_is_mmap = true;
+                // The mapping holds the file (or the in-memory cache), not the
+                // descriptor: closed here, a reader kept alive costs no
+                // descriptor (src/core/io/stream_reader.cpp says why).
+                close(m_fd);
+                m_fd = -1;
                 return;
             }
         }

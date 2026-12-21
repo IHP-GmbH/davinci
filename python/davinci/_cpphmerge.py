@@ -106,11 +106,12 @@ def hier_merge(read, key, threads=None):
     from davinci.settings import settings
 
     core = read._layout
-    codes = _cpphier_tables.variant_codes(core)
-    hier = _cpphier_tables.placement_columns(core, codes)
-    if hier is None or len(hier["tops"]) != 1:
+    codes = _kernel.frame_codes(core)
+    hier = _cpphier_tables.placement_columns(core, codes, owned=True)
+    top = _kernel.frame_top(hier)
+    if top is None:
         return None
-    rows = _cpphier_tables.driver_rows(read, "deep", codes, int(hier["tops"][0]))
+    rows = _kernel.frame_driver_rows(read, codes, top)
     if rows is None:
         return None
     if threads is None:

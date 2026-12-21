@@ -17,6 +17,9 @@
  */
 
 #include "port/p7/tiles.hpp"
+#include "port/p7/command_columns.hpp"
+#include "port/layout/placement_columns.hpp"
+#include "port/stream/result_column.hpp"
 #include "bridge/row_unique.hpp"
 #include "bridge/rings.hpp"
 #include "api/polygon_set.hpp"
@@ -57,12 +60,78 @@ PairTables check_pairs(api::PolygonSet& subject, api::PolygonSet& partner,
 
 }
 
+void FrameColumns::bind(const void* const* fields, const i64* lengths, bool is_wide, bool has_owner) {
+    if (lengths[2] != lengths[3] || (has_owner && lengths[4] != lengths[3]))
+        throw std::invalid_argument("frame ring column counts differ");
+    wide = is_wide;
+    for (size_t i = 0; i < columns_.size(); ++i) {
+        const size_t width = i < 2 && !wide ? sizeof(int32_t) : sizeof(i64);
+        columns_[i] = {static_cast<const unsigned char*>(fields[i]), lengths[i],
+                       static_cast<ptrdiff_t>(width), width};
+    }
+}
+
+FrameView FrameColumns::read(std::array<stream::StreamBuffer, 5>& aligned) const {
+    // A later external converter may have edited a borrowed unaligned column.
+    // Align it at the point of use. Each worker owns its temporary storage.
+    std::array<const void*, 5> fields;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        aligned[i].assign(columns_[i], columns_[i].width);
+        fields[i] = aligned[i].data();
+    }
+    return {fields[0], fields[1], static_cast<const i64*>(fields[2]),
+            static_cast<const i64*>(fields[3]), static_cast<const i64*>(fields[4]),
+            columns_[0].count, columns_[3].count, wide};
+}
+
+FrameResult merge_columns(const FrameColumns& columns, const i64* picked, const i64* cells,
+                          i64 count, i64 gap, i64 limit) {
+    std::array<stream::StreamBuffer, 5> aligned;
+    return merge_frames(columns.read(aligned), picked, cells, count, gap, limit);
+}
+
+FrameResult resolve_columns(const FrameColumns& columns, const u8* chosen, i64 nc,
+                            const i64* cells, i64 nv, i64 gap, i64 limit) {
+    std::array<stream::StreamBuffer, 5> aligned;
+    return resolve_frames(columns.read(aligned), chosen, nc, cells, nv, gap, limit);
+}
+
+std::vector<u8> orient_columns(const FrameColumns& columns) {
+    std::array<stream::StreamBuffer, 5> aligned;
+    return counter_clockwise(columns.read(aligned));
+}
+
+hierarchy::TypedSpan frame_owners(const std::vector<i64>& owners) {
+    auto converted = layout::cast_column<uint32_t>(owners);
+    return stream::take_result(converted);
+}
+
+void export_frame_owners(const std::vector<i64>& owners, uint32_t* destination) {
+    std::copy(owners.begin(), owners.end(), destination);
+}
+
+void SignedRegions::bind(std::vector<region_build::Region> owners, std::vector<i64> signs) {
+    owners_ = std::move(owners);
+    signs_ = std::move(signs);
+    regions_.resize(owners_.size());
+    std::transform(owners_.begin(), owners_.end(), regions_.begin(),
+                   [](const auto& region) { return region.get(); });
+}
+
+std::string SignedRegions::area() const {
+    return signed_area(regions_, signs_);
+}
+
+bool SignedRegions::windows(const bridge::WindowGrid& grid, std::vector<i64>& out) const {
+    return signed_windows(regions_, signs_, grid, out);
+}
+
 TileCursor::TileCursor(hier::MergeAudit& audit, const u8* keep, i64 nk, i64 images,
                        const i64* partners, i64 np, bool partnered, i64 halo,
                        i64 cap, bool cells, i64 grow, i64 cell_halos, i64 grid_side)
     : audit_(audit), partnered_(partnered), cells_(partnered && cells),
       halo_(halo), cap_(cap), grow_(grow), cell_halos_(cell_halos), grid_side_(grid_side) {
-    if (nk < 0 || nk != static_cast<i64>(audit.row_boxes().size()))
+    if (nk < 0 || nk != static_cast<i64>(audit.box_span().size()))
         throw std::invalid_argument("tile cursor: one keep value per row");
     if (images < 0 || halo < 0 || cap <= 0 || cap == std::numeric_limits<i64>::max() ||
         grow < 0 || cell_halos < 0 || grid_side <= 0 || np < 0)

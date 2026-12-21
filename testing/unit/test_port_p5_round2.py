@@ -134,8 +134,8 @@ def test_deep_native_errors_propagate_without_reentering_the_old_extraction(tmp_
         calls.append(True)
         raise failure("native expansion declined")
 
-    real_expand = cppnets._expand_layers
-    monkeypatch.setattr(cppnets, "_expand_layers", cannot_expand)
+    real_expand = cppnets._layer_feeds
+    monkeypatch.setattr(cppnets, "_layer_feeds", cannot_expand)
     before = cpproute.route_counts()
     with pytest.raises(failure, match="native expansion declined"):
         conn.extract()
@@ -144,7 +144,7 @@ def test_deep_native_errors_propagate_without_reentering_the_old_extraction(tmp_
     assert conn._labels is None
     # Optional shortcut callers retain their documented decline result.
     assert cppnets.stack_nets([gate, metal], {(0, 1)}) is None
-    monkeypatch.setattr(cppnets, "_expand_layers", real_expand)
+    monkeypatch.setattr(cppnets, "_layer_feeds", real_expand)
     if failure is MemoryError:
         # An allocation failure leaves the connectivity unextracted, so a
         # retry once memory is back extracts it deep.

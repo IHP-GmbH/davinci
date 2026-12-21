@@ -31,6 +31,11 @@ struct Column {
     bool scalar = true, literal_text = false, boolean = false;
     void number(double value);
     void string(const std::string& value);
+    void utf8(const char* bytes, std::size_t length) {
+        text = true;
+        strings.emplace_back(bytes, length);
+        present.push_back(1);
+    }
     void missing();
     std::size_t size() const;
 };
@@ -41,15 +46,17 @@ struct Node {
 };
 class Program {
 public:
-    explicit Program(std::int64_t rows = 0);
+    explicit Program(std::int64_t rows = 0, bool legacy_tree = false);
     int add(const std::string& kind, const std::string& op, const std::string& name,
             const std::vector<int>& children, const Column& value);
-    void input(const std::string& name, const Column& value);
+    void input(const std::string& name, Column value);
+    void local(const std::string& name, const Column& value) { locals[name] = value; }
     Column run(int root);
     std::map<std::string, Column> written, locals;
     std::vector<unsigned char> skipped;
 private:
     std::int64_t rows_;
+    bool legacy_tree_;
     std::vector<Node> nodes_;
     std::map<std::string, Column> inputs_;
     Column eval(int index);
@@ -69,8 +76,12 @@ inline void object_number(Column& value, double number) {
 inline bool scalar_value(const Column& value) { return value.scalar; }
 inline bool boolean_value(const Column& value) { return value.boolean; }
 std::vector<unsigned char> truth_column(const Column& value, std::int64_t rows);
-std::vector<std::int64_t> kept_rows(const unsigned char* skipped, std::int64_t n);
+bool kept_rows(const unsigned char* skipped, std::int64_t n, std::vector<std::int64_t>& rows);
 Column select_column(const Column& value, const std::vector<std::int64_t>& rows);
-void gather_bytes(const unsigned char* values, std::int64_t count, std::int64_t stride,
+void gather_bytes(const unsigned char* values, std::int64_t count, std::int64_t width, std::int64_t stride,
     const std::vector<std::int64_t>& rows, unsigned char* out);
+inline void gather_bytes(const unsigned char* values, std::int64_t count, std::int64_t width,
+    const std::vector<std::int64_t>& rows, unsigned char* out) {
+    gather_bytes(values, count, width, width, rows, out);
+}
 }

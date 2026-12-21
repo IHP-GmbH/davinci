@@ -50,6 +50,8 @@ import platform
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.dirname(HERE)
@@ -125,6 +127,273 @@ def march_flags(value=None):
         raise ValueError(
             f"DAVINCI_MARCH must be native, generic or a -march name, not {value!r}")
     return [f"-march={value}"]
+
+
+# THE TUNED BUILD (DAVINCI_TUNE=1; install.sh --tune). Off by default: the
+# default build is the one every gate measured. On, the build reads this
+# machine -- its compiler, the CPU -march=native stands for, the memory and
+# CPUs it may use -- and adds what follows to the default flags; nothing
+# that changes an answer: -ffp-contract=off stays on every unit, -fwrapv on
+# the distance kernels, and no -ffast-math / -Ofast / -funsafe-math-*.
+#
+#   -march=NAME -mtune=NAME  the CPU -march=native resolves to, named: on a
+#                            hybrid CPU "native" also carries the core the
+#                            compiler happens to run on (its L1 size), so
+#                            two compiles of one unit could differ
+#   -fno-semantic-interposition, -fno-plt, -Wl,-O1, -Wl,-Bsymbolic-functions
+#                            calls inside one extension bind directly to
+#                            its own functions
+#   -fno-math-errno          sqrt and the other libm calls need not set
+#                            errno: the engine reads errno only after
+#                            strtod and system calls, never after libm
+#   -flto / -flto=N          link-time optimisation across every unit of
+#                            an extension (GCC only), N LTO jobs per link:
+#                            DAVINCI_LTO_JOBS, which install.sh --tune sets
+#                            from this machine's MEASURED LTO memory
+#                            (installer/ltomem.py); unset, every CPU this
+#                            process may use. 0 switches LTO off. No size
+#                            or limit is assumed here.
+
+#: ``DAVINCI_TUNE`` values that switch the tuned build on, and off.
+TUNE_ON = ("1", "on", "yes", "true")
+TUNE_OFF = ("", "0", "off", "no", "false")
+
+#: Added to every translation unit of a tuned build.
+TUNED_COMPILE = ("-fno-semantic-interposition", "-fno-plt", "-fno-math-errno")
+#: Added to every link of a tuned build.
+TUNED_LINK = ("-Wl,-O1", "-Wl,-Bsymbolic-functions")
+
+
+class TuneProfile(NamedTuple):
+    """What a tuned build adds, decided for this machine.
+
+    Attributes
+    ----------
+    march : list of str
+        The target-CPU flags, in place of :func:`march_flags`.
+    compile : list of str
+        Added to every translation unit after the default flags.
+    link : list of str
+        Added to every link (:func:`tune_link_args` adds the compile
+        flags an LTO link needs).
+    lto_jobs : int
+        LTO jobs per link; 0 when LTO is off.
+    notes : list of str
+        What was detected and why, one line each, for the build log.
+    """
+
+    march: list
+    compile: list
+    link: list
+    lto_jobs: int
+    notes: list
+
+
+def resolve_native(compiler):
+    """The CPU ``-march=native`` stands for on this machine, by name.
+
+    Parameters
+    ----------
+    compiler : str
+        The C++ compiler.
+
+    Returns
+    -------
+    tuple of (str, str) or None
+        ``(march, mtune)`` as the compiler reports them for ``native``
+        (GCC's ``-Q --help=target``), or None when it does not say (clang
+        prints no such report).
+    """
+    try:
+        done = subprocess.run([compiler, "-march=native", "-Q", "--help=target"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, check=False, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    found = {}
+    for line in done.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("-march=", "-mtune="):
+            found[parts[0]] = parts[1]
+    march = found.get("-march=")
+    if not march or march == "native" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", march):
+        return None
+    mtune = found.get("-mtune=") or march
+    if mtune == "native" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", mtune):
+        mtune = march
+    return march, mtune
+
+
+def compiler_family(compiler):
+    """Whether the C++ compiler is GCC, clang or something else.
+
+    Parameters
+    ----------
+    compiler : str
+        The C++ compiler.
+
+    Returns
+    -------
+    str
+        ``"gcc"``, ``"clang"`` or ``"other"`` (also when it cannot be run).
+    """
+    try:
+        done = subprocess.run([compiler, "--version"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return "other"
+    text = done.stdout.lower()
+    first = text.splitlines()[0] if text else ""
+    if "clang" in first:
+        return "clang"
+    if "free software foundation" in text or "gcc" in first or "g++" in first:
+        return "gcc"
+    return "other"
+
+
+def lto_jobs(cpus, family):
+    """How many LTO jobs each link of a tuned build runs.
+
+    Parameters
+    ----------
+    cpus : int
+        :func:`usable_cpus`.
+    family : str
+        :func:`compiler_family`.
+
+    Returns
+    -------
+    tuple of (int, str)
+        The jobs per link (0: no LTO) and why, for the build log.
+
+    Raises
+    ------
+    ValueError
+        ``DAVINCI_LTO_JOBS`` is set to anything but a non-negative integer.
+
+    Notes
+    -----
+    ``DAVINCI_LTO_JOBS=N`` decides when set (0 switches LTO off): install.sh
+    --tune sets it from this machine's MEASURED LTO memory (installer/
+    ltomem.py: an earlier tuned build's whole-program step and one job's
+    peak, against the memory available now). Unset -- a build without the
+    installer, or the machine's first tuned build -- every usable CPU, and
+    LTO with GCC only. No memory size or job limit is assumed here.
+    """
+    asked = os.environ.get("DAVINCI_LTO_JOBS", "").strip()
+    if asked:
+        if not asked.isdigit():
+            raise ValueError(f"DAVINCI_LTO_JOBS must be a non-negative integer, not {asked!r}")
+        jobs = int(asked)
+        return jobs, (f"LTO with {jobs} jobs per link (DAVINCI_LTO_JOBS)" if jobs
+                      else "no LTO (DAVINCI_LTO_JOBS=0)")
+    if family != "gcc":
+        return 0, f"no LTO: the compiler is {family}, LTO is set up for GCC only"
+    jobs = max(1, cpus)
+    return jobs, f"LTO with {jobs} jobs per link: every usable CPU (DAVINCI_LTO_JOBS unset)"
+
+
+def tune_profile(value=None, compiler=None, cpus=None):
+    """The tuned build for this machine, or None when it is not asked for.
+
+    Parameters
+    ----------
+    value : str or None
+        ``1`` / ``on`` / ``yes`` / ``true`` or ``0`` / ``off`` / ``no`` /
+        ``false`` / empty; None reads ``DAVINCI_TUNE`` (default off).
+    compiler : str or None
+        The C++ compiler; None: :func:`available`.
+    cpus : int or None
+        None: :func:`usable_cpus`.
+
+    Returns
+    -------
+    TuneProfile or None
+        None when the tuned build is off.
+
+    Raises
+    ------
+    ValueError
+        ``DAVINCI_TUNE`` (or ``DAVINCI_MARCH``, ``DAVINCI_LTO_JOBS``) holds
+        a value it does not take.
+    """
+    if value is None:
+        value = os.environ.get("DAVINCI_TUNE", "")
+    setting = value.strip().lower()
+    if setting in TUNE_OFF:
+        return None
+    if setting not in TUNE_ON:
+        raise ValueError(f"DAVINCI_TUNE must be 1 / on or 0 / off, not {value!r}")
+    compiler = compiler or available()
+    notes = []
+    target = os.environ.get("DAVINCI_MARCH", "").strip() or MARCH_DEFAULT
+    named = resolve_native(compiler) if target == "native" and compiler else None
+    if named:
+        march = [f"-march={named[0]}", f"-mtune={named[1]}"]
+        notes.append(f"-march=native is {named[0]} here (tune {named[1]}): named, so every "
+                     "unit compiles for the same CPU whichever core runs the compiler")
+    else:
+        march = march_flags(target)
+        if target == "native":
+            notes.append("the compiler does not name its native CPU: -march=native kept")
+    family = compiler_family(compiler) if compiler else "other"
+    if cpus is None:
+        cpus = usable_cpus()
+    jobs, why = lto_jobs(cpus, family)
+    notes.append(why)
+    compile_flags, link_flags = list(TUNED_COMPILE), list(TUNED_LINK)
+    if jobs:
+        compile_flags.append("-flto")
+        link_flags += [f"-flto={jobs}", "-fuse-linker-plugin"]
+    return TuneProfile(march, compile_flags, link_flags, jobs, notes)
+
+
+def tune_link_args(profile, compile_args):
+    """The link flags a tuned build adds.
+
+    Parameters
+    ----------
+    profile : TuneProfile or None
+        :func:`tune_profile`.
+    compile_args : list of str
+        The flags every unit was compiled with.
+
+    Returns
+    -------
+    list of str
+        ``profile.link``; with LTO, also the compile flags (but includes,
+        defines, ``-std`` and ``-flto`` itself), because an LTO link
+        compiles the program again and must optimise it as the units were
+        (``-O3``, the ``-march``, ``-ffp-contract=off``, ...). Empty for no
+        profile.
+    """
+    if profile is None:
+        return []
+    args = list(profile.link)
+    if profile.lto_jobs:
+        args += [a for a in compile_args
+                 if not a.startswith(("-I", "-D", "-std=")) and a != "-flto" and a not in args]
+    return args
+
+
+def describe(profile):
+    """One line for the build log: the default build, or what tuning added.
+
+    Parameters
+    ----------
+    profile : TuneProfile or None
+        :func:`tune_profile`.
+
+    Returns
+    -------
+    str
+    """
+    if profile is None:
+        return "default build flags (DAVINCI_TUNE=1 / install.sh --tune for the tuned build)"
+    return "tuned build: " + " ".join(profile.march + profile.compile + profile.link) + \
+        " -- " + "; ".join(profile.notes)
 
 
 def available():
@@ -223,17 +492,161 @@ def _newest_source():
     return newest
 
 
-def build(out_dir, coverage=False, jobs=None):
-    """Compile the tool into ``out_dir``.
+class ToolPlan(NamedTuple):
+    """What building the tool still takes.
+
+    Attributes
+    ----------
+    binary : str
+        Where the program goes.
+    units : list of tuple
+        ``(source, argv)`` per translation unit still to compile; each
+        ``argv`` compiles one source to one object.
+    link : list of str or None
+        The link command, or None when the binary is current.
+    stamp : tuple of str
+        ``(path, text)``: the flags record written after the link.
+    """
+
+    binary: str
+    units: list
+    link: list
+    stamp: tuple
+
+
+def plan(out_dir, coverage=False):
+    """The compiles and the link that build the tool into ``out_dir``.
 
     Parameters
     ----------
     out_dir : str
         Where the binary goes. Created if absent.
     coverage : bool, optional
-        Add gcov instrumentation, and `-O0` with it -- at `-O2` the
+        Add gcov instrumentation, and `-O0` with it -- at `-O3` the
         inliner attributes a line to whichever function it was folded
         into and the report stops meaning what it says.
+
+    Returns
+    -------
+    ToolPlan or None
+        None if no C++ compiler is available. A plan with no units and no
+        link when the binary is current.
+
+    Notes
+    -----
+    REBUILT ONLY WHEN A SOURCE IS NEWER than the binary or an object,
+    headers included, OR THE FLAGS CHANGED (``flags.txt`` beside the
+    binary records them: a generic build never reuses a native object).
+    Under the standing ``rm -rf build`` before an install that is every
+    time; a by-hand build into a kept directory pays for one edit with one
+    compile. ``setup.py`` runs the units in the one compile pool it shares
+    with both extensions; :func:`build` runs them on its own.
+    """
+    compiler = available()
+    if compiler is None:
+        return None
+
+    # The same target CPU and the same arithmetic as the extensions
+    # (setup.py): no fused multiply-add, whatever the CPU offers. -O3 -g0,
+    # the flags of every build: optimised, and no debug information. A
+    # tuned build (DAVINCI_TUNE) adds the same flags as the extensions'.
+    tune = None if coverage else tune_profile()
+    flags = ["-std=c++20", "-fopenmp", "-ffp-contract=off",
+             *(tune.march if tune else march_flags()),
+             f"-I{os.path.join(ENGINE, 'src', 'core')}"]
+    if coverage:
+        flags += ["-O0", "-g", "--coverage", "-fprofile-update=atomic"]
+    else:
+        flags += ["-O3", "-g0"]
+    if tune:
+        flags += tune.compile
+
+    os.makedirs(out_dir, exist_ok=True)
+    binary = os.path.join(out_dir, BINARY)
+    stamp = os.path.join(out_dir, "flags.txt")
+    try:
+        with open(stamp, encoding="utf-8") as handle:
+            same_flags = handle.read() == " ".join([compiler, *flags])
+    except OSError:
+        same_flags = False
+    record = (stamp, " ".join([compiler, *flags]))
+    newest = _newest_source()
+    if same_flags and os.path.exists(binary) and os.path.getmtime(binary) >= newest:
+        return ToolPlan(binary, [], None, record)
+
+    # One command per source, so a rebuild after one edit is one compile --
+    # and so the .gcno files land somewhere gcovr can be pointed at.
+    obj_dir = os.path.join(out_dir, "obj")
+    os.makedirs(obj_dir, exist_ok=True)
+    objects, units = [], []
+    for rel in SOURCES:
+        obj = os.path.join(obj_dir, rel.replace("/", "_")[:-4] + ".o")
+        objects.append(obj)
+        src = os.path.join(ENGINE, rel)
+        if same_flags and os.path.exists(obj) and os.path.getmtime(obj) >= newest:
+            continue
+        units.append((src, [compiler, *flags, "-c", src, "-o", obj]))
+    # The link repeats every compile flag already, so an LTO link optimises as the units were.
+    link = [compiler, *flags, *(tune.link if tune else []), *objects, "-o", binary, "-lz", "-lpthread"]
+    return ToolPlan(binary, units, link, record)
+
+
+def compile_unit(argv):
+    """Compile one of the tool's translation units.
+
+    Parameters
+    ----------
+    argv : list of str
+        The command, from :func:`plan`.
+
+    Raises
+    ------
+    RuntimeError
+        If the compiler fails; the message carries its output.
+    """
+    done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"compiling the tool failed:\n{done.stdout}")
+
+
+def finish(tool):
+    """Link the tool once every unit of its plan is compiled.
+
+    Parameters
+    ----------
+    tool : ToolPlan
+        The plan whose units have all been compiled.
+
+    Returns
+    -------
+    str
+        Path to the binary.
+
+    Raises
+    ------
+    RuntimeError
+        If the link fails.
+    """
+    if tool.link is None:
+        return tool.binary
+    link = subprocess.run(tool.link, capture_output=True, text=True, check=False)
+    if link.returncode != 0:
+        raise RuntimeError(f"linking the tool failed:\n{link.stderr}")
+    with open(tool.stamp[0], "w", encoding="utf-8") as handle:
+        handle.write(tool.stamp[1])
+    return tool.binary
+
+
+def build(out_dir, coverage=False, jobs=None):
+    """Compile the tool into ``out_dir`` on its own.
+
+    Parameters
+    ----------
+    out_dir : str
+        Where the binary goes. Created if absent.
+    coverage : bool, optional
+        Add gcov instrumentation (see :func:`plan`).
     jobs : int, optional
         Parallel compiles. Defaults to `default_jobs()`: every cpu but
         one.
@@ -247,70 +660,11 @@ def build(out_dir, coverage=False, jobs=None):
     ------
     RuntimeError
         If the compiler runs and fails.
-
-    Notes
-    -----
-    REBUILT ONLY WHEN A SOURCE IS NEWER than the binary or an object,
-    headers included, OR THE FLAGS CHANGED (``flags.txt`` beside the
-    binary records them: a generic build never reuses a native object).
-    Under the standing ``rm -rf build`` before an install that is every
-    time; a by-hand build into a kept directory pays for one edit with one
-    compile.
     """
-    compiler = available()
-    if compiler is None:
+    tool = plan(out_dir, coverage=coverage)
+    if tool is None:
         return None
-
-    # The same target CPU and the same arithmetic as the extensions
-    # (setup.py): no fused multiply-add, whatever the CPU offers.
-    flags = ["-std=c++20", "-fopenmp", "-ffp-contract=off", *march_flags(),
-             f"-I{os.path.join(ENGINE, 'src', 'core')}"]
-    if coverage:
-        flags += ["-O0", "-g", "--coverage", "-fprofile-update=atomic"]
-    else:
-        flags += ["-O2"]
-
-    os.makedirs(out_dir, exist_ok=True)
-    binary = os.path.join(out_dir, BINARY)
-    stamp = os.path.join(out_dir, "flags.txt")
-    try:
-        with open(stamp, encoding="utf-8") as handle:
-            same_flags = handle.read() == " ".join([compiler, *flags])
-    except OSError:
-        same_flags = False
-    if same_flags and os.path.exists(binary) \
-            and os.path.getmtime(binary) >= _newest_source():
-        return binary
-
-    # Compile to objects in parallel, then link. One command per source
-    # so a rebuild after one edit is one compile -- and so the .gcno
-    # files land somewhere gcovr can be pointed at.
-    obj_dir = os.path.join(out_dir, "obj")
-    os.makedirs(obj_dir, exist_ok=True)
-    objects, running = [], []
-    limit = jobs or default_jobs()
-    for rel in SOURCES:
-        obj = os.path.join(obj_dir, rel.replace("/", "_")[:-4] + ".o")
-        objects.append(obj)
-        src = os.path.join(ENGINE, rel)
-        if same_flags and os.path.exists(obj) \
-                and os.path.getmtime(obj) >= _newest_source():
-            continue
-        while len(running) >= limit:                    # loop-ok: process pool
-            running.pop(0).wait()
-        running.append(subprocess.Popen(
-            [compiler, *flags, "-c", src, "-o", obj],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
-    for proc in running:                                # loop-ok: process pool
-        out = proc.communicate()[0]
-        if proc.returncode != 0:
-            raise RuntimeError(f"compiling the tool failed:\n{out}")
-
-    link = subprocess.run(
-        [compiler, *flags, *objects, "-o", binary, "-lz", "-lpthread"],
-        capture_output=True, text=True, check=False)
-    if link.returncode != 0:
-        raise RuntimeError(f"linking the tool failed:\n{link.stderr}")
-    with open(stamp, "w", encoding="utf-8") as handle:
-        handle.write(" ".join([compiler, *flags]))
-    return binary
+    if tool.units:
+        with ThreadPoolExecutor(max_workers=jobs or default_jobs()) as pool:
+            list(pool.map(compile_unit, [argv for _src, argv in tool.units]))
+    return finish(tool)

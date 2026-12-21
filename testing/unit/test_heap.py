@@ -29,34 +29,18 @@ import numpy as np
 import pytest
 
 import davinci
-from davinci import _cppcmds, cmdscope, heap
+from davinci import _cppcmds, _kernel, cmdscope, heap
 from davinci.settings import settings
 
 
 MIB = 1 << 20
 
 
-def _fake_process(monkeypatch, sizes):
-    """Replace the resident-size read and the trim with recorders.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        The patcher.
-    sizes : list of int
-        Resident sizes the reads return, in order.
-
-    Returns
-    -------
-    list
-        One ``"trim"`` per trim the code ran.
-    """
-    reads = iter(sizes)
-    trims = []
-    monkeypatch.setattr(heap, "_resident_bytes", lambda: next(reads))
-    monkeypatch.setattr(heap, "_TRIM", lambda: trims.append("trim"))
-    monkeypatch.setattr(heap, "_BASELINE", 0)
-    return trims
+def _fake_process(monkeypatch, sizes, baseline=0):
+    """Run the ordinary heap policy against an isolated sequence of RSS readings."""
+    state = _kernel._HeapResources(samples=sizes, baseline=baseline)
+    monkeypatch.setattr(heap, "_heap", state)
+    return state
 
 
 def test_the_resident_size_is_read():
@@ -67,32 +51,31 @@ def test_the_resident_size_is_read():
 
 def test_no_trim_below_the_floor(monkeypatch):
     """Growth under the floor leaves the heap and the counters alone."""
-    trims = _fake_process(monkeypatch, [100 * MIB])
+    state = _fake_process(monkeypatch, [100 * MIB])
     before = heap.trim_stats()
     assert heap.release_freed_heap(floor=200 * MIB) == 0
-    assert not trims and heap.trim_stats() == before
+    assert state.reads == 1 and state.trim_calls == 0 and heap.trim_stats() == before
 
 
 def test_growth_past_the_floor_trims_and_moves_the_baseline(monkeypatch):
     """A trim is counted with what it returned; the next growth is
     measured from where the trim left the process."""
-    trims = _fake_process(monkeypatch, [900 * MIB, 300 * MIB, 500 * MIB])
+    state = _fake_process(monkeypatch, [900 * MIB, 300 * MIB, 500 * MIB])
     before = heap.trim_stats()
     assert heap.release_freed_heap(floor=256 * MIB) == 600 * MIB
     after = heap.trim_stats()
-    assert trims == ["trim"]
+    assert state.trim_calls == 1
     assert after["trims"] == before["trims"] + 1
     assert after["released"] == before["released"] + 600 * MIB
     assert heap.release_freed_heap(floor=256 * MIB) == 0   # 500 - 300
-    assert trims == ["trim"]
+    assert state.trim_calls == 1
 
 
 def test_the_baseline_follows_a_shrinking_process(monkeypatch):
     """Memory returned on its own lowers the point growth counts from."""
-    trims = _fake_process(monkeypatch, [600 * MIB, 600 * MIB])
-    monkeypatch.setattr(heap, "_BASELINE", 800 * MIB)
+    state = _fake_process(monkeypatch, [600 * MIB, 600 * MIB], baseline=800 * MIB)
     assert heap.release_freed_heap(floor=256 * MIB) == 0
-    assert heap._BASELINE == 600 * MIB and not trims
+    assert state.baseline == 600 * MIB and state.trim_calls == 0
 
 
 def test_a_real_trim_runs():
@@ -104,18 +87,18 @@ def test_a_real_trim_runs():
 
 def test_a_short_command_is_never_checked(monkeypatch):
     """Under the minimum duration the process is not even read."""
-    trims = _fake_process(monkeypatch, [])
+    state = _fake_process(monkeypatch, [])
     assert heap.after_command(time.perf_counter()) == 0
-    assert not trims
+    assert state.reads == 0 and state.trim_calls == 0
 
 
 def test_a_long_command_is_checked(monkeypatch):
     """Past the minimum duration the growth is read, and trimmed past
     the floor."""
-    trims = _fake_process(monkeypatch, [heap._TRIM_FLOOR, 0])
+    state = _fake_process(monkeypatch, [heap._TRIM_FLOOR, 0])
     started = time.perf_counter() - 2 * heap._MIN_COMMAND_S
     assert heap.after_command(started) == heap._TRIM_FLOOR
-    assert trims == ["trim"]
+    assert state.trim_calls == 1
 
 
 def _record_checks(monkeypatch, module):

@@ -106,19 +106,19 @@ def _select_read_route(read, stored, flat, mode, trees):
     bool
         Whether the native gate selects hierarchy.
     """
+    from davinci import _kernel
     from davinci.placement import layout_tree
 
     tree = layout_tree(read._layout)
-    seed, budget = "0", 0
-    if mode.startswith("fuzz:"):
-        mode, seed = "fuzz", mode[5:]
-    else:
+    mode, seed, priced = _kernel.hier_route_request(mode)
+    budget = 0
+    if priced:
         from davinci import machine
         budget = machine.resources().plan_bytes
     if getattr(read, "layer", None) is None or getattr(read, "datatype", None) is None:
         take_hier = tree.route_gate(None, stored, flat, mode, seed, budget)
     else:
-        take_hier = tree.route_gate((int(read.layer) << 16) | int(read.datatype),
+        take_hier = tree.route_gate(_kernel.hier_route_key(read.layer, read.datatype),
                                     stored, flat, mode, seed, budget)
     trees[read._layout] = tree
     return take_hier

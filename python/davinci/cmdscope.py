@@ -39,8 +39,8 @@ command, their own readings and their own outermost close.
 from __future__ import annotations
 
 import threading
-from time import perf_counter
 
+from davinci._kernel import _CommandScope
 from davinci.heap import after_command
 
 
@@ -49,10 +49,8 @@ class _CommandState(threading.local):
 
     Attributes
     ----------
-    depth : int
-        Open command scopes: 0 outside any command.
-    readings : dict
-        Readings taken in the current outermost command, by name.
+    scope : _CommandScope
+        Native nesting depth and cached readings for the calling thread.
     """
 
     def __init__(self):
@@ -64,8 +62,7 @@ class _CommandState(threading.local):
         touches :data:`_STATE`.
         """
         super().__init__()
-        self.depth = 0
-        self.readings = {}
+        self.scope = _CommandScope()
 
 
 _STATE = _CommandState()
@@ -79,12 +76,7 @@ def enter():
     float
         ``time.perf_counter()`` at entry, for :func:`leave`.
     """
-    if not _STATE.depth:
-        from davinci._runcontext import sync
-
-        sync()
-    _STATE.depth += 1
-    return perf_counter()
+    return _STATE.scope.enter()
 
 
 def leave(started):
@@ -101,10 +93,7 @@ def leave(started):
     back its freed heap if it ran long and freed a lot. Call it from a
     ``finally``: a failed command ends its scope too.
     """
-    state = _STATE
-    state.depth -= 1
-    if state.depth == 0:
-        state.readings.clear()
+    if _STATE.scope.leave():
         after_command(started)
 
 
@@ -124,14 +113,7 @@ def reading(name, read):
         The command's first reading under ``name``; outside any command,
         a fresh one every call.
     """
-    state = _STATE
-    if not state.depth:
-        return read()
-    try:
-        return state.readings[name]
-    except KeyError:
-        value = state.readings[name] = read()
-        return value
+    return _STATE.scope.reading(name, read)
 
 
 #: The public Layer commands that run inside a command scope of their own

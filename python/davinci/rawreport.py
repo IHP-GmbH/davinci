@@ -34,7 +34,7 @@ class RawReportMixin:
     __slots__ = ()
 
     def output(self, category=None, description=None, rows=None,
-               notes=NOTES_DEFAULT):
+               notes=NOTES_DEFAULT, notes_format=None):
         """Write this layer into the run's declared report.
 
         Parameters
@@ -50,6 +50,11 @@ class RawReportMixin:
             :mod:`davinci.writer.notes` for the forms. Left alone, a
             density result writes its measurements; ``None`` writes
             no text at all.
+        notes_format : str, optional
+            One line per marker from its row's values, filled in C++,
+            e.g. ``"width %(distance).3f um at (%(left).3f, %(bottom).3f)"``
+            -- the names it may use are in :mod:`davinci.writer.notes`.
+            Given instead of ``notes``, never with it.
 
         Returns
         -------
@@ -86,9 +91,13 @@ class RawReportMixin:
             raise RuntimeError(
                 "no report declared for this run -- call "
                 "davinci.report(path, layout) before writing an output")
+        if notes_format is None:
+            return report.add_output(self, category=category,
+                                     description=description, rows=rows,
+                                     notes=notes)
         return report.add_output(self, category=category,
                                  description=description, rows=rows,
-                                 notes=notes)
+                                 notes=notes, notes_format=notes_format)
 
     def is_raw(self) -> bool:
         """Whether this layer's rows are read AS IS, unmerged.

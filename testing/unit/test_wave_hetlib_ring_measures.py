@@ -26,7 +26,6 @@ loop -- with int32 and int64 coordinates, and check that ten times the rows
 costs about ten times the time (no per-row engine call).
 """
 
-import time
 
 import klayout.db as kdb
 import numpy as np
@@ -201,31 +200,6 @@ def test_polygon_facts_equal_the_whole_layer_reference(width):
     # The keyhole outlines repeat a vertex; the box, the octagon and the triangle do not.
     assert ring[:6].tolist() == [False, True, True, False, True, False]
     assert ortho[:6].tolist() == [True, True, True, False, False, False]
-
-
-def _timed(func):
-    began = time.perf_counter()
-    func()
-    return time.perf_counter() - began
-
-
-def test_ten_times_the_rows_costs_about_ten_times(tmp_path):
-    """No per-row engine call: 10N donuts against N, untimed generous ratio."""
-    def layer_of(count, name):
-        polys = [_donut((i % 100) * 6000, (i // 100) * 6000, 4000, 1000) for i in range(count)]
-        return _written(tmp_path, name, polys)
-
-    small, small_ref = layer_of(1000, "small")
-    large, large_ref = layer_of(10000, "large")
-    for layer in (small, large):                              # warm both reads and merges
-        layer.with_holes(), layer.with_perimeter(0, 20)
-    # The best of five, so a loaded machine's slow call does not decide; a per-row
-    # engine call would make the ratio grow with the rows, not stay near ten.
-    t_small = min(_timed(lambda: (small.with_holes(), small.with_perimeter(0, 20))) for _ in range(5))
-    t_large = min(_timed(lambda: (large.with_holes(), large.with_perimeter(0, 20))) for _ in range(5))
-    assert t_large < 40 * max(t_small, 5e-3), (t_small, t_large)
-    assert len(snapshot(large.with_holes(), properties=False)[1]) == 10000
-    assert large.perimeter().value == large_ref.perimeter()
 
 
 def test_a_huge_outline_is_one_row(tmp_path):

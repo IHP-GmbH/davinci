@@ -22,6 +22,8 @@
 #include "common/types.hpp"
 #include "hierarchy/edge_array.hpp"
 #include "hierarchy/hierarchy_ids.hpp"
+#include "hierarchy/owner_view.hpp"
+#include "hierarchy/read_promotion.hpp"
 #include "hierarchy/registries.hpp"
 #include "io/layout_probe.hpp"
 #include "io/parsers/gds_parser.hpp"
@@ -131,7 +133,7 @@ struct CellRecord {
     // THE PROBE'S COUNTS for this cell's own geometry and labels, per key,
     // sorted by key -- what a layer read of the cell will hold, never
     // multiplied by placements (see io::LayerTally). Filled at open by both
-    // probes; 72 B per (cell, layer) pair and 16 B per (cell, text layer).
+    // probes; 104 B per (cell, layer) pair and 48 B per (cell, text layer).
     std::vector<io::LayerTally> local_layer_tallies;
     std::vector<io::LabelTally> local_label_tallies;
     // This cell's placement rows (an AREF or an OASIS lattice is one row) and
@@ -256,11 +258,17 @@ struct DesignRegistry {
     }
 };
 
+enum class PolygonColumn : uint8_t { X, Y, Sizes };
+
 // THE LAYERS. What was read, and the rows it produced.
 struct GeometryStore {
     GeometryStore() = delete;
     GeometryStore(common::CoordWidth run_width, int64_t dbu_scale)
         : width(run_width), design(run_width, dbu_scale) {}
+    GeometryStore(const GeometryStore&) = delete;
+    GeometryStore& operator=(const GeometryStore&) = delete;
+    GeometryStore(GeometryStore&&) = default;
+    GeometryStore& operator=(GeometryStore&&) = default;
 
     // The width every table here was built at, and every future one will be.
     common::CoordWidth width;
@@ -274,26 +282,79 @@ struct GeometryStore {
     // moves the tables of a layer already read -- a caller holding a
     // LayerTables& across a second read would otherwise be left dangling, and
     // handing out those buffers is the entire point of struct-of-arrays.
-    std::vector<std::unique_ptr<LayerTables>> tables;
+private:
+    struct ReadTables : LayerTables {
+        ReadTables(const LayerRecord& record, common::CoordWidth width,
+                   uint64_t generation)
+            : LayerTables(record.lay_id, record.type, width),
+              owner{OwnerType::CoreLayer, generation, record.layer, record.datatype} {}
+
+        OwnerGeneration owner;
+        std::weak_ptr<ReadPromotion> promotion;
+    };
+    struct LayerSlot {
+        uint64_t generation = 1;
+        std::shared_ptr<ReadTables> current;
+    };
+    std::vector<LayerSlot> tables;
+
+public:
 
     // This layer's tables, created empty at the run width if this is the
     // first time the layer has been asked for. The TYPE comes from the
     // registry, so a layer's tables can only ever be the shape its identity
     // says they are.
     [[nodiscard]] LayerTables& layer(uint32_t lay_id) {
-        if (tables.size() <= lay_id) tables.resize(lay_id + 1u);
-        if (!tables[lay_id]) {
-            tables[lay_id] = std::make_unique<LayerTables>(
-                lay_id, layers.get(lay_id).type, width);
+        if (lay_id < tables.size() && tables[lay_id].current) {
+            return *tables[lay_id].current;
         }
-        return *tables[lay_id];
+        const auto& record = layers.get(lay_id);
+        if (tables.size() <= lay_id) tables.resize(static_cast<size_t>(lay_id) + 1);
+        LayerSlot& slot = tables[lay_id];
+        slot.current = std::make_shared<ReadTables>(record, width, slot.generation);
+        return *slot.current;
     }
 
     // This layer's tables, or null when the layer has never been read. Does
     // NOT create -- a reader asking about a layer that was never read wants
     // an answer, not an empty table appearing as a side effect.
     [[nodiscard]] const LayerTables* find_layer(uint32_t lay_id) const {
-        return lay_id < tables.size() ? tables[lay_id].get() : nullptr;
+        return lay_id < tables.size() ? tables[lay_id].current.get() : nullptr;
+    }
+
+    // Called under the store writer's serialization (the GIL in _core).
+    // Once issued, the token and its column can be used without the store.
+    [[nodiscard]] OwnerToken owner_token(uint32_t lay_id) const {
+        const auto& record = layers.get(lay_id);
+        const LayerTables* layer = find_layer(lay_id);
+        if (!layer || !layer->read) {
+            throw std::runtime_error("layer " + std::to_string(record.layer) +
+                "/" + std::to_string(record.datatype) + " has not been read");
+        }
+        const auto& held = tables[lay_id].current;
+        return OwnerToken(std::shared_ptr<const OwnerGeneration>(held, &held->owner));
+    }
+
+    [[nodiscard]] std::shared_ptr<ReadPromotion> track_promotion(uint32_t lay_id) {
+        auto observer = std::make_shared<ReadPromotion>();
+        tables.at(lay_id).current->promotion = observer;
+        return observer;
+    }
+
+    [[nodiscard]] TypedSpan polygon_column(uint32_t lay_id, PolygonColumn column) const {
+        OwnerToken owner = owner_token(lay_id);
+        auto& content = tables[lay_id].current->polygon();
+        if (column == PolygonColumn::Sizes) {
+            return TypedSpan::from_column(std::move(owner), content.polygons.vertex_count);
+        }
+        if (column != PolygonColumn::X && column != PolygonColumn::Y) {
+            throw std::invalid_argument("unknown polygon column");
+        }
+        auto& coord = column == PolygonColumn::X ? content.verts.x : content.verts.y;
+        if (coord.width == common::CoordWidth::Int32) {
+            return TypedSpan::from_column(std::move(owner), coord.v32);
+        }
+        return TypedSpan::from_column(std::move(owner), coord.v64);
     }
 
     // Release one layer's tables and return whether there was anything to
@@ -302,7 +363,7 @@ struct GeometryStore {
     //
     // The vector is NOT shrunk. `lay_id` indexes it, so erasing an element
     // would renumber every layer above it and silently repoint every id the
-    // caller still holds. Resetting the pointer is the whole operation.
+    // caller still holds. Detaching keeps the slot for its next generation.
     //
     // A forgotten layer becomes indistinguishable from one never read:
     // find_layer() returns null, and layer() rebuilds it empty AT THE CURRENT
@@ -320,15 +381,14 @@ struct GeometryStore {
     // metal1 and its labels, then forgetting the geometry, used to destroy
     // the labels too.
     //
-    // FREEING IS NOT RETURNING. The reset below runs the vectors' destructors
-    // and hands their buffers back to the allocator, but glibc keeps freed
+    // FREEING IS NOT RETURNING. Unpinned vectors return their buffers to
+    // the allocator when detached, but glibc keeps freed
     // blocks in its arenas, so the process does not get smaller and a forget
     // looks like it did nothing. malloc_trim releases what it can back to the
     // OS, which is the difference between a smaller heap and a smaller
     // process. Guarded because it is a glibc extension.
     bool forget(uint32_t lay_id) {
-        if (lay_id >= tables.size() || !tables[lay_id]) return false;
-        tables[lay_id].reset();
+        if (!detach(lay_id)) return false;
 #if defined(__GLIBC__)
         ::malloc_trim(0);
 #endif
@@ -344,9 +404,11 @@ struct GeometryStore {
     //
     // A detached layer is not promoted with the run (promote() walks the
     // store), which is right: its viewers were built at its own width.
-    [[nodiscard]] std::unique_ptr<LayerTables> detach(uint32_t lay_id) {
-        if (lay_id >= tables.size()) return nullptr;
-        return std::move(tables[lay_id]);
+    [[nodiscard]] std::shared_ptr<LayerTables> detach(uint32_t lay_id) {
+        if (!find_layer(lay_id)) return nullptr;
+        LayerSlot& slot = tables[lay_id];
+        slot.current->owner.generation.store(++slot.generation);
+        return std::move(slot.current);
     }
 
     // Widen every coordinate column of every layer, and every placement,
@@ -354,8 +416,16 @@ struct GeometryStore {
     void promote() {
         width = common::CoordWidth::Int64;
         design.promote();
-        for (const std::unique_ptr<LayerTables>& one : tables) {
-            if (one) one->promote();
+        for (const LayerSlot& slot : tables) {
+            if (!slot.current) continue;
+            slot.current->promote();
+            if (auto observer = slot.current->promotion.lock()) {
+                OwnerToken owner(std::shared_ptr<const OwnerGeneration>(
+                    slot.current, &slot.current->owner));
+                auto& vertices = slot.current->polygon().verts;
+                observer->rebind(TypedSpan::from_column(owner, vertices.x.v64),
+                                 TypedSpan::from_column(owner, vertices.y.v64));
+            }
         }
     }
 };
@@ -446,7 +516,7 @@ public:
     // tables come back to the caller, who frees them when the last view of
     // them goes (GeometryStore::detach). Same key, type and find() rule as
     // forget_layer; null when there was nothing to release.
-    [[nodiscard]] std::unique_ptr<LayerTables> detach_layer(
+    [[nodiscard]] std::shared_ptr<LayerTables> detach_layer(
             uint32_t layer_key, LayerType type) const {
         GeometryStore& store = geometry();
         const uint32_t lay_id = store.layers.find(
@@ -470,6 +540,17 @@ public:
     [[nodiscard]] const std::vector<CellId>& top_cells() const noexcept {
         return m_top_cells;
     }
+
+    // An unset choice is distinct from an explicitly empty list.
+    void set_chosen_tops(std::vector<CellId> ids) {
+        m_chosen_tops = std::make_shared<const std::vector<CellId>>(std::move(ids));
+    }
+    void clear_chosen_tops() noexcept { m_chosen_tops.reset(); }
+    std::shared_ptr<const std::vector<CellId>> chosen_tops() const noexcept {
+        return m_chosen_tops;
+    }
+    void set_read_scope_column(const uint8_t* flags, size_t count);
+    uint64_t cells_with_content(uint16_t layer, uint16_t datatype, LayerType type) const;
 
     // Per-layer totals of the probe's counts (see LayerCountTotals), for
     // `multiplicity[c]` flat appearances of cell c; `multiplicity` holds one
@@ -510,6 +591,7 @@ public:
                (id < m_read_scope.size() && m_read_scope[id] != 0);
     }
     [[nodiscard]] const CellRecord& cell(CellId id) const;
+    [[nodiscard]] std::vector<CellId> cell_name_rows(const std::string& name) const;
     [[nodiscard]] CellId find_cell(std::string_view name) const noexcept;
     [[nodiscard]] const uint8_t* source_data() const noexcept;
     [[nodiscard]] size_t source_size() const noexcept;
@@ -579,6 +661,7 @@ private:
         std::equal_to<>
     > m_cell_by_name;
     std::vector<CellId> m_top_cells;
+    std::shared_ptr<const std::vector<CellId>> m_chosen_tops;
     // set_read_scope: one flag per cell id, empty = every cell.
     std::vector<uint8_t> m_read_scope;
     int64_t m_max_abs_coord = 0;

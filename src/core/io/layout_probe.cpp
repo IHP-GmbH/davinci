@@ -10,6 +10,7 @@
 
 #include "common/coord_width.hpp"
 #include "io/layout_probe.hpp"
+#include "geometry/klayout_box.hpp"
 #include "io/layout_probe_classify.hpp"
 
 #include "common/log.hpp"
@@ -860,6 +861,15 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
     int64_t path_end_extension = 0;
     // The kept shape's box, folded into its layer's tally at ENDEL.
     LayerTally elem_box;
+    // THE REFERENCE'S BOX of the element (LayerTally::kx0..), by its reader's
+    // own rules: the WIDTH as written (its sign sets a default extension the
+    // reference halves), whether BGNEXTN / ENDEXTN were written at all (it
+    // takes them for any path type), a TEXT's point.
+    geometry::klayout::KBox elem_kbox;
+    int64_t path_width_raw = 0;
+    bool path_begin_given = false;
+    bool path_end_given = false;
+    int64_t text_x = 0, text_y = 0;
     using GeometryTally = std::conditional_t<Chunked, WalkTally, LayerTally>;
     CellTallies<GeometryTally> cell_layer_tallies;
     CellTallies<LabelTally> cell_label_tallies;
@@ -873,6 +883,7 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
         tally.points += elem_points;
         tally.estimated_points += elem_estimated_points;
         tally.cover(elem_box.x0, elem_box.y0, elem_box.x1, elem_box.y1);
+        tally.cover_k(elem_kbox.x0, elem_kbox.y0, elem_kbox.x1, elem_kbox.y1);
         if (elem_box.x0 <= elem_box.x1) {
             const double width = static_cast<double>(elem_box.x1 - elem_box.x0);
             const double height = static_cast<double>(elem_box.y1 - elem_box.y0);
@@ -1011,8 +1022,8 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
             case io::parsers::GdsRecord::WIDTH: {
                 if (payload >= 4u) {
                     const auto bytes = hopper.view(4, scratch, "WIDTH");
-                    path_width = std::llabs(static_cast<long long>(
-                        io::parsers::GdsParser::read_be32(bytes.data())));
+                    path_width_raw = io::parsers::GdsParser::read_be32(bytes.data());
+                    path_width = std::llabs(static_cast<long long>(path_width_raw));
                     if (payload > 4u) hopper.skip(payload - 4u);
                 } else {
                     hopper.skip(payload);
@@ -1026,8 +1037,10 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
                     const int64_t value = io::parsers::GdsParser::read_be32(bytes.data());
                     if (type == io::parsers::GdsRecord::BGNEXTN) {
                         path_begin_extension = value;
+                        path_begin_given = true;
                     } else {
                         path_end_extension = value;
+                        path_end_given = true;
                     }
                     if (payload > 4u) hopper.skip(payload - 4u);
                 } else {
@@ -1146,14 +1159,19 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
                     // be, exactly as the layer index always listed it; the
                     // counts are what the read will keep of it.
                     if (element == Element::Text) {
-                        cell_label_tallies.at(key).texts +=
-                            elem_has_xy ? 1u : 0u;
+                        auto& label = cell_label_tallies.at(key);
+                        label.texts += elem_has_xy ? 1u : 0u;
+                        if (elem_has_xy) label.cover_k(text_x, text_y, text_x, text_y);
                     } else if (element != Element::Sref &&
                                element != Element::Aref) {
                         if (!geometry_emitted) (void)cell_layer_tallies.at(key);
                     }
                 }
                 elem_box = LayerTally {};
+                elem_kbox = geometry::klayout::KBox {};
+                path_width_raw = 0;
+                path_begin_given = false;
+                path_end_given = false;
                 geometry_emitted = false;
                 path_begin_extension = 0;
                 path_end_extension = 0;
@@ -1225,11 +1243,14 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
                 centerline.clear();
                 if (element == Element::Path) centerline.reserve(payload / 8u);
                 int64_t widest = probe.max_abs_coord;
+                int64_t first_x = 0, first_y = 0, last_x = 0, last_y = 0;
                 for (uint32_t i = 0; i + 8u <= payload; i += 8u) {
                     const int64_t x =
                         io::parsers::GdsParser::read_be32(xy.data() + i);
                     const int64_t y =
                         io::parsers::GdsParser::read_be32(xy.data() + i + 4u);
+                    if (i == 0) { first_x = x; first_y = y; }
+                    last_x = x; last_y = y;
                     const int64_t mx = x < 0 ? -x : x;
                     const int64_t my = y < 0 ? -y : y;
                     if (mx > widest) widest = mx;
@@ -1259,7 +1280,11 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
                         local_elements += 1;
                         local_vertices += payload / 8u;
                     }
-                    if (element == Element::Text) elem_has_xy = true;
+                    if (element == Element::Text) {
+                        elem_has_xy = true;
+                        text_x = first_x;
+                        text_y = first_y;
+                    }
                     if (element != Element::Boundary &&
                         element != Element::Box &&
                         element != Element::Path) {
@@ -1277,6 +1302,28 @@ template <typename Hopper, bool AreasOnly = false, bool Chunked = false>
                     elem_points = 0;
                     elem_estimated_points = 0;
                     elem_box = LayerTally {};
+                    elem_kbox = geometry::klayout::KBox {};
+                    {
+                        const uint64_t written = payload / 8u;
+                        if (element == Element::Path) {
+                            // the reference: an unsupported PATHTYPE is 0;
+                            // types 1 and 2 default each unwritten extension
+                            // to half the written width
+                            const uint16_t kind = (path_type == 0u || path_type == 1u ||
+                                                   path_type == 2u || path_type == 4u) ? path_type : 0u;
+                            const int64_t half = (kind == 1u || kind == 2u) ? path_width_raw / 2 : 0;
+                            elem_kbox = geometry::klayout::path_box(
+                                centerline, path_width_raw,
+                                path_begin_given ? path_begin_extension : half,
+                                path_end_given ? path_end_extension : half);
+                        } else {
+                            // a boundary or box: three or more points once a
+                            // closing point equal to the first is dropped
+                            const uint64_t kept = written -
+                                ((written > 1u && first_x == last_x && first_y == last_y) ? 1u : 0u);
+                            if (kept >= 3u) elem_kbox = {ring.x0(), ring.y0(), ring.x1(), ring.y1()};
+                        }
+                    }
                     if (element == Element::Path) {
                         if (path_width > 0 && !ring.empty()) {
                             const uint64_t outline = estimated_path_outline_points(
@@ -1672,10 +1719,15 @@ void walk_cells(const uint8_t* data, const std::string& path, int threads,
                 total.points += row.points;
                 total.estimated_points += row.estimated_points;
                 total.cover(row.x0, row.y0, row.x1, row.y1);
+                total.cover_k(row.kx0, row.ky0, row.kx1, row.ky1);
                 total.shape_box_area += row.shape_box_area;
                 total.area.merge(part.areas[k], total.shape_box_area);
             }
-            for (const auto& row : part.cell.label_tallies) labels.at(row.key).texts += row.texts;
+            for (const auto& row : part.cell.label_tallies) {
+                auto& label = labels.at(row.key);
+                label.texts += row.texts;
+                label.cover_k(row.kx0, row.ky0, row.kx1, row.ky1);
+            }
             part = {}; // Release consumed placements before the next cell is merged.
         }
         auto rows = layers.take_sorted();

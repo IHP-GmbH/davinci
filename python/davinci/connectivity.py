@@ -27,7 +27,6 @@ from davinci._port_p5_cmds import (antenna_props, exact_fraction, host, interfac
 __all__ = ["Connectivity", "AreaAndPerimeter", "area_only",
            "perimeter_only", "area_and_perimeter", "default_for",
            "evaluate_nets"]
-_DEFAULT = _bodies._DEFAULT
 
 #: ``evaluate_nets(into=...)`` checks that the accumulator's rows are this call's rings; the reads of
 #: those rows that built the accumulator's whole layer to do so (a hollow answer is read from its
@@ -241,7 +240,7 @@ def default_for(layout):
         netlist extractor available - did you forget 'connect'
         statements?", _drc_layer.rb:5685).
     """
-    found = _DEFAULT.get(id(_core_of(layout)))
+    found = _kernel._default_connectivity(_core_of(layout))
     if found is None:
         raise RuntimeError(
             "nets: no connectivity exists for this layout -- create one "
@@ -280,11 +279,7 @@ def _second_handle(layer, flat):
     handle is dead (:meth:`Connectivity._live_flat`), so it never builds a
     merged view beside the caller's.
     """
-    import copy
-
-    if flat is not layer:
-        return None
-    return copy.copy(layer)
+    return _kernel._connect_spare(layer, flat)
 
 
 def _alive(layer):
@@ -334,6 +329,7 @@ class Connectivity(_bodies.Connectivity):
 
     __slots__ = ()
 
+    @_kernel._session_command
     def __init__(self, layout):
         """Bind a fresh, empty connectivity to a layout.
 
@@ -343,18 +339,10 @@ class Connectivity(_bodies.Connectivity):
             The layout whose layers will be connected.
         """
         self._layout = layout
-        self._layers = []
-        self._index = {}
-        self._pairs = set()
-        self._globals = {}
-        self._soft_pairs = set()
         self._top_level = False
         self._name_prefix = "l"
-        self._texts = {}
-        self._implicit = []
-        self._explicit = []
-        self._reset()
-        _DEFAULT[id(_core_of(layout))] = self
+        _kernel._connect_clear(self)
+        self._publish(_core_of(layout))
 
     def _reset(self):
         """Drop the extraction; the declarations stay.
@@ -364,32 +352,7 @@ class Connectivity(_bodies.Connectivity):
         None
             The next ``nets`` or ``antenna_check`` extracts again.
         """
-        self._flat = None
-        # per layer: a second handle over its flat rows when they ARE the
-        # caller's layer (_second_handle), else None
-        self._spare = None
-        self._labels = None
-        self._n_nets = 0
-        self._merged = {}
-        self._deep = False
-        self._copies = None
-        self._torn = set()
-        self._net_frame = None
-        # WHICH C++ EXTRACTION MADE THE LABELS ("flat", "deep" or None), and
-        # the name joins' net relabelling composed (None: no join ran) --
-        # what the route needs to give a `nets` answer's flat rings their
-        # nets (_answer_rings).
-        self._cpp = None
-        self._net_remap = None
-        # THE C++ DEEP EXTRACTION's OWN DECLARATIONS (layers, pairs), and
-        # an earlier one a `connect` kept to extend (_extension_base)
-        self._extracted = None
-        self._previous = None
-        # ONE TOKEN PER EXTRACTION: the route compares net ids of two
-        # `nets` answers only when both carry the same one -- ids of two
-        # extractions (another connectivity, or this one re-extracted)
-        # name unrelated nets.
-        self._extraction = object()
+        self._reset_extraction()
 
     def _index_of(self, layer, where):
         """The registration index of a layer that took part.
@@ -413,12 +376,13 @@ class Connectivity(_bodies.Connectivity):
             "not an original layer used in netlist extraction"
             (dbAsIfFlatRegion.cc:2008).
         """
-        known = self._index.get(id(layer))
-        if known is None or self._layers[known] is not layer:
+        known = _kernel._connect_index(self, layer)
+        if known is None:
             raise ValueError(f"{where}: this layer was not used in a "
                              f"connect statement of this connectivity")
         return known
 
+    @_kernel._session_command
     def connect(self, a, b):
         """Declare two layers electrically joined where their shapes touch.
 
@@ -440,10 +404,7 @@ class Connectivity(_bodies.Connectivity):
         for both operands of every ``connect`` (_drc_netter.rb:101-116).
         """
         ia, ib = self._register(a, "connect"), self._register(b, "connect")
-        previous = self._extension_base()
-        self._pairs.add((min(ia, ib), max(ia, ib)))
-        self._reset()
-        self._previous = previous
+        _kernel._connect_link(self, ia, ib)
 
     def _extension_base(self):
         """The extraction a further ``connect`` may extend, or None.
@@ -465,13 +426,9 @@ class Connectivity(_bodies.Connectivity):
         touches; keeping it costs nothing new -- the labels and copies are
         held until then instead of dropped at the ``connect``.
         """
-        if self._globals or self._implicit or self._explicit:
-            return None
-        if self._cpp != "deep" or self._extracted is None:
-            return self._previous
-        layers, pairs = self._extracted
-        return (layers, pairs, self._labels, self._n_nets, self._copies)
+        return _kernel._connect_base(self)
 
+    @_kernel._session_command
     def connect_global(self, layer, name):
         """Join EVERY shape of a layer into one named global net.
 
@@ -502,10 +459,9 @@ class Connectivity(_bodies.Connectivity):
             raise TypeError(f"connect_global needs a non-empty net "
                             f"name, got {name!r}")
         k = self._register(layer, "connect_global")
-        self._pairs.add((k, k))
-        self._globals.setdefault(name, set()).add(k)
-        self._reset()
+        _kernel._connect_link(self, k, k, name=name)
 
+    @_kernel._session_command
     def soft_connect(self, a, b):
         """Declare a SOFT connection -- joined like a hard one here.
 
@@ -534,10 +490,9 @@ class Connectivity(_bodies.Connectivity):
         """
         ia = self._register(a, "soft_connect")
         ib = self._register(b, "soft_connect")
-        self._pairs.add((min(ia, ib), max(ia, ib)))
-        self._soft_pairs.add((ia, ib))
-        self._reset()
+        _kernel._connect_link(self, ia, ib, soft=True)
 
+    @_kernel._session_command
     def soft_connect_global(self, layer, name):
         """Soft-connect a layer to a named global net.
 
@@ -563,11 +518,9 @@ class Connectivity(_bodies.Connectivity):
             raise TypeError(f"soft_connect_global needs a non-empty "
                             f"net name, got {name!r}")
         k = self._register(layer, "soft_connect_global")
-        self._pairs.add((k, k))
-        self._globals.setdefault(name, set()).add(k)
-        self._soft_pairs.add((k, -1))
-        self._reset()
+        _kernel._connect_link(self, k, k, soft=True, name=name)
 
+    @_kernel._session_command
     def connect_implicit(self, *patterns):
         """Join same-named subnets whose label matches a glob.
 
@@ -607,6 +560,7 @@ class Connectivity(_bodies.Connectivity):
         self._implicit.append((cell, patterns[-1]))
         self._reset()
 
+    @_kernel._session_command
     def connect_explicit(self, *args):
         """Join the LISTED net names, connected or not.
 
@@ -678,6 +632,7 @@ class Connectivity(_bodies.Connectivity):
         """
         self._name_prefix = str(prefix)
 
+    @_kernel._session_command
     def clear_connections(self):
         """Forget every layer, every pair and every declaration.
 
@@ -690,15 +645,7 @@ class Connectivity(_bodies.Connectivity):
             registrations and the implicit/explicit declarations all
             go -- they are connections, not settings.
         """
-        self._layers = []
-        self._index = {}
-        self._pairs = set()
-        self._globals = {}
-        self._soft_pairs = set()
-        self._texts = {}
-        self._implicit = []
-        self._explicit = []
-        self._reset()
+        _kernel._connect_clear(self)
 
     def cache_rule_pairs(self, enabled=True):
         """Accepted and IGNORED: davinci caches nothing by this name.
@@ -724,6 +671,7 @@ class Connectivity(_bodies.Connectivity):
         """
         del enabled
 
+    @_kernel._session_command
     def extract(self):
         """Run the net extraction now.
 
@@ -748,7 +696,7 @@ class Connectivity(_bodies.Connectivity):
         None
             ``_flat`` and ``_labels`` are filled.
         """
-        if self._labels is None:
+        if _kernel._connect_pending(self):
             self._extract()
 
     def _keep_flat(self, flats):
@@ -765,9 +713,7 @@ class Connectivity(_bodies.Connectivity):
         None
             ``_flat`` and ``_spare`` are set (:func:`_second_handle`).
         """
-        self._flat = flats
-        self._spare = [_second_handle(layer, flat)   # loop-ok: layers
-                       for layer, flat in zip(self._layers, flats)]
+        _kernel._connect_keep_flat(self, flats)
 
     def _live_flat(self, k):
         """Layer ``k``'s flat rows, through its spare once the caller forgot it.
@@ -783,9 +729,7 @@ class Connectivity(_bodies.Connectivity):
             ``_flat[k]`` while it lives -- every merge and selection then
             happens on the caller's own layer, as before -- else its spare.
         """
-        flat = self._flat[k]
-        spare = self._spare[k] if self._spare is not None else None
-        return flat if spare is None or _alive(flat) else spare
+        return _kernel._connect_live_flat(self, k)
 
     def _any_deep(self):
         """Whether any registered layer routes deep.
@@ -807,27 +751,7 @@ class Connectivity(_bodies.Connectivity):
         positions preserved. The stack places whatever rows it is handed,
         not "the whole layer".
         """
-        from davinci import cppnets, flatness
-
-        any_deep = False
-        for layer in self._layers:                    # loop-ok: args
-            if layer._layout is None:                 # noqa: SLF001
-                continue
-            hollow = getattr(type(layer), "_cpp_hollow", None)
-            if hollow is not None and hollow(layer):
-                # a C++ route answer holding only its handle is flat, and
-                # reading its slots would build its columns (a split `-`
-                # answer's are its merged view) -- but a COVER is placed
-                # from its stored rows by the C++ deep stack, which
-                # releases the placed copies after its join; taken flat,
-                # every image was concatenated and copied into columns
-                # (`cpproute.rows_for_nets`) and held for the answer
-                if cppnets._is_cover(layer):          # noqa: SLF001
-                    any_deep = True
-                continue
-            if flatness.prefers_deep(layer):
-                any_deep = True
-        return any_deep
+        return _kernel._connect_any_deep(self._layers)
 
     def _deep_cpp(self, pairs):
         """A deep stack's nets extracted FLAT in C++.
@@ -859,16 +783,16 @@ class Connectivity(_bodies.Connectivity):
         """
         from davinci import cppnets, cpproute
 
-        previous, self._previous = self._previous, None
+        previous = _kernel._connect_take_previous(self, pairs)
         got = None
-        if previous is not None and self._extends(previous, pairs):
+        if previous is not None:
             # a stack grown by `connect` since: only the new pairs join
             got = cppnets.extend_stack_nets(previous, self._layers, pairs)
         del previous
         if got is None:
             got = cppnets.stack_nets(self._layers, pairs, strict=True)
         cpproute.count_route("nets")
-        self._extracted = (tuple(self._layers), frozenset(pairs))
+        self._extracted = (tuple(self._layers), pairs)
         return got
 
     def _extends(self, previous, pairs):
@@ -888,12 +812,7 @@ class Connectivity(_bodies.Connectivity):
             same objects, its pairs are among these, and no name join or
             global net was declared since.
         """
-        layers, old_pairs = previous[0], previous[1]
-        if self._globals or self._implicit or self._explicit:
-            return False
-        if len(layers) > len(self._layers) or not old_pairs <= pairs:
-            return False
-        return all(a is b for a, b in zip(layers, self._layers))  # loop-ok: layers
+        return _kernel._connect_extends(self, previous, pairs)
 
     def _answer_rings(self, k):
         """What a C++ extraction answers for one layer's flat rings.
@@ -911,41 +830,7 @@ class Connectivity(_bodies.Connectivity):
             int64 net of each after every name join. What it reads is taken
             NOW, so a later extraction cannot change this answer's nets.
         """
-        if self._cpp == "flat":
-            flat, spare = self._flat[k], self._spare[k]
-            labels = _column(self._labels[k])
-
-            def flat_rings():
-                """The flat rows -- the spare's once the layer was forgotten
-                (:meth:`_live_flat`) -- and the net of each.
-
-                Returns
-                -------
-                tuple
-                    ``(x, y, sizes, nets)``.
-                """
-                rows = flat if spare is None or _alive(flat) else spare
-                x, y, sizes, _off = rows._host_row_vertices()  # noqa: SLF001
-                return x, y, sizes, labels
-
-            return flat_rings
-        lo, hi = self._copies["cbounds"][k], self._copies["cbounds"][k + 1]
-        stream = self._copies["streams"].reader(k)
-        comp = _column(self._copies["comp"][lo:hi])
-        remap = self._net_remap
-
-        def copy_rings():
-            """The layer's copies, expanded now, and the net of each.
-
-            Returns
-            -------
-            tuple
-                ``(x, y, sizes, nets)``.
-            """
-            nets = comp if remap is None else _kernel.port_p5_gather(host(remap), host(comp))
-            return (*stream(), nets)
-
-        return copy_rings
+        return _kernel._connect_answer(self, k)
 
     def _empty_nets(self, k):
         """The ``nets`` answer of a registered layer that holds no row.
@@ -962,11 +847,12 @@ class Connectivity(_bodies.Connectivity):
             and no net-frame table -- what the extraction would answer
             for it, without running the extraction.
         """
-        out = self._layers[k].select(np.zeros(0, dtype=np.int64))
-        out._net = np.zeros(0, dtype=np.int64)
+        out = _kernel._connect_select(self._layers[k], empty=True)
+        out._net = _kernel.facade_sequence(0, _native=True)
         out._net_frame = None
         return out
 
+    @_kernel._session_command
     def nets(self, layer):
         """The layer's rows, every one carrying its net id.
 
@@ -999,7 +885,7 @@ class Connectivity(_bodies.Connectivity):
         changes no area, no perimeter and no check.
         """
         k = self._index_of(layer, "nets")
-        if self._labels is None and _holds_no_rows(self._layers[k]):
+        if _kernel._connect_pending(self) and _holds_no_rows(self._layers[k]):
             # AN EMPTY LAYER HAS NO NETS TO ASK FOR: its answer is empty
             # whatever the other layers connect, so the extraction waits
             # for a query that needs it (the IHP deck asks the well nets
@@ -1007,7 +893,7 @@ class Connectivity(_bodies.Connectivity):
             # for an empty answer).
             return self._empty_nets(k)
         self._ensure_extracted()
-        if self._deep and k in self._torn:
+        if self._deep and self._is_torn(k):
             # THE FORK: a stored row of this layer takes different nets
             # in different placements, so the answer is the layer's
             # COPIES in their resolution frames, one net each -- the
@@ -1015,11 +901,11 @@ class Connectivity(_bodies.Connectivity):
             from davinci._port_p5_cmds import fork_owner
 
             out = fork_owner(self._layers[k], self._copies, k,
-                             self._labels[k])
+                             _kernel._connect_net_column(self._labels, k))
         else:
             flat = self._live_flat(k)
-            out = flat.select(_kernel.port_p5_components([], [], flat.size)[0])
-            out._net = interface_view(self._labels[k])
+            out = _kernel._connect_select(flat)
+            out._net = _kernel._connect_net_column(self._labels, k)
         # THE NET FRAMES TRAVEL WITH THE IDS (one table per extraction,
         # shared): a deep property-constrained check reads them to tell
         # one net's copies from two images of a lower frame.
@@ -1036,6 +922,7 @@ class Connectivity(_bodies.Connectivity):
                                     self._extraction)
         return out
 
+    @_kernel._session_command
     def __repr__(self):
         """Layers, pairs and whether the nets are extracted.
 
@@ -1047,7 +934,7 @@ class Connectivity(_bodies.Connectivity):
         state = (f"{self._n_nets} nets" if self._labels is not None
                  else "not extracted")
         return (f"<davinci.Connectivity layers={len(self._layers)} "
-                f"pairs={len(self._pairs)} {state}>")
+                f"pairs={self._pair_count()} {state}>")
 
     def _register(self, layer, where):
         """Register polygon handles; keep the established text interface.
@@ -1063,12 +950,10 @@ class Connectivity(_bodies.Connectivity):
             raise TypeError(f"{where} takes polygon or text layers")
         if layer.lay_type.removesuffix("_ref") == "text":
             return self._register_text(layer, where)
-        known = self._index.get(id(layer))
-        if known is not None and self._layers[known] is layer:
+        known = _kernel._connect_index(self, layer)
+        if known is not None:
             return known
-        self._layers.append(layer)
-        self._index[id(layer)] = len(self._layers) - 1
-        return len(self._layers) - 1
+        return self._append_layer(layer, layer)
 
     def _register_text(self, layer, where):
         """Place label points and build their marker rings in C++.
@@ -1078,24 +963,17 @@ class Connectivity(_bodies.Connectivity):
         int
             Text layer registration index.
         """
-        from davinci.placement import layout_tree, _memory_box_bytes
         from davinci.cpproute import _polygon_layer
 
-        known = self._index.get(id(layer))
+        known = self._find_layer(layer)
         if known is not None:
             return known
         labels = layer.text_array
-        n = len(labels.x)
-        indices = _kernel.port_p5_components([], [], n)[0]
-        _sizes, x, y, source = layout_tree(layer._layout).expand(
-            labels.x, labels.y, indices, _kernel.facade_sequence(n, value=1),
-            labels.cell_trans_id, with_source=True, host=True,
-            threads=1, budget=_memory_box_bytes())
-        boxes = _polygon_layer(layer, *_kernel.port_p5_text_markers(x, y), clean=False)
-        k = len(self._layers)
-        self._layers.append(boxes)
-        self._index[id(layer)] = self._index[id(boxes)] = k
-        self._texts[k] = _kernel.port_p5_take_texts(labels.text, source, own=True)
+        n = len(labels)
+        stream, source = _kernel._connect_text_markers(layer, labels, _kernel.facade_sequence(n, value=1))
+        boxes = _polygon_layer(layer, *stream, clean=False)
+        k = self._append_layer(boxes, layer)
+        self._texts[k] = _kernel._p5_placed_texts(labels, source)
         return k
 
     def _extract(self):
@@ -1106,15 +984,15 @@ class Connectivity(_bodies.Connectivity):
         None
             The labels and extraction metadata are installed.
         """
-        from davinci import cpproute, cppnets
+        from davinci import cpproute
         from davinci._port_p5_cmds import threads as resolve_threads
 
         if self._any_deep():
             return self._extract_native_deep()
-        flats = [cpproute.rows_for_nets(layer).as_flat() for layer in self._layers]  # loop-ok: layers
-        streams = [flat._host_row_vertices()[:3] for flat in flats]  # loop-ok: layers
+        flats, streams = _kernel._connect_flat_inputs(self._layers)
         try:
-            self._labels, self._n_nets = cppnets.flat_labels(streams, self._pairs, int(resolve_threads()))
+            self._labels, self._n_nets = _kernel._connect_flat_labels(
+                streams, _kernel._stack_declarations(self), int(resolve_threads()))
         except OverflowError as exc:
             cpproute._FALLEN["nets"] += 1
             raise OverflowError(
@@ -1123,7 +1001,6 @@ class Connectivity(_bodies.Connectivity):
         self._join_globals()
         self._join_names()
         self._keep_flat(flats)
-        self._labels = _columns(self._labels)
         cpproute.count_route("nets")
 
     def _extract_native_deep(self):
@@ -1134,19 +1011,7 @@ class Connectivity(_bodies.Connectivity):
         None
             Per-copy and stored-row labels are installed.
         """
-        pairs = set(self._pairs) | {(k, k) for k in range(len(self._layers))}  # loop-ok: layers
-        got = self._deep_cpp(pairs)
-        self._labels, self._n_nets, self._copies = got
-        self._cpp = "deep"
-        bounds, torn = self._copies["bounds"], self._copies["torn"]
-        self._torn = {k for k in range(len(self._layers))  # loop-ok: layers
-                      if len(_kernel.port_p5_nonzero(torn[int(bounds[k]):int(bounds[k + 1])]))}
-        self._flat = list(self._layers)
-        self._deep = True
-        self._net_frame = self._copies["net_frame"]
-        self._join_globals()
-        self._join_names()
-        self._labels = _columns(self._labels)
+        _kernel._connect_extract_deep(self)
 
     def _join_globals(self):
         """Join global net columns with the compiled forest.
@@ -1156,12 +1021,7 @@ class Connectivity(_bodies.Connectivity):
         None
             Labels and the composed remap are updated.
         """
-        if not self._globals or not self._labels:
-            return
-        groups = [[host(self._labels[k]) for k in sorted(members)]  # loop-ok: layers
-                  for _name, members in sorted(self._globals.items())]  # loop-ok: declarations
-        remap = _kernel.port_p5_join_columns(self._n_nets, groups)
-        self._native_remap(remap)
+        _kernel._connect_join_globals(self)
 
     def _join_names(self):
         """Join label names, globs, and explicit name lists in C++.
@@ -1171,13 +1031,7 @@ class Connectivity(_bodies.Connectivity):
         None
             Name joins rewrite complete net columns.
         """
-        if not (self._implicit or self._explicit) or not self._texts:
-            return
-        columns = [(strings, host(self._labels[k]))  # loop-ok: text layers
-                   for k, strings in sorted(self._texts.items())]
-        remap = _kernel.port_p5_name_remap(
-            self._n_nets, columns, self._implicit, self._explicit, str(getattr(self._layout, "top_cell", "") or ""))
-        self._native_remap(remap)
+        _kernel._connect_join_names(self)
 
     def _native_remap(self, remap):
         """Apply a compiled net-id remap to each layer buffer.
@@ -1187,11 +1041,7 @@ class Connectivity(_bodies.Connectivity):
         None
             The extraction's labels and composed mapping are rewritten.
         """
-        self._net_remap = _column(remap if self._net_remap is None else
-                                  _kernel.port_p5_gather(remap, host(self._net_remap)))
-        self._labels = [_kernel.port_p5_gather(remap, host(lab)) for lab in self._labels]  # loop-ok: layers
-        if self._copies is not None:
-            self._copies["_native_remap"] = self._net_remap
+        _kernel._connect_remap(self, remap)
 
     def _native_stream(self, k):
         """Read a registered layer's flat copies and their net ids.
@@ -1220,6 +1070,7 @@ class Connectivity(_bodies.Connectivity):
             self._merged[key] = got
         return got
 
+    @_kernel._session_command
     def antenna_check(self, gate, metal, ratio, *diodes):
         """Check complete net columns with compiled exact comparisons.
 
@@ -1262,7 +1113,7 @@ class Connectivity(_bodies.Connectivity):
         out = CppLayer.born("polygon", m.layer, _kernel.Region.from_rings(_key(m.layer), *stream, merge=False))
         out._net = interface_view(ring_net)
         out._net_frame = self._net_frame
-        values = _kernel.port_p5_antenna_values(ratio, gt, mt, dt, int(self._layout.dbu))
+        values = _kernel._p5_antenna_table(ratio, gt, mt, dt, int(self._layout.dbu))
         out._props = antenna_props(values, out._net)
         cpproute.count_route("antenna_check")
         return out
@@ -1366,7 +1217,7 @@ class Connectivity(_bodies.Connectivity):
                    if perimeter else None)
             if got is None:
                 got = self._native_geometry(layer, perimeter)[2:]
-        self._merged[key] = _columns(got)
+        self._merged[key] = got
         return got
 
     def _native_primary(self, layer, perimeter=False):
@@ -1411,14 +1262,12 @@ class Connectivity(_bodies.Connectivity):
 
         if not written and (into is None or into._props is None):
             return None
-        # the store is native (davinci.props): its columns are written
-        # through put(), never through the read-only _cols / _kinds views
         out = into._props.copy() if into is not None and into._props is not None else Props(size)
         for name, column in written.items():  # loop-ok: properties
-            out.put(name, column)
+            _kernel._p5_put_written(out, name, column)
         return out
 
-    def _native_program(self, program, primary, secondary, variables):
+    def _native_program(self, program, primary, secondary, variables, *, _retain_skip=False):
         """Provide per-net totals to the compiled expression evaluator.
 
         Returns
@@ -1434,11 +1283,13 @@ class Connectivity(_bodies.Connectivity):
 
         try:
             written, skipped = _kernel.port_p5_evaluate_nets(
-                program.tree, net, area, boundary, totals, int(self._layout.dbu), variables)
+                program.tree, net, area, boundary, totals, int(self._layout.dbu), variables,
+                _retain=True, _retain_skip=_retain_skip)
         except ValueError as exc:
             raise ExpressionError(str(exc)) from exc
         return stream, net, written, skipped
 
+    @_kernel._session_command
     def evaluate_nets(self, primary_layer, secondary_layers, expression,
                       variables=None, into=None):
         """Execute a net program and accumulate its output properties in C++.
@@ -1459,7 +1310,8 @@ class Connectivity(_bodies.Connectivity):
         for name, layer in secondary_layers.items():  # loop-ok: layers
             self._index_of(layer, f"evaluate_nets {name!r}")
         self._ensure_extracted()
-        stream, net, written, skipped = self._native_program(program, primary_layer, secondary_layers, variables)
+        stream, net, written, skipped = self._native_program(
+            program, primary_layer, secondary_layers, variables, _retain_skip=True)
         has_skip = len(_kernel.port_p5_nonzero(skipped)) > 0
         if into is not None:
             if has_skip:

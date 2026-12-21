@@ -19,6 +19,7 @@
 #include "port/p6/density.hpp"
 #include "bridge/rings.hpp"
 #include "bridge/window_area.hpp"
+#include "port/p6/density_routed.hpp"
 #include "geometry/topology.hpp"
 #include <algorithm>
 #include <atomic>
@@ -94,7 +95,9 @@ std::vector<int64_t> coverage(api::PolygonSet& s, const bridge::WindowGrid& g) {
         if (a.x!=b.x && a.y!=b.y) rect=false;
     }
     std::vector<int64_t> out;
-    if (rect && bridge::window_twice_areas(s,g,out)) return out;
+    // An installed math router may sum overlapping windows from cells (density_routed.hpp:
+    // exact by construction, else false and the scan below as before).
+    if (rect && (routed_window_twice_areas(s,g,out) || bridge::window_twice_areas(s,g,out))) return out;
     if (!rect) {
         std::vector<int64_t> straight, sloped;
         std::vector<uint8_t> bent(data.paths.size(),0);
@@ -121,7 +124,9 @@ std::vector<int64_t> coverage(api::PolygonSet& s, const bridge::WindowGrid& g) {
                 std::vector<uint8_t> skip(data.paths.size());
                 for (size_t k=0;k<data.paths.size();++k)
                     skip[k]=bent[geometry::topology::normalize_owner_index(data.owner_idx[k],data.paths.size(),k)];
-                if (!bridge::window_twice_areas(s,g,av,&skip)) av.clear();            }
+                if (!routed_window_twice_areas(s,g,av,&skip) && !bridge::window_twice_areas(s,g,av,&skip))
+                    av.clear();
+            }
             if (av.empty()) {
                 ++straight_copies;
                 auto a=bridge::select_polygons(s,straight.data(),straight.size());
@@ -222,6 +227,35 @@ DensityResult density(api::PolygonSet& input, api::PolygonSet* boundary, const D
     }
     result.windows=boxes(input.get_data().layer_key,std::move(paths)); return result;
 }
+std::vector<hierarchy::TypedSpan> take_box_columns(std::vector<int64_t>& boxes) {
+    auto owner = std::make_shared<std::vector<int64_t>>(std::move(boxes));
+    const size_t count = owner->size() / 4;
+    std::vector<hierarchy::TypedSpan> result;
+    result.reserve(4);
+    for (size_t field = 0; field < 4; ++field) {
+        result.push_back(hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(
+            owner, std::span(*owner).subspan(field * count, count)));
+    }
+    return result;
+}
+
+size_t note_width(const std::vector<std::string>& lines) {
+    const auto longest = std::max_element(lines.begin(), lines.end(),
+        [](const auto& left, const auto& right) { return left.size() < right.size(); });
+    return longest == lines.end() ? 1 : std::max<size_t>(1, longest->size());
+}
+
+void write_note_grid(const std::vector<std::string>& lines, size_t width, uint32_t* grid) {
+    // The density formatter emits ASCII. NumPy Unicode slots hold padded UCS-4.
+#pragma omp parallel for schedule(static) if(lines.size() >= 8192)
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const auto& line = lines[i];
+        auto* slot = grid + i * width;
+        auto* tail = std::copy(line.begin(), line.end(), slot);
+        std::fill(tail, slot + width, 0);
+    }
+}
+
 std::vector<uint64_t> stats(bool reset) {
     return {reset?scans.exchange(0):scans.load(), reset?straight_copies.exchange(0):straight_copies.load()};
 }

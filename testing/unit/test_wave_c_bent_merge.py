@@ -156,8 +156,7 @@ CROSSINGS = ("the exact merge rounds where two sloped edges cross differently fr
 
 
 @pytest.mark.parametrize("angle", [20.535980017, 33.3, 45.0])
-@pytest.mark.parametrize("contact", ["edge",
-                                     pytest.param("overlap", marks=pytest.mark.xfail(strict=True, reason=CROSSINGS))])
+@pytest.mark.parametrize("contact", ["edge", "overlap"])
 def test_curved_twins_are_the_references_merge(tmp_path, angle, contact):
     """Curved images (many short sloped edges) meeting or overlapping under arbitrary angles: KLayout deep's area and
     polygons exactly, no tolerance."""

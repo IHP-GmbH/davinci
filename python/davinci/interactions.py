@@ -21,11 +21,10 @@ not a rewrite: every method is byte-identical to what it was, and it
 reaches ``Layer`` the way the nine mixins beside it already do, so
 ``layer.polygon_interactions_array`` is the same attribute it was.
 
-WHY THESE TEN. They are one subject and not a slice of several: the
+WHY THESE EIGHT. They are one subject and not a slice of several: the
 pair table over stored rings, the lattice pairs an AREF stands for, the
-per-pair realisation frames, the groups those pairs partition into, the
-halo map a distance check walks, and the two cell lookups the partition
-needs. None of them is a DRC command -- they are the map a command
+per-pair realisation frames, the groups those pairs partition into, and
+the halo map a distance check walks. None of them is a DRC command -- they are the map a command
 CONSULTS -- which is why the command-surface gate lists every one of
 them as plumbing rather than as an invented command.
 
@@ -381,41 +380,6 @@ class InteractionMapMixin:
 
             self._groups = BufferTable(interaction_groups(self))
         return self._groups
-
-    def _poly_cell(self, plan):
-        """Owning CELL per stored polygon.
-
-        Parameters
-        ----------
-        plan : dict
-            The flatten plan.
-
-        Returns
-        -------
-        numpy.ndarray
-            int64 cell, indexed like the PolygonArray.
-
-        Notes
-        -----
-        THROUGH ``cell_of``: a polygon carries a VARIANT id, and the two
-        index spaces have different lengths.
-        """
-        from davinci import _kernel
-
-        return _kernel.p7_take(plan["cell_of"], self._polygon_array.cell_trans_id)
-
-    def _poly_level(self):
-        """Hierarchy level per stored polygon.
-
-        Returns
-        -------
-        numpy.ndarray
-            int64 level, indexed like the PolygonArray.
-        """
-        from davinci import _kernel
-
-        plan = self._flatten_plan()
-        return _kernel.p7_take(plan["level"], self._poly_cell(plan))
 
 
 def _no_map(layer, what):

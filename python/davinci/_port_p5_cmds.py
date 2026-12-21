@@ -91,82 +91,6 @@ def host(column):
     return column
 
 
-def pairs_to_csr(pid_1, pid_2, n):
-    """Validate and cast sorted pairs in C++.
-
-    Returns
-    -------
-    tuple
-        CSR offsets and the original second endpoint buffer.
-    """
-    return _kernel.port_p5_pairs_ptr(host(pid_1), host(pid_2), n), pid_2
-
-
-def connected_labels(pid_1, pid_2, n, device=None):
-    """Run the net join's union-find over a complete edge list.
-
-    Parameters
-    ----------
-    pid_1, pid_2 : numpy.ndarray
-        The edges' endpoints.
-    n : int
-        The node count.
-    device : object, optional
-        Accepted for the callers that still pass it; the labels are always
-        built on the host.
-
-    Returns
-    -------
-    numpy.ndarray
-        Dense component labels.
-    """
-    del device
-    labels, _count = _kernel.port_p5_components(host(pid_1), host(pid_2), n)
-    return labels
-
-
-def group_csr(labels, groups):
-    """Stable compiled counting sort of nodes by group.
-
-    Returns
-    -------
-    tuple
-        Group offsets and members, NumPy columns.
-    """
-    ptr, members = _kernel.port_p5_group_csr(host(labels), groups)
-    return ptr, members
-
-
-def segment_min(ptr, values):
-    """Reduce each CSR segment to its minimum in C++.
-
-    Returns
-    -------
-    numpy.ndarray
-        One value per segment, preserving the input dtype.
-    """
-    import numpy as np
-
-    dtype = host(values).dtype
-    result = _kernel.port_p5_segment(host(ptr), host(values), False, int(np.iinfo(dtype).max))
-    return result.astype(dtype, copy=False)
-
-
-def segment_max(ptr, values):
-    """Reduce each CSR segment to its maximum in C++.
-
-    Returns
-    -------
-    numpy.ndarray
-        One value per segment, preserving the input dtype.
-    """
-    import numpy as np
-
-    dtype = host(values).dtype
-    result = _kernel.port_p5_segment(host(ptr), host(values), True, int(np.iinfo(dtype).min))
-    return result.astype(dtype, copy=False)
-
-
 def dominator_tree(par, chi, n, root, level):
     """Build a placement DAG's dominator tree in C++.
 
@@ -195,39 +119,6 @@ def plan_dominators(plan):
                              plan["top"], plan["level"])
         plan["_dominators"] = got
     return got
-
-
-def lca2(a, b, idom, depth):
-    """Find common dominators for complete columns of cell pairs.
-
-    Returns
-    -------
-    numpy.ndarray
-        One common dominator per pair.
-    """
-    return _kernel.port_p5_lca(host(a), host(b), host(idom), host(depth))
-
-
-def group_dominator(group_ptr, cells, idom, depth):
-    """Reduce member cells to one common dominator per group.
-
-    Returns
-    -------
-    numpy.ndarray
-        One cell per group.
-    """
-    return _kernel.port_p5_group_dominators(host(group_ptr), host(cells), host(idom), host(depth))
-
-
-def combine_dominators(gid, cells, groups, idom, depth):
-    """Combine additional group constraints in C++.
-
-    Returns
-    -------
-    numpy.ndarray
-        One cell per group.
-    """
-    return _kernel.port_p5_combine_dominators(host(gid), host(cells), groups, host(idom), host(depth))
 
 
 def single_interaction_group(pid_1, pid_2, n, level=None, cell=None,
@@ -273,42 +164,6 @@ class Mixin:
         netter = default_for(self.layout) if connectivity is None else connectivity
         return netter.nets(self)
 
-    def merged(self, *overlap, **keywords):
-        """Merge an extracted net region from the rings its extraction holds.
-
-        Returns
-        -------
-        Layer
-            Merged native rings and their original extraction's net labels.
-        """
-        from davinci import cppnets
-        from davinci.cpproute import CppLayer, _key
-
-        registered = cppnets.net_region(self)
-        if registered is None or keywords or len(overlap) > 1 or \
-                (overlap and overlap[0] != 1) or self._props is not None:
-            return super().merged(*overlap, **keywords)
-        got = registered.merged(_key(self))
-        if got is None:
-            return super().merged(*overlap, **keywords)
-        region, labels = got
-        out = CppLayer.born("polygon", self, region)
-        out._net, out._net_frame = interface_view(labels), self._net_frame
-        labels = column(labels)
-
-        def rings():
-            """Expose the merged region to subsequent native net checks.
-
-            Returns
-            -------
-            tuple
-                Ring stream and labels.
-            """
-            return *region.rings(), host(labels)
-
-        cppnets.register_answer(out, rings, registered.origin)
-        return out
-
     def merge_interaction_groups(self, select=None, overlap=1):
         """Run the native group lift and grouped union.
 
@@ -329,45 +184,6 @@ class Mixin:
         return {name: interface_view(value) for name, value in got.items()}  # loop-ok: columns
 
 
-def host_ring_areas(x, y, sizes):
-    """Measure a whole ring column with exact compiled products.
-
-    Returns
-    -------
-    array
-        Integer area per ring.
-    """
-    return _kernel.port_p5_ring_areas(host(x), host(y), host(sizes))
-
-
-def host_antenna_verdict(ratio, gate, metal, diodes, dbu):
-    """Decide exact antenna comparisons in C++.
-
-    Returns
-    -------
-    array
-        Boolean per net.
-    """
-    return _kernel.port_p5_antenna_verdict(
-        ratio, (host(gate[0]), host(gate[1]), *gate[2:]),
-        (host(metal[0]), host(metal[1]), *metal[2:]),
-        [(host(area), factor) for area, factor in diodes], dbu)  # loop-ok: args
-
-
-def antenna_values(ratio, gate, metal, diodes, dbu, selected=None):
-    """Compute report values from per-net totals in C++.
-
-    Returns
-    -------
-    dict
-        Value and presence columns, keyed by property name.
-    """
-    return _kernel.port_p5_antenna_values(
-        ratio, (host(gate[0]), host(gate[1]), *gate[2:]),
-        (host(metal[0]), host(metal[1]), *metal[2:]),
-        [(host(area), factor) for area, factor in diodes], dbu, host(selected))  # loop-ok: args
-
-
 def fork_owner(layer, copies, k, net):
     """Wrap a torn layer's native copies in their top-cell frame.
 
@@ -380,16 +196,20 @@ def fork_owner(layer, copies, k, net):
     from davinci.arrays.polygon import PolygonArray
     from davinci.layer import Layer
 
-    x, y, sizes = copies["streams"][k]
+    stream = copies["streams"][k]
+    native = isinstance(net, _kernel._PinnedColumn)
+    x, y, sizes = _kernel._connect_stream_columns(stream) if native else stream
     plan = copies["plan"]
     variant = int(plan["ident"][int(plan["top"])])
-    columns = PolygonArray(_kernel.facade_sequence(len(sizes), "uint32", variant),
+    columns = PolygonArray(_kernel.facade_sequence(len(sizes), "uint32", variant,
+                                                   _native=isinstance(net, _kernel._PinnedColumn)),
+                           _kernel.facade_column(sizes, "uint32", _native=True) if native else
                            np.asarray(sizes, dtype=np.uint32))
     out = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
                               polygon_array=columns, layout=layer._layout)
     out._deep_rows = out._in_cells = True
     out._register(layer._layout.store, is_original=False)
-    out._net, out._raw = interface_view(net), layer._raw
+    out._net, out._raw = net if native else interface_view(net), layer._raw
     return out
 
 
@@ -498,6 +318,8 @@ def antenna_props(values, net, keys=None):
     Props
         Final output columns, gathered and blanked by the binding.
     """
+    if type(values) is _kernel._P5AntennaTable:
+        return values.properties(net, keys)
     from davinci.props import Props
 
     out = Props(len(net))
@@ -534,7 +356,7 @@ def interaction_map(layer, halo, side=None):
             return None
         return _kernel.port_p5_interaction_map(
             hier, rows, top, halo, threads=1,
-            placements=_cpphier_tables.placement_table(core, hier), side=host(side))
+            placements=_cpphier_tables.placement_table(core, hier), side=host(side), _native_frames=True)
     except (AttributeError, ValueError):
         return None
 
@@ -553,7 +375,7 @@ def _retained_interaction_map(layer, halo, side):
     x, y, sizes, _offsets = layer._host_row_vertices()
     return _kernel.port_p5_retained_interaction_map(
         plan, x, y, sizes, layer.polygon_array.cell_trans_id,
-        halo, threads=threads(), side=host(side), original_array_ids=not halo and side is None)
+        halo, threads=threads(), side=host(side), original_array_ids=not halo and side is None, _native_frames=True)
 
 
 def interaction_groups(layer):
@@ -569,7 +391,7 @@ def interaction_groups(layer):
     ia = layer.find_polygon_interactions()
     plan = host_plan(layer._layout)
     idom, depth = plan_dominators(plan)
-    cells = _kernel.port_p5_gather(plan["cell_of"], layer.polygon_array.cell_trans_id)
+    cells = _kernel.port_p5_gather(plan["cell_of"], layer.polygon_array.cell_trans_id, _retain=True)
     groups = single_interaction_group(
         host(ia.pid_1), host(ia.pid_2), layer.size, cell=cells, top=plan["top"], cell_level=plan["level"], idom=idom, depth=depth)
     lat = layer.lattice_interactions_array
@@ -604,16 +426,17 @@ def merge_interaction_groups(layer, select=None, overlap=1):
     plan = host_plan(layer._layout)
     selected = _group_selection(select, len(groups["group_ptr"]) - 1)
     x, y, sizes, _offsets = layer._host_row_vertices()
+    width = x.dtype
     x, y, sizes, pid = _kernel.port_p5_lift_groups(
         plan, x, y, sizes, layer.polygon_array.cell_trans_id,
-        host(groups["group_of"]), host(groups["top_cell"]), selected, threads=threads())
+        groups["group_of"], groups["top_cell"], selected, threads=threads(), _retain=True)
     result = _kernel.port_p5_merge_groups(
-        x, y, sizes, pid, host(groups["group_of"]), host(groups["top_cell"]), plan["ident"],
+        x, y, sizes, pid, groups["group_of"], groups["top_cell"], plan["ident"],
         selected, overlap=int(overlap), threads=threads())
     if result is None:
         return None
-    result["x"] = result["x"].astype(x.dtype, copy=False)
-    result["y"] = result["y"].astype(y.dtype, copy=False)
+    # The merged rings at the layer's width (the column itself when already there; narrowed natively, checked).
+    result["x"], result["y"], _sizes = _kernel.frame_run_width((result["x"], result["y"], result["sizes"]), width)
     return result
 
 
@@ -678,64 +501,6 @@ def stack_labels(counts, edges):
     return _kernel.port_p5_stack_labels(counts, tuple(edges))
 
 
-def ring_areas(x, y, sizes):
-    """Measure host rings natively.
-
-    Returns
-    -------
-    numpy.ndarray
-        Integer area per ring.
-    """
-    return _kernel.port_p5_ring_areas(x, y, sizes)
-
-
-def net_areas(areas, net, n_nets):
-    """Sum host ring areas into exact native net totals.
-
-    Returns
-    -------
-    numpy.ndarray
-        Integer area per net.
-    """
-    return _kernel.port_p5_carry_totals(areas, net, n_nets)
-
-
-def net_totals(x, y, sizes, net, n_nets, where, perimeter=True):
-    """Measure host net geometry through the compiled merge.
-
-    Parameters
-    ----------
-    where : str
-        The command; kept for the callers' signature (the compiled merge
-        names its own refusals).
-
-    Returns
-    -------
-    tuple
-        Exact integer area and rounded contour length per net.
-    """
-    del where
-    return _kernel.port_p5_net_geometry(
-        x, y, sizes, net, n_nets, bool(perimeter), geometry=False)[2:]
-
-
-def antenna_verdict(ratio, gate, metal, diodes, dbu, where="antenna_check"):
-    """Compare host net columns natively.
-
-    Parameters
-    ----------
-    where : str, optional
-        The command; kept for the callers' signature.
-
-    Returns
-    -------
-    numpy.ndarray
-        Boolean violation per net.
-    """
-    del where
-    return host_antenna_verdict(ratio, gate, metal, diodes, dbu)
-
-
 def threads():
     """Read the current native team size and the caller's thread ceiling.
 
@@ -757,7 +522,6 @@ def attributed_rows(layer):
     tuple or None
         Vertex, size and variant columns; None without host attribution.
     """
-    import numpy as np
     from davinci import flatness
     from davinci.placement import host_plan
 
@@ -773,9 +537,9 @@ def attributed_rows(layer):
         if column is None:
             return None
         rows = layer._index_ref
-        variant = (np.asarray(column, dtype=np.int64) if rows is None else
+        variant = (_kernel.port_netstack_int64(column, name="variant") if rows is None else
                    _kernel.port_p5_gather(host(column), host(rows)))
-    return x, y, np.asarray(sizes, dtype=np.int64), variant
+    return x, y, _kernel.port_netstack_int64(sizes, name="sizes"), variant
 
 
 def component_totals(copies, k, n_comp, comp, perimeter=True):
@@ -804,7 +568,14 @@ def component_totals(copies, k, n_comp, comp, perimeter=True):
     """
     del comp
     lo, hi = copies["cbounds"][k:k + 2]
-    stream = copies["streams"][k]
+    # The copies are swept once here and not kept: a layer measured for an
+    # ``antenna_check`` alone (the IHP antenna deck's contacts, 70.9 M placed
+    # rings on basilisk) would otherwise stay expanded until the next
+    # extension drops it, 2.8 GB that nothing reads. A layer already held
+    # (the newest layer of a growing stack, kept by its extension) is read
+    # as held.
+    streams = copies["streams"]
+    stream = streams.stream_once(k) if hasattr(streams, "stream_once") else streams[k]
     labels = host(copies["comp"])[lo:hi]
     rename = copies.get("_native_remap")
     if rename is not None:

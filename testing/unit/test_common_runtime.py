@@ -50,10 +50,10 @@ def keep_ceiling():
 def keep_setup():
     """Restore every setting used by the fake-machine table."""
     before = (settings.device, settings.threads, settings.max_threads,
-              settings.max_memory_gb)
+              settings.max_memory_gb, settings.gpu)
     yield
     settings.device, settings.threads = before[:2]
-    settings.max_threads, settings.max_memory_gb = before[2:]
+    settings.max_threads, settings.max_memory_gb, settings.gpu = before[2:]
 
 
 FAKE_MACHINES = [
@@ -81,6 +81,7 @@ def test_fake_machine_decisions(keep_setup, monkeypatch, cores, idle, threads,
                                 device, want_threads, want_reserve):
     """One deterministic table drives every run-setup decision."""
     settings.device = device
+    settings.gpu = "auto"
     settings.threads = threads
     settings.max_threads = max_threads
     settings.max_memory_gb = max_memory_gb
@@ -93,11 +94,23 @@ def test_fake_machine_decisions(keep_setup, monkeypatch, cores, idle, threads,
     monkeypatch.setattr(C, "_RUN_SETUP_LOGGED", False)
     setup = C.run_setup()
     assert setup["threads"] == C.resolve_threads()
-    assert setup == {"device": "cpu" if device == "auto" else device,
+    # rulings 8 and 8b: "auto" may use the GPU, so the setup says "auto", not the host
+    assert setup == {"device": device,
                      "threads": C.resolve_threads(), "max_threads": max_threads,
                      "max_memory_gb": max_memory_gb,
                      "machine_cores": cores, "usable_cores": cores, "idle_cores": idle,
                      "reserve_cores": want_reserve}
+
+
+@pytest.mark.parametrize("device,gpu,said", [
+    ("auto", "auto", "auto"), ("auto", "on", "auto"), ("gpu", "auto", "gpu"),
+    ("auto", "off", "cpu"), ("gpu", "off", "cpu"), ("cpu", "on", "cpu")])
+def test_the_setup_names_the_device_policy(keep_setup, monkeypatch, device, gpu, said):
+    """``"cpu"`` whenever the device word or the gpu switch keeps the run on the host."""
+    settings.device = device
+    settings.gpu = gpu
+    monkeypatch.setattr(C, "_RUN_SETUP_LOGGED", False)
+    assert C.run_setup()["device"] == said
 
 
 def test_public_run_setup_logs_once(keep_setup, monkeypatch, caplog):
@@ -105,6 +118,7 @@ def test_public_run_setup_logs_once(keep_setup, monkeypatch, caplog):
     import davinci
 
     settings.device = "auto"
+    settings.gpu = "off"
     settings.threads = None
     settings.max_threads = 2
     settings.max_memory_gb = 3.0
@@ -187,20 +201,10 @@ class TestFreeBytes:
         path : str
             What ``/proc/self/cgroup`` should report.
         """
-        real_open = open
-        base = str(root / "sys" / "fs" / "cgroup")
-
-        def fake_open(name, *args, **kwargs):
-            text = str(name)
-            if text == "/proc/self/cgroup":
-                import io
-                return io.StringIO(f"0::{path}\n")
-            if text.startswith("/sys/fs/cgroup"):
-                return real_open(text.replace("/sys/fs/cgroup", base, 1),
-                                 *args, **kwargs)
-            return real_open(name, *args, **kwargs)
-
-        monkeypatch.setattr("builtins.open", fake_open)
+        member = root / "proc" / "self" / "cgroup"
+        member.parent.mkdir(parents=True)
+        member.write_text(f"0::{path}\n")
+        monkeypatch.setattr(_kernel, "_resource_fs_root", bytes(root))
 
     def test_it_survives_settings_being_unimportable(self, monkeypatch):
         """The reading must be usable when loaded outside the package.

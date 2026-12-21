@@ -80,6 +80,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -133,6 +134,8 @@ public:
     // so a view of its data stays valid; the vector object returned is
     // valid until the next release_index().
     const std::vector<Box>& row_boxes() const;
+    // The allocation stays at the same address when release_index moves the vector.
+    std::span<const Box> box_span() const;
     // What a row is: kRect an axis-parallel rectangle of positive area;
     // kPlain a simple polygon of positive area that is not one (it must
     // touch nothing); kZeroArea a row the merged layer does not hold;

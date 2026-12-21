@@ -14,77 +14,11 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+from cython.operator cimport preincrement
 from libcpp.map cimport map
 from libcpp.utility cimport pair
 from libc.stdint cimport INT64_MAX
 
-cdef extern from "bridge/distance.hpp" namespace "davinci::bridge":
-    cdef cppclass CP4PairColumns "davinci::bridge::PairColumns":
-        CP4PairColumns()
-        void allocate(int64_t, cppbool) except +
-        void* data()
-        void* release()
-        int64_t rows()
-    void p4_net_pairs "davinci::bridge::region_distance_pairs"(
-        CPolygonSet&, CPolygonSet*, CCompareOp, const CP4Options&, cppbool,
-        CP4PairColumns&, const vector[int64_t]*, const vector[int64_t]*,
-        vector[int64_t]*) except + nogil
-
-
-cdef extern from "port/p4/distance.hpp" namespace "davinci::port::p4":
-    vector[int64_t] p4_deep_edge_rows "davinci::port::p4::deep_edge_rows"(
-        const CResolvePlan64&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[int64_t]&, const vector[double]&, const vector[double]&,
-        const vector[int64_t]&, const vector[int64_t]&, uint64_t) except + nogil
-    cdef cppclass CP4NetRings "davinci::port::p4::NetRings":
-        vector[int64_t] x, y, sizes, labels
-    vector[int64_t] p4_local_net_scope "davinci::port::p4::local_net_scope"(
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&) except + nogil
-    cppbool p4_row_net_frames "davinci::port::p4::row_net_frames"(
-        const CResolvePlan64&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&,
-        vector[int64_t]&) except + nogil
-    unique_ptr[CPolygonSet] p4_merge_net_rings "davinci::port::p4::merge_net_rings"(
-        uint32_t, const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[int64_t]&, vector[int64_t]&) except + nogil
-    int64_t p4_net_merge_calls "davinci::port::p4::net_merge_calls"()
-    int64_t p4_projection_frame_count "davinci::port::p4::projection_frame_count"()
-    CP4NetRings p4_local_net_rings "davinci::port::p4::local_net_rings"(
-        const CResolvePlan64&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&,
-        const vector[double]&, const vector[double]&, const vector[int64_t]&,
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&,
-        uint64_t, cppbool, int64_t, int64_t) except + nogil
-    vector[int64_t] p4_expression "davinci::port::p4::expression"(
-        CPolygonSet&, CPolygonSet*, CP4Options, int64_t, int64_t,
-        cppbool, cppbool, cppbool, const vector[int64_t]&, const vector[int64_t]&) except + nogil
-    vector[int64_t] p4_distance_rows "davinci::port::p4::distance_rows"(
-        const int64_t*, int64_t, int64_t, int64_t, cppbool) except + nogil
-    vector[int64_t] p4_edge_expression "davinci::port::p4::edge_expression"(
-        CEdgeSet&, CEdgeSet*, CP4Options, int64_t, int64_t, cppbool, cppbool) except + nogil
-    cppbool p4_top_net_labels "davinci::port::p4::top_net_labels"(
-        const vector[int64_t]&, const vector[int64_t]&, int64_t) except + nogil
-    cppbool p4_singleton_net_labels "davinci::port::p4::singleton_net_labels"(
-        const vector[int64_t]&, const vector[int64_t]&, const vector[int64_t]&) except + nogil
-
-cdef extern from "checks/distance_checks.hpp" namespace "davinci::checks":
-    cdef cppclass CP4Options "davinci::checks::CheckOptions":
-        CP4Options()
-        CFacingSide subject_faces
-        CFacingSide partner_faces
-        int pool
-        double rule_dbu
-        cppbool different_polygons
-        CMetric metric
-        double angle_limit_deg
-        CZeroDistance zero_distance
-        int64_t min_proj_dbu
-        int64_t max_proj_dbu
-        cppbool with_shielding
-        cppbool whole_edges
-        unsigned int rect_modes
-        CNetMatch net_match
 
 cdef CP4Options _p4_options(object plan):
     cdef CP4Options out
@@ -104,169 +38,50 @@ cdef CP4Options _p4_options(object plan):
     return out
 
 
-cdef CResolvePlan64 _p4_projection_plan(dict plan, list keep):
-    """Bind placement columns, retaining their views for the compiled call."""
-    cdef int64_t dummy = 0
-    cdef CResolvePlan64 p
-    p.n_cells = int(plan["n_cells"])
-    p.top = int(plan["top"])
-    p.n_single = len(plan["s_parent"])
-    p.s_parent = _i64_ptr(plan["s_parent"], keep, &dummy)
-    p.s_ref_cell = _i64_ptr(plan["s_ref_cell"], keep, &dummy)
-    p.s_ref_ct = _i64_ptr(plan["s_ref_ct"], keep, &dummy)
-    p.s_dx = _i64_ptr(plan["s_dx"], keep, &dummy)
-    p.s_dy = _i64_ptr(plan["s_dy"], keep, &dummy)
-    p.n_array = len(plan["a_parent"])
-    p.a_parent = _i64_ptr(plan["a_parent"], keep, &dummy)
-    p.a_ref_cell = _i64_ptr(plan["a_ref_cell"], keep, &dummy)
-    p.a_ref_ct = _i64_ptr(plan["a_ref_ct"], keep, &dummy)
-    p.a_x = _i64_ptr(plan["a_x"], keep, &dummy)
-    p.a_y = _i64_ptr(plan["a_y"], keep, &dummy)
-    p.a_cols = _i64_ptr(plan["a_cols"], keep, &dummy)
-    p.a_rows = _i64_ptr(plan["a_rows"], keep, &dummy)
-    p.a_csx = _i64_ptr(plan["a_csx"], keep, &dummy)
-    p.a_csy = _i64_ptr(plan["a_csy"], keep, &dummy)
-    p.a_rsx = _i64_ptr(plan["a_rsx"], keep, &dummy)
-    p.a_rsy = _i64_ptr(plan["a_rsy"], keep, &dummy)
-    return p
+include "_port_p4_nets.pxi"
 
 
-def port_p4_project_edges(dict plan, array, variants, selected, uint64_t budget):
-    """Project directed edge columns through a checked orthogonal placement plan."""
-    from davinci.cpproute import _host
+def port_p4_net_pairs(Region subject, Region partner, plan, subject_nets, partner_nets, bint wide,
+                      *, bint owned=False, int64_t lane_budget=0):
+    """Run a batched distance check and transfer its pair and label allocations.
 
-    cdef vector[int64_t] x1, y1, x2, y2, ids, owners, cells, copies, mirrors, rows
-    cdef vector[double] angles, magnifications
-    _fill64(x1, _host(array.x1))
-    _fill64(y1, _host(array.y1))
-    _fill64(x2, _host(array.x2))
-    _fill64(y2, _host(array.y2))
-    column = _host(variants)
-    if selected is not None:
-        _fill64(ids, _host(selected))
-        column = _p4_take_buffer(column, ids)
-    _fill64(owners, column)
-    _fill64(cells, plan["cell_of"])
-    _fill64(copies, plan["_flat_multiplicity"])
-    _fill64(mirrors, plan["ct_mirror"])
-    cdef const double[::1] av = np.ascontiguousarray(plan["ct_angle"], dtype=np.float64)
-    cdef const double[::1] mv = np.ascontiguousarray(plan["ct_mag"], dtype=np.float64)
-    if av.shape[0]:
-        angles.assign(&av[0], &av[0] + av.shape[0])
-    if mv.shape[0]:
-        magnifications.assign(&mv[0], &mv[0] + mv.shape[0])
-    cdef list keep = []
-    cdef CResolvePlan64 p = _p4_projection_plan(plan, keep)
-    with nogil:
-        rows = p4_deep_edge_rows(p, x1, y1, x2, y2, owners, cells, angles,
-                                 magnifications, mirrors, copies, budget)
-    return _copy64(rows).reshape(-1, 4)
-
-
-def port_p4_local_scope(dict plan, columns, nets, other_columns=None, other_nets=None):
-    """Prove one owner per label over both operands and return scope and stride."""
-    from davinci.cpproute import _host
-
-    cdef vector[int64_t] owners, cells, labels, scope, extra
-    _fill64(owners, _host(columns[3]))
-    _fill64(cells, plan["cell_of"])
-    _fill64(labels, _host(nets))
-    if other_columns is not None:
-        _fill64(extra, _host(other_columns[3]))
-        owners.insert(owners.end(), extra.begin(), extra.end())
-        _fill64(extra, _host(other_nets))
-        labels.insert(labels.end(), extra.begin(), extra.end())
-    with nogil:
-        scope = p4_local_net_scope(owners, cells, labels)
-    return None if scope.size() != 2 else (scope[0], scope[1])
-
-
-def port_p4_row_net_frames(dict plan, columns, nets, frames, other_columns=None, other_nets=None):
-    """Prove one owner and one relative placement for each reused net label."""
-    from davinci.cpproute import _host
-
-    cdef vector[int64_t] owners, cells, labels, resolved, copies, extra, result
-    _fill64(owners, _host(columns[3]))
-    _fill64(labels, _host(nets))
-    if other_columns is not None:
-        _fill64(extra, _host(other_columns[3]))
-        owners.insert(owners.end(), extra.begin(), extra.end())
-        _fill64(extra, _host(other_nets))
-        labels.insert(labels.end(), extra.begin(), extra.end())
-    _fill64(cells, plan["cell_of"])
-    _fill64(copies, plan["_flat_multiplicity"])
-    _fill64(resolved, _host(frames))
-    cdef list keep = []
-    cdef CResolvePlan64 p = _p4_projection_plan(plan, keep)
-    cdef cppbool valid
-    with nogil:
-        valid = p4_row_net_frames(p, owners, cells, labels, resolved, copies, result)
-    return _copy64(result) if valid else None
-
-
-def port_p4_local_net_rings(dict plan, columns, nets, frames, uint64_t budget, bint narrow=False,
-                          int64_t scope_cell=-1, int64_t label_stride=0):
-    """Project row-local net frames with deterministic shared occurrence labels."""
-    from davinci.cpproute import _host
-
-    x, y, sizes, owners = columns
-    cdef vector[int64_t] vx, vy, counts, owned, labels, resolved, cells, copies, mirrors
-    cdef vector[double] angles, magnifications
-    _fill64(vx, _host(x))
-    _fill64(vy, _host(y))
-    _fill64(counts, _host(sizes))
-    _fill64(owned, _host(owners))
-    _fill64(labels, _host(nets))
-    if frames is not None:
-        _fill64(resolved, _host(frames))
-    _fill64(cells, plan["cell_of"])
-    _fill64(copies, plan["_flat_multiplicity"])
-    _fill64(mirrors, plan["ct_mirror"])
-    cdef const double[::1] av = np.ascontiguousarray(plan["ct_angle"], dtype=np.float64)
-    cdef const double[::1] mv = np.ascontiguousarray(plan["ct_mag"], dtype=np.float64)
-    if av.shape[0]:
-        angles.assign(&av[0], &av[0] + av.shape[0])
-    if mv.shape[0]:
-        magnifications.assign(&mv[0], &mv[0] + mv.shape[0])
-    cdef list keep = []
-    cdef CResolvePlan64 p = _p4_projection_plan(plan, keep)
-    cdef CP4NetRings result
-    with nogil:
-        result = p4_local_net_rings(p, vx, vy, counts, owned, cells, angles,
-            magnifications, mirrors, copies, labels, resolved, budget, narrow, scope_cell, label_stride)
-    return _copy64(result.x), _copy64(result.y), _copy64(result.sizes), _copy64(result.labels)
-
-
-def port_p4_net_pairs(Region subject, Region partner, plan, subject_nets, partner_nets, bint wide):
-    """Run a whole-column check and optionally copy each marker's subject net."""
+    ``lane_budget`` (host bytes, 0: none) offers the check to the device lane, which answers
+    the subjects it can decide under the net constraint and leaves the rest to the CPU kernels;
+    the rows are the CPU kernels' either way.
+    """
     cdef CP4Options opts = _p4_options(plan)
     opts.rule_dbu = plan.d
+    opts.lane_budget_bytes = lane_budget
     cdef CPolygonSet* other = NULL
     cdef CP4PairColumns columns
-    cdef vector[int64_t] mine, theirs, labels
+    cdef vector[int64_t] labels
     cdef vector[int64_t]* copied = &labels if plan.copy_props else NULL
-    _fill64(mine, subject_nets)
+    cdef _P4Words mine = _p4_input(subject_nets), theirs = _P4Words()
     if partner is not None:
         other = partner._impl.get()
-        _fill64(theirs, partner_nets)
+        theirs = _p4_input(partner_nets)
     with nogil:
         p4_net_pairs(subject._impl.get()[0], other, <CCompareOp>0, opts, wide,
-                     columns, &mine, &theirs, copied)
-    return (_owned_columns(columns.release(), columns.rows(), wide),
-            None if copied == NULL else _copy64(labels))
+                     columns, &mine.words, &theirs.words, copied)
+    cdef vector[uint8_t] flags
+    if owned:
+        flags.assign(columns.rows(), bool(plan.symmetric))
+        pairs = _p4_adopt_pairs(columns, flags, wide)
+    else:
+        pairs = _owned_columns(columns.release(), columns.rows(), wide)
+    return pairs, None if copied == NULL else _p4_output(labels, owned)
 
 
-def port_p4_merge_net_rings(uint32_t key, x, y, sizes, nets):
-    """Merge whole ring columns by net while retaining boundaries between labels."""
-    cdef vector[int64_t] vx, vy, counts, labels, polygon_labels
+def port_p4_merge_net_rings(uint32_t key, x, y, sizes, nets, *, bint owned=False):
+    """Merge rings in net order and retain the labels beside the region."""
+    cdef _P4Words vx = _p4_input(x, True), vy = _p4_input(y, True)
+    cdef _P4Words counts = _p4_input(sizes), labels = _p4_input(nets)
+    cdef CP4Coord px = vx.view(), py = vy.view()
+    cdef vector[int64_t] polygon_labels
     cdef unique_ptr[CPolygonSet] region
-    _fill64(vx, x)
-    _fill64(vy, y)
-    _fill64(counts, sizes)
-    _fill64(labels, nets)
     with nogil:
-        region = p4_merge_net_rings(key, vx, vy, counts, labels, polygon_labels)
-    return Region.wrap(move(region), key), _copy64(polygon_labels)
+        region = p4_merge_net_rings(key, px, py, counts.words, labels.words, polygon_labels)
+    return Region.wrap(move(region), key), _p4_output(polygon_labels, owned)
 
 
 def port_p4_net_merge_calls():
@@ -280,90 +95,57 @@ def port_p4_projection_frames():
 
 
 def port_p4_top_nets(nets, frames, int64_t top):
-    """Prove every row's label names a net resolved in the top cell."""
-    cdef vector[int64_t] labels, cells
+    """Prove every used label resolved in the top cell."""
+    cdef _P4Words labels = _p4_input(nets), cells = _p4_input(frames)
     cdef cppbool valid
-    _fill64(labels, nets)
-    _fill64(cells, frames)
     with nogil:
-        valid = p4_top_net_labels(labels, cells, top)
+        valid = p4_top_net_labels(labels.words, cells.words, top)
     return bool(valid)
 
 
 def port_p4_singleton_nets(nets, frames, multiplicity):
-    """Prove each net's resolution cell has exactly one placed occurrence."""
-    cdef vector[int64_t] labels, cells, copies
+    """Prove every used resolution cell has one occurrence."""
+    cdef _P4Words labels = _p4_input(nets), cells = _p4_input(frames), copies = _p4_input(multiplicity)
     cdef cppbool valid
-    _fill64(labels, nets)
-    _fill64(cells, frames)
-    _fill64(copies, multiplicity)
     with nogil:
-        valid = p4_singleton_net_labels(labels, cells, copies)
+        valid = p4_singleton_net_labels(labels.words, cells.words, copies.words)
     return bool(valid)
 
 
-def port_p4_net_columns(layer):
-    """Read row handles and gather a reference's variants in compiled code."""
-    base = layer._refbase()
-    array = layer._polygon_array if base is None else base.polygon_array
-    if array is None or array.cell_trans_id is None:
-        return None
-    owners = array.cell_trans_id
-    owners = np.asarray(owners.cpu() if hasattr(owners, "cpu") else owners)
-    cdef vector[int64_t] rows
-    if base is not None:
-        selected = layer._index_ref
-        _fill64(rows, selected.cpu() if hasattr(selected, "cpu") else selected)
-        owners = _p4_take_buffer(owners, rows)
-    x, y, sizes, _offsets = layer._host_row_vertices()
-    if len(sizes) != len(owners):
-        raise ValueError("net projection: owners must align with stored rows")
-    return x, y, sizes, owners
-
-
 def port_p4_project_net_rings(tree, columns, nets, uint64_t budget):
-    """Project top-resolved net carriers and gather labels by native source row."""
+    """Expand through the placement-tree interface, then gather by its source rows."""
     x, y, sizes, owners = columns
     cdef const int64_t[::1] counts = np.ascontiguousarray(sizes, dtype=np.int64)
-    cdef int64_t n = counts.shape[0], r
-    starts = np.empty(n, dtype=np.int64)
+    starts = np.empty(counts.shape[0], dtype=np.int64)
     cdef int64_t[::1] offsets = starts
-    cdef int64_t at = 0
     with nogil:
-        for r in range(n):
-            if counts[r] < 0 or at > INT64_MAX - counts[r]:
-                raise ValueError("net projection: invalid ring sizes")
-            offsets[r] = at
-            at += counts[r]
+        p5_projection_starts(_p5_words(counts), &offsets[0] if offsets.shape[0] else NULL)
     projected = tree.expand(x, y, starts, sizes, owners, with_source=True,
                             threads=1, budget=budget, host=True)
-    cdef vector[int64_t] rows
-    _fill64(rows, projected[3])
-    return projected[1], projected[2], projected[0], _p4_take_buffer(nets, rows)
+    cdef _P4Words source = _p4_input(projected[3])
+    return projected[1], projected[2], projected[0], _p4_gather_net(nets, source.words, False)
 
 
 def port_p4_expression(Region subject, Region partner, plan,
                        int64_t below, int64_t start, bint mode_or,
-                       bint both_edges, subject_nets=None, partner_nets=None):
+                       bint both_edges, subject_nets=None, partner_nets=None, *, bint owned=False):
     """Evaluate two bounds over the same native edge streams."""
     cdef CP4Options opts = _p4_options(plan)
     cdef CPolygonSet* other = NULL
-    cdef vector[int64_t] out, mine, theirs
+    cdef vector[int64_t] out
     cdef bint copy_props = plan.copy_props
-    if subject_nets is not None:
-        _fill64(mine, subject_nets)
-    if partner_nets is not None:
-        _fill64(theirs, partner_nets)
+    cdef _P4Words mine = _P4Words() if subject_nets is None else _p4_input(subject_nets)
+    cdef _P4Words theirs = _P4Words() if partner_nets is None else _p4_input(partner_nets)
     if partner is not None:
         other = partner._impl.get()
     with nogil:
         out = p4_expression(subject._impl.get()[0], other, opts,
-                            below, start, mode_or, both_edges, copy_props, mine, theirs)
-    return _copy64(out).reshape(-1, 4)
+                            below, start, mode_or, both_edges, copy_props, mine.words, theirs.words)
+    return _p4_edge_output(out, owned)
 
 
 def port_p4_edge_expression(Edges subject, Edges partner, plan,
-                            int64_t below, int64_t start, bint mode_or, bint both_edges):
+                            int64_t below, int64_t start, bint mode_or, bint both_edges, *, bint owned=False):
     """Evaluate edge-collection bounds on one merged native scanner stream."""
     cdef CP4Options opts = _p4_options(plan)
     cdef CEdgeSet* other = NULL
@@ -373,126 +155,161 @@ def port_p4_edge_expression(Edges subject, Edges partner, plan,
     with nogil:
         out = p4_edge_expression(subject._impl.get()[0], other, opts,
                                  below, start, mode_or, both_edges)
-    return _copy64(out).reshape(-1, 4)
+    return _p4_edge_output(out, owned)
 
 
-def port_p4_distance_filter(array, int64_t lo, int64_t hi, bint negate, nets=None, properties=None):
-    """Filter whole pair columns and symmetry in compiled loops."""
-    names = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2")
-    cols = np.ascontiguousarray(tuple(getattr(array, n) for n in names), dtype=np.int64)
-    cdef bint no_symmetry = array.symmetric is None
-    sym = np.empty(0, dtype=np.uint8) if no_symmetry else np.ascontiguousarray(array.symmetric, dtype=np.uint8)
-    cdef const int64_t[:, ::1] values = cols
-    cdef const uint8_t[::1] flags = sym
-    cdef int64_t n = cols.shape[1]
-    cdef int64_t dummy = 0
-    cdef const int64_t* ptr = &values[0, 0] if n else &dummy
-    cdef vector[int64_t] rows
+cdef uint64_t _p4_coordinate_exports = 0
+
+
+def port_p4_pair_exports():
+    """Count explicit coordinate exports from native pair owners."""
+    return _p4_coordinate_exports
+
+
+cdef CP4Coord _p4_coord(object values) except *:
+    """Borrow one normalized column. Its caller retains the array."""
+    cdef const int32_t[::1] narrow
+    cdef const int64_t[::1] wide
+    if values.dtype == np.int32:
+        narrow = values
+        return CP4Coord(&narrow[0] if narrow.shape[0] else NULL, <size_t>narrow.shape[0])
+    wide = values
+    return CP4Coord(&wide[0] if wide.shape[0] else NULL, <size_t>wide.shape[0])
+
+
+cdef class _P4NarrowRing:
+    pass
+
+
+cdef object _p4_raw_coord(vector[int64_t]& values, object dtype):
+    if dtype != np.int32:
+        if dtype == np.int64:
+            return _p2_pin64(values).export().view(dtype)
+        return _p5_take(values).astype(dtype, copy=False)
+    if values.empty():
+        return np.empty(0, dtype=np.int32)
+    cdef _P4NarrowRing owner = _P4NarrowRing.__new__(_P4NarrowRing)
     with nogil:
-        rows = p4_distance_rows(ptr, n, lo, hi, negate)
-    cdef int64_t k = rows.size(), i, c
-    cdef bint wide = np.dtype(array.dtype) == np.dtype("int64")
-    cdef CP4PairColumns result
-    result.allocate(k, wide)
-    cdef int64_t* wide_values = <int64_t*>result.data()
-    cdef int32_t* narrow_values = <int32_t*>result.data()
-    symmetric = np.empty(k, dtype=np.bool_)
-    cdef uint8_t[::1] sy = symmetric.view(np.uint8)
+        p4_narrow_ring(values, owner.values)
+    return _p5_buffer_view(owner, owner.values.data(), owner.values.size(), 4, b"i")
+
+
+def port_p4_pair_polygons(array, distance, layer):
+    """Build the merged region and retain independent raw rings in input order."""
+    from davinci.cpproute import _key
+
+    cdef CP4PairView pairs
+    cdef int64_t enlargement, low, high
+    cdef int64_t[::1] writable
+    cdef size_t c
+    if type(array) is PairRows:
+        width = (<PairRows>array).dtype
+        pairs = (<PairRows>array)._coords.view()
+        enlargement = int(distance)
+    else:
+        source = tuple(getattr(array, name) for name in _PAIR_NAMES)
+        host = tuple(np.asarray(v.cpu() if hasattr(v, "cpu") else v) for v in source)
+        enlargement = int(distance)
+        width = host[0].dtype
+        # Foreign object arrays may run conversion callbacks. Keep the original
+        # left-to-right int64 snapshots in that case.
+        plain = all(not v.dtype.hasobject for v in host)
+        n = np.atleast_1d(host[0]).shape[0]
+        if any(v.ndim > 1 or np.atleast_1d(v).shape[0] != n for v in host):
+            raise ValueError("pair_polygons: eight one-dimensional columns of one length")
+        columns = [np.ascontiguousarray(_coordinate_words(v),
+                                        dtype=np.int32 if plain and v.dtype == np.int32 else np.int64)
+                   for v in host]
+        for c in range(8):
+            # The original wide binding requests writable int64 memory.
+            if columns[c].dtype == np.int64 and not columns[c].flags.writeable:
+                writable = columns[c]
+            if not columns[c].flags.aligned:
+                columns[c] = columns[c].copy()
+            pairs.columns[c] = _p4_coord(columns[c])
+
+    cdef CRingStream rings
+    cdef cppbool ok
     with nogil:
-        for i in range(k):
-            for c in range(8):
-                if wide:
-                    wide_values[c*k+i] = values[c, rows[i]]
-                else:
-                    narrow_values[c*k+i] = <int32_t>values[c, rows[i]]
-            sy[i] = 0 if no_symmetry else flags[rows[i]]
-    selected_nets = None if nets is None else _p4_take_buffer(nets, rows)
-    selected_props = {}
-    if properties is not None:
-        for key, column in properties.items():
-            selected_props[key] = _p4_take_property(column, rows)
-    return _owned_columns(result.release(), k, wide), symmetric, selected_nets, selected_props
+        ok = p4_pair_rings(pairs, enlargement, rings)
+    if not ok:
+        return None
+    if width != np.int64 and not rings.x.empty():
+        info = np.iinfo(width)
+        low, high = info.min, min(info.max, 9223372036854775807)
+        with nogil:
+            ok = p4_rings_fit(rings, low, high)
+        if not ok:
+            return None
+    cdef uint32_t key = _key(layer)
+    cdef unique_ptr[CPolygonSet] region
+    with nogil:
+        region = polygon_set_from_rings(key, rings.x.data(), rings.y.data(),
+                                       rings.sizes.data(), rings.sizes.size(), True)
+    return (Region.wrap(move(region), key),
+            (_p4_raw_coord(rings.x, width), _p4_raw_coord(rings.y, width), _p2_pin64(rings.sizes).export()))
 
 
-cdef extern from "port/p4/expressions.hpp" namespace "davinci::port::p4":
-    cdef cppclass CP4Column "davinci::port::p4::Column":
-        CP4Column()
-        vector[double] numbers
-        vector[string] strings
-        vector[uint8_t] present
-        cppbool text
-        void number(double)
-        void string(const string&)
-        void missing()
-        size_t size()
-    cdef cppclass CP4Program "davinci::port::p4::Program":
-        CP4Program()
-        CP4Program(int64_t)
-        int add(const string&, const string&, const string&, const vector[int]&, const CP4Column&)
-        void input(const string&, const CP4Column&) except +
-        CP4Column run(int) except + nogil
-        map[string, CP4Column] written
-        map[string, CP4Column] locals
-        vector[uint8_t] skipped
+include "_port_p4_filter.pxi"
+
 
 cdef CP4Column _p4_vm_value(object value):
     cdef CP4Column out
-    cdef int64_t i
-    cdef const double[::1] numbers
     if value is None:
         out.missing()
     elif isinstance(value, str):
         out.string(value.encode("utf-8"))
     elif isinstance(value, (int, float, bool, np.number)):
         out.number(float(value))
+    elif isinstance(value, _PinnedColumn):
+        _p8_numeric_argument(value, out)
     else:
-        values = np.asarray(value)
-        if values.ndim == 0:
-            return _p4_vm_value(values.item())
-        if values.dtype.kind in "biuf":
-            numbers = np.ascontiguousarray(values, dtype=np.float64)
-            for i in range(numbers.shape[0]):
-                out.number(numbers[i])
-        else:
-            out.text = True
-            for i in range(len(values)):
-                if values[i] is None:
-                    out.missing()
-                elif isinstance(values[i], str):
-                    out.string(values[i].encode("utf-8"))
-                else:
-                    raise ValueError("a string property contains an unsupported value")
-    return out
+        _p8_vm_argument(value, out)
+    # This entry infers broadcast from length, including singleton arrays.
+    p8_expression_kind(out, True, False, False)
+    return move(out)
+
+
+cdef bint _p4_owned_property(object props, object key, CP4Column& value, bint facade) except *:
+    # Each VM takes a snapshot of the property at the same point as column().
+    # Retain the public decoder when a foreign encoder supplied invalid bytes.
+    if (type(props) is not NumericProps and type(props) is not P2Props) or type(key) is not str:
+        return False
+    cdef NumericProps store = props
+    if not _p8_string_keys(store):
+        return False
+    cdef Py_ssize_t slot = store._slot(key)
+    if slot < 0:
+        return False
+    if store._store.textual(slot):
+        if store._store.text[slot].size() != <size_t>store.size or not valid_text(store._store.text[slot]):
+            return False
+        value.text = True
+        value.strings = store._store.text[slot]
+        value.present = store._store.present[slot]
+    else:
+        value.numbers = store._store.numbers[slot]
+    if facade:
+        p8_expression_kind(value, False, False, False)
+    return True
+
 
 cdef object _p4_vm_output(const CP4Column& value, bint scalar=True):
-    cdef size_t i, n = value.size()
-    cdef double[::1] numbers
-    if n == 1 and scalar:
-        if value.text:
-            if value.present[0] == 2:
-                return value.numbers[0]
-            return value.strings[0].decode("utf-8") if value.present[0] else None
-        return value.numbers[0]
+    cdef size_t count = value.size()
+    if scalar and count == 1:
+        return expression_text_item(value, 0) if value.text else value.numbers[0]
     if value.text:
-        out = np.empty(n, dtype=object)
-        for i in range(n):
-            if value.present[i] == 2:
-                out[i] = value.numbers[i]
-            else:
-                out[i] = value.strings[i].decode("utf-8") if value.present[i] else None
-    else:
-        out = np.empty(n, dtype=np.float64)
-        numbers = out
-        for i in range(n):
-            numbers[i] = value.numbers[i]
-    return out
+        out = np.empty(count, dtype=object)
+        export_expression_text(value, out)
+        return out
+    return _copy_double(value.numbers)
 
-cdef int _p4_vm_input(CP4Program& program, object name, object value):
+
+cdef int _p4_vm_input(CP4Program& program, object name, object value) except -1:
     cdef CP4Column column = _p4_vm_value(value)
-    cdef vector[int] children
     cdef string key = name.encode("utf-8")
-    program.input(key, column)
-    return program.add(b"input", b"", key, children, CP4Column())
+    return bind_expression_input(program, key, column)
+
 
 cdef int _p4_vm_node(CP4Program& program, object node, object ctx, set local_names) except -1:
     from davinci import expressions as ex
@@ -504,7 +321,7 @@ cdef int _p4_vm_node(CP4Program& program, object node, object ctx, set local_nam
         column = _p4_vm_value(node[1])
         kind = b"const"
     elif tag == "attr":
-        return _p4_vm_input(program, "@shape:" + ex._spell(node), ex._attr(node, ctx))
+        return _p4_vm_input(program, "@shape:" + ex._spell(node), ex._attr(node, ctx, native=True))
     elif tag == "name":
         name = node[1].encode("utf-8")
         if node[1] not in local_names:
@@ -514,6 +331,10 @@ cdef int _p4_vm_node(CP4Program& program, object node, object ctx, set local_nam
                 program.input(name, _p4_vm_value(ctx.variables[node[1]]))
             elif node[1] in ctx.scalars:
                 program.input(name, _p4_vm_value(ex._column(ctx.scalars, node[1])))
+            elif (type(ctx) is ex.Context
+                  and _p4_owned_property(ctx.props, node[1], column, False)):
+                program.input(name, move(column))
+                column = CP4Column()
             elif ctx.props is not None and ctx.props.column(node[1]) is not None:
                 program.input(name, _p4_vm_value(ctx.props.column(node[1])))
     elif tag == "call":
@@ -522,6 +343,9 @@ cdef int _p4_vm_node(CP4Program& program, object node, object ctx, set local_nam
                 if len(node[2]) != 1:
                     raise ValueError("value(name) takes exactly one name")
                 key = ex._literal(node[2][0], "value")
+                if type(ctx) is ex.Context and _p4_owned_property(ctx.props, key, column, False):
+                    name = ("@property:" + key).encode("utf-8")
+                    return bind_expression_input(program, name, column)
                 value = None if ctx.props is None else ctx.props.column(key)
                 return _p4_vm_input(program, "@property:" + key, float("nan") if value is None else value)
             if node[1] == "put":
@@ -561,83 +385,117 @@ cdef int _p4_vm_node(CP4Program& program, object node, object ctx, set local_nam
 
 def port_p4_program(tree, context):
     """Bind expression metadata once and execute all row columns in C++."""
-    cdef CP4Program program = CP4Program(context.size)
+    cdef CP4Program program = CP4Program(context.size, True)
     cdef int root = _p4_vm_node(program, tree, context, set())
     cdef CP4Column result
-    cdef pair[string, CP4Column] entry
+    cdef map[string, CP4Column].iterator entry
     with nogil:
         result = program.run(root)
-    for entry in program.written:
-        context.written[entry.first.decode("utf-8")] = _p4_vm_output(entry.second)
-    for entry in program.locals:
-        context.locals[entry.first.decode("utf-8")] = _p4_vm_output(entry.second)
-    context.skipped = _copy8(program.skipped).view(np.bool_)
+    entry = program.written.begin()
+    while entry != program.written.end():
+        context.written[deref(entry).first.decode("utf-8")] = _p4_vm_output(deref(entry).second)
+        preincrement(entry)
+    entry = program.locals.begin()
+    while entry != program.locals.end():
+        context.locals[deref(entry).first.decode("utf-8")] = _p4_vm_output(deref(entry).second)
+        preincrement(entry)
+    context.skipped = _p3_mask(program.skipped, False)
     return _p4_vm_output(result)
 
-cdef extern from "port/p4/measures.hpp" namespace "davinci::port::p4":
-    vector[double] p4_measure "davinci::port::p4::measure"(
-        const int64_t*, const int64_t*, const int64_t*, const int64_t*,
-        int64_t, const string&, int64_t) except + nogil
+
+cdef int64_t _p4_empty_coordinate = 0
 
 
-def port_p4_measure(layer, str key):
-    """Read a row stream and measure it without geometry work in Python."""
-    x, y, sizes, offsets = layer._host_row_vertices()
+cdef bint _p4_plain_geometry(value):
+    return (isinstance(value, _PinnedColumn) or
+            (type(value) is np.ndarray and value.ndim == 1 and value.dtype.kind in "ibu"))
+
+
+cdef CP4Coord _p4_geometry_column(value, list keep, bint borrow=False) except *:
+    """Retain native coordinate width and the original int64 admission diagnostics."""
+    cdef bint narrow_pin = (isinstance(value, _PinnedColumn)
+                            and (<_PinnedColumn>value).span.kind() == ColumnKind.Int32)
+    cdef _HierColumn arg
+    cdef _P4Words snapshot
+    cdef bint narrow = narrow_pin or (type(value) is np.ndarray and value.dtype == np.int32 and value.ndim == 1)
+    if narrow and not narrow_pin and not borrow:
+        # The original int64 conversion captured this column before later callbacks.
+        snapshot = _p4_input(value, True)
+        keep.append(snapshot)
+        if len(snapshot):
+            return snapshot.view()
+        return CP4Coord(&_p4_empty_coordinate, 1)
+    arg = _hier_column(value, _h_exact if narrow else _h_int64)
+    arg.check(not narrow)
+    keep.append(arg)
+    if not arg.count:
+        # The original pointer interface supplied one addressable zero for an empty input.
+        return CP4Coord(&_p4_empty_coordinate, 1)
+    if narrow:
+        return CP4Coord(<const int32_t*>arg.native.data, arg.count)
+    return CP4Coord(arg.native.words(), arg.count)
+
+
+def port_p4_measure(layer, str key, *, bint _native=False):
+    """Measure all stored rows at their admitted coordinate width."""
+    from davinci._port_p3_cmds import _flat_area_columns
+    x, y, sizes, offsets = _flat_area_columns(layer)
     cdef list keep = []
-    cdef int64_t dummy = 0
-    cdef const int64_t* px = _i64_ptr(x, keep, &dummy)
-    cdef const int64_t* py = _i64_ptr(y, keep, &dummy)
-    cdef const int64_t* ps = _i64_ptr(sizes, keep, &dummy)
-    cdef const int64_t* po = _i64_ptr(offsets, keep, &dummy)
+    x, y, offsets = _slot_argument(x), _slot_argument(y), _slot_argument(offsets)
+    if isinstance(sizes, _PinnedColumn) and (<_PinnedColumn>sizes)._exported is not None:
+        sizes = facade_column(_slot_argument(sizes), "int64")
+    cdef CP4Coord px = _p4_geometry_column(x, keep), py = _p4_geometry_column(y, keep)
+    cdef CP4Coord ps = _p4_geometry_column(sizes, keep), po = _p4_geometry_column(offsets, keep)
     cdef int64_t n = len(sizes), dbu = layer._dbu()
     cdef string name = key.encode("utf-8")
     cdef vector[double] out
     with nogil:
         out = p4_measure(px, py, ps, po, n, name, dbu)
-    return _copy_double(out)
-
-cdef extern from "port/p4/distance.hpp" namespace "davinci::port::p4":
-    vector[int64_t] p4_edge_windows "davinci::port::p4::edge_windows"(CPolygonSet&, int64_t, int64_t) except + nogil
-    vector[int64_t] p4_edge_windows_rows "davinci::port::p4::edge_windows_rows"(const int64_t*, int64_t, int64_t) except + nogil
-    vector[int64_t] p4_ring_boxes "davinci::port::p4::ring_boxes"(const int64_t*, const int64_t*, const int64_t*, int64_t) except + nogil
-    unique_ptr[CPolygonSet] p4_grown_boxes "davinci::port::p4::grown_boxes"(CPolygonSet&, int64_t) except + nogil
-    vector[uint8_t] p4_symmetry "davinci::port::p4::symmetry"(int64_t, cppbool) except + nogil
+    return pinned_column_v1(None, take_result(out)) if _native else _copy_double(out)
 
 
-def port_p4_symmetry(int64_t n, bint flag):
+def port_p4_symmetry(int64_t n, bint flag, *, bint _native=False):
     cdef vector[uint8_t] out
     with nogil:
         out = p4_symmetry(n, flag)
-    return _copy8(out).view(np.bool_)
+    return _p3_handle(take_mask(out)) if _native else _p3_mask(out, False)
 
 
-def port_p4_edge_windows(Region region, int64_t reach, int64_t sloped_reach):
+def port_p4_edge_windows(Region region, int64_t reach, int64_t sloped_reach, *, bint _native=False):
     cdef vector[int64_t] out
     with nogil:
         out = p4_edge_windows(region._impl.get()[0], reach, sloped_reach)
-    return _copy64(out).reshape(-1, 4)
+    return _p3_result(out, _native, True)
 
 
-def port_p4_edge_windows_rows(Edges edges, int64_t reach):
-    cdef const int64_t[:, ::1] view = np.ascontiguousarray(edges.rows(), dtype=np.int64)
-    cdef int64_t dummy = 0, n = view.shape[0]
-    cdef const int64_t* ptr = &view[0, 0] if n else &dummy
+def port_p4_edge_windows_rows(Edges edges, int64_t reach, *, bint _native=False):
     cdef vector[int64_t] out
-    with nogil:
-        out = p4_edge_windows_rows(ptr, n, reach)
-    return _copy64(out).reshape(-1, 4)
+    cdef const int64_t[:, ::1] view
+    cdef CP4Coord rows
+    if type(edges) is Edges:
+        with nogil:
+            out = p4_edge_set_windows(edges._impl.get()[0], reach)
+    else:
+        # Preserve a subclass's rows() interface and its conversion errors.
+        view = np.ascontiguousarray(edges.rows(), dtype=np.int64)
+        if view.shape[0] and view.shape[1] < 4:
+            raise ValueError("edge rows need four coordinates")
+        rows = CP4Coord(&view[0, 0] if view.shape[0] else <const int64_t*>NULL, 4 * view.shape[0])
+        with nogil:
+            out = p4_edge_windows_rows(rows, reach)
+    return _p3_result(out, _native, True)
 
 
-def port_p4_ring_boxes(x, y, sizes):
+def port_p4_ring_boxes(x, y, sizes, *, bint _native=False):
     cdef list keep = []
-    cdef int64_t dummy = 0, n = len(sizes)
-    cdef const int64_t* px = _i64_ptr(x, keep, &dummy)
-    cdef const int64_t* py = _i64_ptr(y, keep, &dummy)
-    cdef const int64_t* ps = _i64_ptr(sizes, keep, &dummy)
+    cdef int64_t n = len(sizes)
+    cdef bint plain = _p4_plain_geometry(x) and _p4_plain_geometry(y) and _p4_plain_geometry(sizes)
+    cdef CP4Coord px = _p4_geometry_column(x, keep, plain), py = _p4_geometry_column(y, keep, plain)
+    cdef CP4Coord ps = _p4_geometry_column(sizes, keep, plain)
     cdef vector[int64_t] out
     with nogil:
         out = p4_ring_boxes(px, py, ps, n)
-    return _copy64(out).reshape(-1, 4)
+    return _p3_result(out, _native, True)
 
 
 def port_p4_grown_boxes(Region region, int64_t reach):
@@ -646,39 +504,51 @@ def port_p4_grown_boxes(Region region, int64_t reach):
         out = p4_grown_boxes(region._impl.get()[0], reach)
     return Region.wrap(move(out), region.layer_key)
 
-cdef extern from "port/p4/expressions.hpp" namespace "davinci::port::p4":
-    vector[int64_t] p4_kept_rows "davinci::port::p4::kept_rows"(const uint8_t*, int64_t) except + nogil
 
-
-def port_p4_kept(skipped):
-    cdef const uint8_t[::1] view = np.ascontiguousarray(skipped, dtype=np.uint8)
-    cdef uint8_t dummy = 0
-    cdef int64_t n = view.shape[0]
-    cdef const uint8_t* ptr = &view[0] if n else &dummy
+def port_p4_kept(skipped, *, bint _native=False):
+    cdef _HierColumn flags = _hier_vector(skipped, _h_byte)
     cdef vector[int64_t] out
+    cdef bint filtered
     with nogil:
-        out = p4_kept_rows(ptr, n)
-    return None if out.size() == <size_t>n else _copy64(out)
+        filtered = p4_kept_rows(<const uint8_t*>flags.native.data, flags.count, out)
+    if not filtered:
+        return None
+    return _p3_result(out, True) if _native else _copy64(out)
 
-cdef extern from "port/p4/expressions.hpp" namespace "davinci::port::p4":
-    CP4Column p4_select_column "davinci::port::p4::select_column"(const CP4Column&, const vector[int64_t]&) except + nogil
-    void p4_gather_bytes "davinci::port::p4::gather_bytes"(const uint8_t*, int64_t, int64_t, const vector[int64_t]&, uint8_t*) except + nogil
 
 cdef object _p4_take_buffer(object column, const vector[int64_t]& rows):
-    values = np.ascontiguousarray(column)
-    out = np.empty(rows.size(), dtype=values.dtype)
-    cdef const uint8_t[::1] source = values.view(np.uint8)
+    cdef list keep = []
+    cdef P8Column pinned
+    cdef const uint8_t[::1] source
+    cdef const uint8_t* ps = NULL
+    cdef int64_t count, stride, width
+    column = _slot_argument(column)
+    cdef bint native = isinstance(column, _PinnedColumn)
+    if native:
+        pinned = _p8_column(column, keep)
+        dtype = _p3_dtype((<_PinnedColumn>column).span.kind())
+        count, stride, ps = pinned.size, pinned.stride, <const uint8_t*>pinned.data
+    else:
+        values = np.ascontiguousarray(column)
+        dtype = values.dtype
+        count, stride = values.shape[0], dtype.itemsize
+    width = dtype.itemsize
+    out = np.empty(rows.size(), dtype=dtype)
+    if not native:
+        source = values.view(np.uint8)
+        ps = &source[0] if source.shape[0] else NULL
     cdef uint8_t[::1] target = out.view(np.uint8)
-    cdef uint8_t dummy = 0
-    cdef const uint8_t* ps = &source[0] if source.shape[0] else &dummy
-    cdef uint8_t* pt = &target[0] if target.shape[0] else &dummy
-    cdef int64_t n = values.shape[0], stride = values.dtype.itemsize
+    cdef uint8_t* pt = &target[0] if target.shape[0] else NULL
+    if width and rows.size() > <size_t>target.shape[0] // width:
+        raise ValueError("selection output buffer is too small")
     with nogil:
-        p4_gather_bytes(ps, n, stride, rows, pt)
+        p4_gather_strided_bytes(ps, count, width, stride, rows, pt)
     return out
 
+
 cdef object _p4_take_property(object column, const vector[int64_t]& rows):
-    if np.asarray(column).dtype.kind != "O":
+    column = _slot_argument(column)
+    if isinstance(column, _PinnedColumn) or np.asarray(column).dtype.kind != "O":
         return _p4_take_buffer(column, rows)
     cdef CP4Column source = _p4_vm_value(column)
     cdef CP4Column out

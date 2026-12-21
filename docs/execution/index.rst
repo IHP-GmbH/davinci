@@ -114,8 +114,8 @@ the router's "no deep variant yet" refusal on a deep layer.
 use :attr:`davinci.Settings.flat_ratio_force_flattening`. Native hierarchy
 drivers also consider the placed count, reuse, geometry and supported forms
 (:doc:`../commands/deep_and_flat`). Each command reads
-:attr:`davinci.Settings.device`. On a GPU run the rows stay
-in host memory, and the eligible distance checks and net joins may go to the
+:attr:`davinci.Settings.device`. On a run that may use the device (``"auto"``, the
+default, or ``"gpu"``) the rows stay in host memory, and the eligible distance checks and net joins may go to the
 OpenCL device lane (:doc:`../guide/hardware`).
 
 What is cached

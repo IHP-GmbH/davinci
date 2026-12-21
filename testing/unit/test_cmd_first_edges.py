@@ -15,16 +15,23 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """``first_edges`` -- the first edge of every pair, as an owning edge layer.
 
-WHICH EDGE IS FIRST is the producer's convention. A two-layer check
-puts the receiver's edge first on both engines. A symmetric single-layer
-check has no first: the reference's ``m_first`` is whichever edge its
-box scanner met first -- an order its own report does not keep (the RDB
-writes ``lesser|greater``) and that differs between ``space`` and
-``isolated`` over the same two edges -- so davinci answers the LESSER
-edge, the one the pair is reported with first on both engines. The DRC
-guide's sentence that ``first_edges`` yields BOTH edges of a symmetric
-pair does not describe 0.30.9, which yields exactly one per pair; that
-is measured here and recorded in ``_flatdivergence``.
+WHICH EDGE IS FIRST is the pair's own order, as the reference hands it
+out (decision 349). A two-layer check puts the receiver's edge first on
+both engines. A single-layer check's pair is in the order the
+reference's box scanner reports it: for two edges of ONE polygon --
+``width``, ``notch``, a ``space`` notch -- the edge earlier in the
+polygon's stored order (outer contour, holes by edge count then by
+their points, each contour from its lowest, then leftmost, vertex) up
+to 100 edges, the scanner's sweep above; davinci replays it
+(``checks/pipeline.cpp``, one_polygon_order) and the stored
+``klayout`` lists are held exactly. A pair of TWO polygons (``space``,
+``isolated``) keeps the polygon met first, first: the reference's own
+choice there follows its local processor's visiting order -- measured
+to differ between ``space`` and ``isolated`` over the same two edges --
+and the owner ruled any fixed pick fine for it; the union of first and
+second is compared exactly. ``first_edges`` yields exactly one edge per
+pair, as 0.30.9 does (the DRC guide's sentence about both edges of a
+symmetric pair does not describe it).
 
 AN EDGE FROM A PAIR HAS NO POLYGON. Its ``poly_id`` is the PAIR's row
 and its owner is the pair layer, so the report attributes it to the top
@@ -77,11 +84,12 @@ class TestTheSplit:
         assert pc.edges_of(pairs.second_edges()) == b
         assert not bool(pairs.edge_pair_array.symmetric.any())
 
-    def test_a_symmetric_check_splits_lesser_and_greater(self, case):
-        pairs = case["a"].width(0.5)
-        rows = cp.pairs_of(pairs)
-        assert pc.edges_of(pairs.first_edges()) == sorted(r[:4] for r in rows)
-        assert pc.edges_of(pairs.second_edges()) == sorted(r[5:] for r in rows)
+    def test_a_symmetric_check_splits_as_the_pair_holds_it(self, case):
+        for pairs in (case["a"].width(0.5), case["a"].space(0.5), case["a"].isolated(0.5)):
+            a, b = _pair_sides(pairs)
+            assert bool(pairs.edge_pair_array.symmetric.all())
+            assert pc.edges_of(pairs.first_edges()) == a
+            assert pc.edges_of(pairs.second_edges()) == b
 
     def test_first_and_second_together_are_every_edge_of_the_pairs(self, case):
         for pairs in (case["a"].space(0.5), case["ae"].width(0.5),

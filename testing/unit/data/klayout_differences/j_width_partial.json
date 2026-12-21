@@ -1,0 +1,310 @@
+{
+ "class": "CO.6a",
+ "command": "width",
+ "davinci": {
+  "commit": "wip/k09/first-edges",
+  "count": 1,
+  "device": "cpu",
+  "items": [
+   [
+    [
+     2000,
+     1150,
+     4000,
+     1150
+    ],
+    [
+     4000,
+     850,
+     2000,
+     850
+    ]
+   ]
+  ],
+  "outputs": {
+   "deck": [
+    [
+     2000,
+     1150,
+     4000,
+     1150,
+     4000,
+     850,
+     2000,
+     850
+    ]
+   ],
+   "first": [
+    [
+     2000,
+     1150,
+     4000,
+     1150
+    ]
+   ],
+   "second": [
+    [
+     4000,
+     850,
+     2000,
+     850
+    ]
+   ]
+  }
+ },
+ "dbu": 0.001,
+ "deck": "gf",
+ "doc": {
+  "expectation": "Without whole_edges, the pair is the PARTS of the neck's two edges where the width (0.3 um) is below 0.341 um: (2,1.15)-(4,1.15) against (4,0.85)-(2,0.85) -- both engines give exactly that; first_edges should deliver both edges, and each engine gives one, KLayout the top, Davinci the bottom.",
+  "quote": "_drc_layer.rb:3811 (width): \"On polygon layers, the polygons on each layer are checked for locations where their width is less than the specified value. In that case, an edge pair error shape is generated. [...] whole_edges: With this option, the check will return all of the edges, even if the criterion is violated only over a part of the edge\" first_edges: \"Some checks deliver symmetric edge pairs (e.g. space, width, etc.) for which the edges are commutable. \"first_edges\" will deliver both edges for such edge pairs.\"",
+  "verdict": "BOTH_VS_DOC"
+ },
+ "expression_davinci": "metal1 = layout.read_layer(34, 0).join(layout.read_layer(34, 4)); cond = metal1.width(0.34 + 0.001); cond.first_edges(); cond.second_edges()",
+ "expression_klayout": "metal1 = input(34, 0).join(input(34, 4)); cond = metal1.width(0.34.um + 1.dbu); cond.output(\"deck\", \"d\"); cond.first_edges.output(\"first\", \"f\"); cond.second_edges.output(\"second\", \"s\")",
+ "id": "j_width_partial",
+ "klayout": {
+  "count": 1,
+  "deep": {
+   "count": 1,
+   "items": [
+    [
+     [
+      4000,
+      850,
+      2000,
+      850
+     ],
+     [
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ]
+   ]
+  },
+  "flat": {
+   "count": 1,
+   "items": [
+    [
+     [
+      4000,
+      850,
+      2000,
+      850
+     ],
+     [
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ]
+   ]
+  },
+  "items": [
+   [
+    [
+     4000,
+     850,
+     2000,
+     850
+    ],
+    [
+     2000,
+     1150,
+     4000,
+     1150
+    ]
+   ]
+  ],
+  "mode": "deep",
+  "modes": {
+   "deep": {
+    "deck": [
+     [
+      4000,
+      850,
+      2000,
+      850,
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ],
+    "first": [
+     [
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ],
+    "second": [
+     [
+      4000,
+      850,
+      2000,
+      850
+     ]
+    ]
+   },
+   "flat": {
+    "deck": [
+     [
+      4000,
+      850,
+      2000,
+      850,
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ],
+    "first": [
+     [
+      2000,
+      1150,
+      4000,
+      1150
+     ]
+    ],
+    "second": [
+     [
+      4000,
+      850,
+      2000,
+      850
+     ]
+    ]
+   }
+  },
+  "version": "KLayout 0.30.9"
+ },
+ "layers": {
+  "34/0": [
+   [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     2000
+    ],
+    [
+     2000,
+     2000
+    ],
+    [
+     2000,
+     1150
+    ],
+    [
+     4000,
+     1150
+    ],
+    [
+     4000,
+     2000
+    ],
+    [
+     6000,
+     2000
+    ],
+    [
+     6000,
+     0
+    ],
+    [
+     4000,
+     0
+    ],
+    [
+     4000,
+     850
+    ],
+    [
+     2000,
+     850
+    ],
+    [
+     2000,
+     0
+    ]
+   ]
+  ]
+ },
+ "provenance": {
+  "date": "2026-12-15",
+  "generator": "side_projects/kl_diff_tests_2026-12-07/gen_records.py",
+  "note": "deep results flattened before output; klayout.mode = the IHP reference deck's default; klayout.modes / davinci.outputs: every output, edge pairs as 8-lists (the test's form)"
+ },
+ "rule": "CO.6a",
+ "scene": {
+  "cells": {
+   "TOP": {
+    "insts": [],
+    "shapes": {
+     "34/0": [
+      [
+       [
+        0,
+        0
+       ],
+       [
+        0,
+        2000
+       ],
+       [
+        2000,
+        2000
+       ],
+       [
+        2000,
+        1150
+       ],
+       [
+        4000,
+        1150
+       ],
+       [
+        4000,
+        2000
+       ],
+       [
+        6000,
+        2000
+       ],
+       [
+        6000,
+        0
+       ],
+       [
+        4000,
+        0
+       ],
+       [
+        4000,
+        850
+       ],
+       [
+        2000,
+        850
+       ],
+       [
+        2000,
+        0
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  "top": "TOP"
+ },
+ "source": "hand-made",
+ "status": "REVIEW"
+}

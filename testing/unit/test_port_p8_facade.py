@@ -220,8 +220,9 @@ def test_pair_conversion_and_report(small_layout, native_mode, tmp_path, monkeyp
     source = layout.read_layer(1)
     columns = [np.array([v], dtype=np.int32) for v in (10, 20, 0, 20, 0, 0, 10, 0)]
     pair = Layer.from_edge_pairs(source, EdgePairArray(*columns, symmetric=np.array([True])))
-    assert pair.first_edges().edge_array.y1.tolist() == [0]
-    assert pair.second_edges().edge_array.y1.tolist() == [20]
+    # the pair's own order, symmetric or not (decision 349): (10, 20)-(0, 20) is first
+    assert pair.first_edges().edge_array.y1.tolist() == [20]
+    assert pair.second_edges().edge_array.y1.tolist() == [0]
     assert pair._both_edges().size == 2
     raw_edges = pair.first_edges().raw()
     assert raw_edges.is_raw() and raw_edges.edge_array.size == 1
@@ -300,10 +301,16 @@ def test_facade_blocks_old_compute_and_tensor_import(small_layout, tmp_path):
         sys.setprofile(refuse)
         layout = Layout(sys.argv[1])
         variants = len(layout.core.cell_trans_columns()["cell"])
-        assert layout.extent.coords_dbu == (160, 210, 1180, 2220)
+        import klayout.db as kdb
+        reference = kdb.Layout()
+        reference.read(sys.argv[1])
+        top_box = reference.top_cell().bbox()
+        want = (top_box.left, top_box.bottom, top_box.right, top_box.top)
+        assert layout.extent.coords_dbu == want
         assert len(layout.core.cell_trans_columns()["cell"]) == variants
         assert layout.core.store.id_of(1, 0, "polygon") is None
         layer = layout.read_layer(1)
+        assert layout.extent.coords_dbu == want
         assert layer.count() == 4
         assert layer.hier_count() == 1
         assert layer.select(rows=[0]).count() == 4
@@ -384,7 +391,9 @@ def test_native_note_subsets_and_forms(small_layout, native_mode, tmp_path):
     notes = output_notes(layer, rows, [["a"], [], ["c", "d"], []], 1000)
     assert notes.text.tobytes() == b"acd"
     assert notes.item_off.tolist() == [0, 1, 3]
-    notes = output_notes(layer, rows, lambda row: [str(row)], 1000)
+    # A per-row line is a notes_format now; a callable is refused (rulings 5 and 21).
+    from davinci.writer.notes import NoteFormat
+    notes = output_notes(layer, rows, NoteFormat("%(row)d"), 1000)
     assert notes.text.tobytes() == b"02"
     assert notes.item_off.tolist() == [0, 1, 2]
 
@@ -521,7 +530,7 @@ def test_totals_match_rounded_deep_images(tmp_path, native_mode, magnification, 
 
 def test_deep_edge_report_uses_native_expansion(small_layout, native_mode, tmp_path, monkeypatch):
     from davinci.arrays import EdgeArray
-    from davinci._port_p8_cmds import deep_edge_report_source
+    from davinci._core import _deep_edge_report_source as deep_edge_report_source
 
     layout = Layout(str(small_layout))
     polygons = layout.read_layer(1)
@@ -552,7 +561,7 @@ def test_deep_edge_report_uses_native_expansion(small_layout, native_mode, tmp_p
 
 def test_native_report_validation_contract(small_layout, native_mode, tmp_path):
     from davinci.arrays import EdgeArray
-    from davinci._port_p8_cmds import report_variant_cells
+    from davinci._kernel import _report_cells
 
     layout = Layout(str(small_layout))
     flat = layout.read_layer(1).flatten()
@@ -570,7 +579,7 @@ def test_native_report_validation_contract(small_layout, native_mode, tmp_path):
         report.add_output(edges, notes=None)
     limit = len(flat.layout.cell_trans_columns()["cell"])
     with pytest.raises(ValueError, match="variant id lies outside"):
-        report_variant_cells(flat.layout, np.array([limit], dtype=np.uint32))
+        _report_cells(flat.layout, np.array([limit], dtype=np.uint32))
     assert report.save() == 0
 
 
@@ -796,24 +805,30 @@ def test_note_paths_avoid_array_computation(monkeypatch):
 
 @pytest.mark.parametrize("transform", [{}, {"rotation": 45},
                                        {"rotation": 90}, {"magnification": 1.25}])
-def test_extent_union_avoids_python_reductions(small_layout, native_mode, monkeypatch, transform):
+def test_extent_avoids_python_reductions(small_layout, native_mode, monkeypatch, transform):
+    """The extent is the reference's top box (carried by a global transform as the reference carries it), built
+    natively: no Python box union, and a read does not move it."""
+    import klayout.db as kdb
     import davinci.layout as layout_module
 
+    reference = kdb.Layout()
+    reference.read(small_layout)
+    top = reference.top_cell().bbox()
+    unit = reference.dbu
+    t = kdb.DCplxTrans(transform.get("magnification", 1.0), transform.get("rotation", 0.0), False, 0.0, 0.0)
+    carried = kdb.DBox(top.left * unit, top.bottom * unit, top.right * unit, top.top * unit).transformed(t)
+    want = carried.to_itype(unit)
     layout = Layout(small_layout)
     layout.global_transform(**transform)
-    expected = layout.extent.coords_dbu
 
     def refuse(*args, **kwargs):
         raise AssertionError("Python box union")
 
     monkeypatch.setattr(layout_module, "min", refuse, raising=False)
     monkeypatch.setattr(layout_module, "max", refuse, raising=False)
-    per_point = bool(transform and (transform.get("rotation", 0) % 90
-                                    or transform.get("magnification", 1) != 1))
-    coords = layout._extent_from_reads(per_point)
-    if transform and not per_point:
-        coords = layout._mapped_box(coords)
-    assert coords == expected
+    assert layout.extent.coords_dbu == (want.left, want.bottom, want.right, want.top)
+    layout.read_layer(1)
+    assert layout.extent.coords_dbu == (want.left, want.bottom, want.right, want.top)
 
 
 @pytest.mark.parametrize("deep", [False, True])
@@ -845,7 +860,7 @@ def test_empty_interaction_getters_use_native_columns(small_layout, native_mode,
 def test_deep_edge_report_property_gathers_are_native(small_layout, native_mode, monkeypatch, rows):
     from davinci.arrays import EdgeArray
     from davinci.props import Props
-    from davinci._port_p8_cmds import deep_edge_report_source
+    from davinci._core import _deep_edge_report_source as deep_edge_report_source
 
     polygons = Layout(small_layout).read_layer(1)
     layer = Layer("edge", 1, 0, edge_array=EdgeArray(
@@ -891,7 +906,7 @@ def test_native_probe_writes_preserved_pattern(tmp_path, monkeypatch, byte_count
     pattern = bytes(range(256))
     expected = (pattern * ((byte_count + 255) // 256))[:byte_count]
     calls = []
-    original = _kernel.facade_write_probe
+    original = _kernel._sp11_write_probe
 
     def traced(fd, count, block_size):
         calls.append((count, block_size))
@@ -900,7 +915,7 @@ def test_native_probe_writes_preserved_pattern(tmp_path, monkeypatch, byte_count
     def refuse(*args, **kwargs):
         raise AssertionError("Python byte write loop executed")
 
-    monkeypatch.setattr(_kernel, "facade_write_probe", traced)
+    monkeypatch.setattr(_kernel, "_sp11_write_probe", traced)
     monkeypatch.setattr(os, "write", refuse)
     with path.open("wb", buffering=0) as stream:
         write_ns, sync_ns = calibration._write_probe(stream.fileno(), byte_count)
@@ -942,18 +957,18 @@ def test_default_density_note_subset_gathers_native_properties(
     expected = notes.pack_grid(density_notes.local_density_notes(
         layer._props.select(selected), boxes, 1000))
     called = []
-    original = density_notes.local_density_notes
+    original = density_notes._local_density_notes
 
-    def traced(props, selected_boxes, dbu):
-        called.append(isinstance(props, _kernel.NumericProps))
-        return original(props, selected_boxes, dbu)
+    def traced(props, selected_boxes, dbu, packed):
+        called.append((isinstance(props, _kernel.NumericProps), packed))
+        return original(props, selected_boxes, dbu, packed)
 
     # the property store is the native type (immutable, cannot be patched):
     # its select() is compiled, so no Python property selection can run
     assert isinstance(layer._props, _kernel.NumericProps)
-    monkeypatch.setattr(density_notes, "local_density_notes", traced)
+    monkeypatch.setattr(density_notes, "_local_density_notes", traced)
     actual = notes.output_notes(layer, selected, notes.DEFAULT, 1000, arrays)
-    assert called == [True]
+    assert called == [(True, True)]
     assert actual.text.tobytes() == expected.text.tobytes()
     np.testing.assert_array_equal(actual.note_off, expected.note_off)
     np.testing.assert_array_equal(actual.item_off, expected.item_off)

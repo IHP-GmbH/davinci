@@ -16,7 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "hier/merge_audit.hpp"
+#include "hier/audit_columns.hpp"
+#include "port/geom/geometry_columns.hpp"
+#include "port/p8/preparation.hpp"
 #include "operations/corner_operation.hpp"
 
 #include <clipper2/clipper.h>
@@ -502,6 +504,11 @@ const std::vector<Box>& MergeAudit::row_boxes() const {
     return boxes_taken_ ? boxes_ : index_->layer(0).bbox;
 }
 
+std::span<const Box> MergeAudit::box_span() const {
+    std::lock_guard<std::mutex> hold(index_lock_);
+    return boxes_taken_ ? boxes_ : index_->layer(0).bbox;
+}
+
 // Built again exactly as the constructor built it: the same views, so the
 // same placements, rows and boxes (the build is deterministic), and the
 // same shared placement table when the audit was given one.
@@ -864,3 +871,85 @@ void MergeAudit::search(int threads) {
 }
 
 }  // namespace davinci::hier
+
+namespace davinci::hier::audit {
+
+void Inputs::take(command::Column& column) {
+    columns.emplace_back(std::move(column));
+}
+
+struct OwnedAudit {
+    Inputs inputs;
+    MergeAudit audit;
+
+    OwnedAudit(Inputs&& admitted, const HierarchyView& hierarchy, const RowsView& rows,
+               int threads, SharedPlacements placements)
+        : inputs(std::move(admitted)), audit(hierarchy, rows, threads, std::move(placements)) {}
+};
+
+std::shared_ptr<MergeAudit> open(Inputs& inputs, const HierarchyView& hierarchy,
+                                 const RowsView& rows, int threads, SharedPlacements placements) {
+    auto owner = std::make_shared<OwnedAudit>(std::move(inputs), hierarchy, rows, threads, std::move(placements));
+    return {owner, &owner->audit};
+}
+
+template<class T>
+hierarchy::TypedSpan view(const std::shared_ptr<MergeAudit>& owner, std::span<const T> values) {
+    return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(owner, values);
+}
+
+hierarchy::TypedSpan column(const std::shared_ptr<MergeAudit>& owner, Field field) {
+    switch (field) {
+        case Field::Dirty: {
+            const auto& values = owner->row_dirty();
+            static_assert(sizeof(bool) == sizeof(uint8_t));
+            return view(owner, std::span(reinterpret_cast<const bool*>(values.data()), values.size()));
+        }
+        case Field::Boxes: {
+            const auto boxes = owner->box_span();
+            static_assert(sizeof(Box) == 4 * sizeof(i64));
+            return view(owner, std::span(reinterpret_cast<const i64*>(boxes.data()), boxes.size() * 4));
+        }
+        case Field::Kinds: return view(owner, std::span(owner->row_kinds()));
+        case Field::Area2: return view(owner, std::span(owner->row_area2()));
+        case Field::Axes: return view(owner, std::span(owner->axis_classes()));
+        case Field::Multiplicity: return view(owner, std::span(owner->multiplicity()));
+        case Field::Twins: return view(owner, std::span(owner->twin_groups()));
+    }
+    throw std::invalid_argument("unknown audit column");
+}
+
+hierarchy::TypedSpan narrow_coordinates(std::vector<i64>& values, bool& fits) {
+    std::vector<i64> wide(std::move(values));
+    fits = port::geom::fits_i32(wide.data(), wide.size());
+    if (!fits) return {};
+    std::vector<i32> narrow(wide.size());
+    port::geom::copy_i32(wide.data(), wide.size(), narrow.data());
+    return port::stream::take_result(narrow);
+}
+
+hierarchy::TypedSpan take_boxes(std::vector<Box>& boxes) {
+    auto owner = std::make_shared<std::vector<Box>>(std::move(boxes));
+    return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(owner,
+        std::span(reinterpret_cast<i64*>(owner->data()), owner->size() * 4));
+}
+
+void Queries::prepare(const MergeAudit& audit, port::p8::Column rows, port::p8::Column boxes) {
+    const auto own = audit.box_span();
+    const port::p8::Column bounds{own.data(), static_cast<i64>(own.size()) * 4, sizeof(i64), port::p8::I64};
+    columns_ = port::p8::prepare_queries(rows, boxes, bounds);
+}
+
+std::vector<uint8_t> Queries::relate(MergeAudit& audit, const EdgeGrid& region, const uint8_t* keep,
+                                     int threads, bool touching, bool contexts) const {
+    const auto index = audit.index();
+    RowQueries queries;
+    if (!columns_.empty()) queries = {columns_[0]->words.data(), columns_[1]->words.data()};
+    return relate_images(*index, keep, region, threads, touching, columns_.empty() ? nullptr : &queries, contexts);
+}
+
+std::shared_ptr<port::p8::Buffer> Queries::ordered(const std::vector<uint8_t>& flags) const {
+    return port::geom::query_flags(flags, *columns_[2]);
+}
+
+}  // namespace davinci::hier::audit

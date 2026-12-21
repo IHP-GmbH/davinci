@@ -17,6 +17,9 @@
  */
 
 #pragma once
+#include "port/stream/columns.hpp"
+#include <span>
+#include "../core/hierarchy/owner_view.hpp"
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -27,9 +30,52 @@ namespace davinci::connectivity { struct RingSpan; }
 namespace davinci::port::p1 {
 using Column = std::vector<int64_t>;
 using Table = std::vector<Column>;
+using Words = std::span<const int64_t>;
+using TableView = std::span<const Words>;
+
+// Bind each argument as it is parsed. Immutable int64 spans can be borrowed;
+// mutable inputs retain the snapshot that preceded the next argument conversion.
+class InputTable {
+public:
+    InputTable() = default;
+    InputTable(const InputTable&) = delete;
+    InputTable& operator=(const InputTable&) = delete;
+    void resize(size_t fields);
+    void set(size_t field, stream::StreamColumn source, const hierarchy::CheckedView* pin);
+    void zeros(size_t field);
+    Table take();
+    TableView columns() const noexcept { return fields_; }
+private:
+    std::vector<Words> fields_;
+    Table storage_;
+    std::vector<hierarchy::CheckedView> pins_;
+};
+
+hierarchy::TypedSpan result_column(Column& values, int width);
+std::vector<hierarchy::TypedSpan> result_columns(Table& data, int width, int kind);
+Table generate_rings(InputTable& input, int op, const Column& args, const std::vector<double>& values);
+Table generate_edges(InputTable& input, int op, const Column& args, const std::vector<double>& values);
+std::unique_ptr<api::PolygonSet> region(uint32_t key, TableView input,
+                                        bool merge, bool spans, bool clockwise);
+hierarchy::TypedSpan vertices(TableView input, bool narrow);
+Table stored_columns(InputTable& input, bool pairs);
+bool isolated(const connectivity::RingSpan* images, const connectivity::RingSpan& stored,
+              std::span<const int64_t> row_variant, std::span<const int64_t> variant_cell,
+              std::span<const int64_t> cell_identity, int threads);
+class IsolatedStream {
+public:
+    void coordinate(stream::StreamColumn input, bool x, bool narrow);
+    connectivity::RingSpan finish(stream::StreamColumn sizes);
+private:
+    stream::StreamBuffer x_, y_;
+    int64_t vertices_ = 0;
+    bool narrow_ = false;
+    Column sizes_;
+};
 struct VariantSelection {
-    Column orthogonal, quarter, nonorthogonal, mirror;
-    std::vector<double> angles, magnifications;
+    std::vector<uint8_t> orthogonal, quarter;
+    Column nonorthogonal;
+    std::vector<double> a, b, c, d;
 };
 // Classification and compact gathers; entries reuse the core's linear kernel.
 VariantSelection variant_selection(const std::vector<double>& angles,
@@ -39,9 +85,9 @@ VariantSelection variant_selection(const std::vector<double>& angles,
 // rings op 9: per row, the boundary edges of its ring tidied (straight joints
 // dropped, wound clockwise) as (row, x1, y1, x2, y2), one edge per vertex --
 // the cell-frame edges of rows that are their own merged shapes.
-Table rings(const Table& input, int op, const Column& args,
+Table rings(TableView input, int op, const Column& args,
             const std::vector<double>& values);
-Table edges(const Table& input, int op, const Column& args,
+Table edges(TableView input, int op, const Column& args,
             const std::vector<double>& values);
 // Edges `edges` op 2 (extended) took with an exact integer length -- each offset one rounded division --
 // and with an irrational one (the exact search), since load; for the tests.
@@ -50,27 +96,27 @@ inline int64_t extend_edge_count(bool exact, bool reset) {
     auto& count = exact ? extend_exact_edges : extend_searched_edges;
     return reset ? count.exchange(0) : count.load();
 }
-Table pairs(const Table& input, const Column& rows, int side);
-Table gather(const Table& input, const Column& rows);
+Table pairs(TableView input, const Column& rows, int side);
+Table gather(TableView input, const Column& rows);
 Column parity(const hier::HierarchyView& h, const Column& cells);
-bool regular(const std::vector<double>& angles,
-             const std::vector<double>& magnifications);
-Table corner_frames(uint32_t key, const Table& input, const Column& frames,
+bool regular(std::span<const double> angles,
+             std::span<const double> magnifications);
+Table corner_frames(uint32_t key, TableView input, const Column& frames,
                     const Column& identities, const std::vector<double>& angles);
 // Ring tidies corner_frames has made in this process: one per call, however
 // many frames it answers; for tests.
 int64_t corner_frame_tidy_call_count();
 // Evaluate merged shapes in resolved, independent cell frames. Output's last
 // column retains the identity variant for each generated polygon.
-Table generator_frames(uint32_t key, const Table& input, const Column& frames,
+Table generator_frames(uint32_t key, TableView input, const Column& frames,
                        const Column& identities, int op, const Column& args);
 // Whether no variant magnifies (one parallel pass). A reference point of a
 // box (extent_refs, middle) re-rounds under a magnification, and the deep
 // reference keeps the magnification in its measuring frame, so the cell-frame
 // form of those commands is taken only on an unmagnified plan.
-bool unmagnified(const std::vector<double>& magnifications);
+bool unmagnified(std::span<const double> magnifications);
 // Whether every variant turns by a multiple of 90 degrees (one parallel pass).
-bool quarter_turns(const std::vector<double>& angles);
+bool quarter_turns(std::span<const double> angles);
 // Whether every polygon of a deep layer can be measured in its own cell's frame
 // under ANY placement (magnified or off the quarter turn included): every
 // stored row sits in its cell's identity variant, no two placed images share a
@@ -107,21 +153,21 @@ bool isolated_cell_rows(const connectivity::RingSpan& stored, const int64_t* row
 // reverses an edge's direction along the placed boundary, so the commands that
 // read that direction take the cell frame on such a plan too (with the
 // isolated_frames certificate).
-bool any_mirrored(const Column& mirrors);
+bool any_mirrored(std::span<const int64_t> mirrors);
 // Whether every ring has three vertices or more and repeats no vertex: a
 // keyhole (a hole stitched to its hull by a cut line) repeats its cut feet,
 // and a cut line is no boundary edge. Inputs: x, y, sizes columns. One sort of
 // one (ring, x, y) key per vertex and one parallel pass over the sorted keys:
 // O(V log V) for V vertices; 16 B per vertex temporarily (key order and ring).
-bool simple_rings(const Table& rings);
+bool simple_rings(TableView rings);
 // Exact sufficient certificate for applying a row generator without changing
 // the placement tree. Failure selects the native image-frame leg.
-bool generator_commutes(const Table& placements, const std::vector<double>& angles,
+bool generator_commutes(TableView placements, const std::vector<double>& angles,
                         const std::vector<double>& magnifications, int op,
                         const Column& args, const std::vector<double>& values);
-Table select(const Table& input, const Column& rows);
+Table select(TableView input, const Column& rows);
 Table metadata(const Column& sizes);
 std::unique_ptr<api::PolygonSet> curved(api::PolygonSet& input, uint32_t key, int op, const Column& args);
-std::unique_ptr<api::PolygonSet> curved_columns(uint32_t key, const Table& input, int op, const Column& args);
+std::unique_ptr<api::PolygonSet> curved_columns(uint32_t key, TableView input, int op, const Column& args);
 std::unique_ptr<api::PolygonSet> hulls(api::PolygonSet& input);
 }

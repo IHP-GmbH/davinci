@@ -15,7 +15,7 @@ Davinci 1.3.1 against KLayout 0.30.9, the whole rule deck, 12 physical cores eac
 <!-- END generated:headline -->
 
 [![CI](https://github.com/IHP-GmbH/davinci/actions/workflows/ci.yml/badge.svg)](https://github.com/IHP-GmbH/davinci/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.3.1-blue.svg)](docs/changelog.rst)
+[![Release](https://img.shields.io/badge/release-v1.4.0-blue.svg)](docs/changelog.rst)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/downloads/)
 
@@ -64,6 +64,10 @@ The averages hold the 146 designs run on 12 cores whose KLayout run finished. Ke
 <sub>**Method.** Davinci 1.3.1, measured on the engine commit `b9e163bc` (the release's later engine commits change docs, tests, the version and text only, plus a fix: a property-constrained check against the nets of a layer the design does not draw answers instead of stopping the run; no run measured here stopped there), the IHP SG13G2 deck at `835c7f2`, the GF180MCU deck at `89e97ce`; deep (hierarchical) mode, the whole rule deck with the antenna deck (IHP SG13G2: `--table_jobs=12 --max_memory_gb=30 --antenna`; GF180MCU: `--variant=C --offgrid --density --mp=12 --max_memory_gb=10 --antenna`), one run per design. **KLayout 0.30.9**, deep mode, one tool at a time on 12 physical cores, from earlier runs: its time is its **longest deck part** (it runs its main, antenna and, for GF180MCU, density decks as separate parts), its peak memory its largest part's. **Machine:** an x86-64 virtual machine with 24 cores / 48 threads (3 × 8-core Intel Xeon, Skylake class) and 62 GiB of RAM. Davinci ran pinned to **12 physical cores**; 158 of the 159 designs on 12 cores ran in the packed setup: two lanes at the same time on the machine's two 12-core halves (each with its own cores, sharing the memory and the disk), each lane running its designs one after another; the other one alone (`FMD_QNC_merged_aes`). The four largest IHP SG13G2 designs also ran alone on all 48 CPUs (`--thr=48 --table_jobs=24 --max_memory_gb=50`). Peak memory: the whole process tree.</sub>
 <!-- END generated:method -->
 
+**Correctness, 1.4.0.** Every rule of the IHP SG13G2 and GF180MCU decks is compared with the reference decks under
+KLayout 0.30.9, marker by marker, on full chips and on the decks' test layouts; what still differs, and why, is in
+**[docs/KNOWN_DIFFERENCES.md](docs/KNOWN_DIFFERENCES.md)**.
+
 **[docs/RESULTS.md](docs/RESULTS.md)** has the designs KLayout did not finish, the four largest designs on 12 cores
 and on 48 CPUs, the photonics and GPU tables, the slower or heavier cases, the report comparisons, and
 the whole-deck KLayout 0.30.9 comparison as CSV.
@@ -90,16 +94,15 @@ python quick_start.py     # writes drc.lyrdb: one marker under each rule
 **2. Run a foundry rule deck** (optional):
 
 ```bash
-cd ..                                              # back to the folder holding install_pdk.sh
-git clone https://github.com/mabrains/davinci_IHP_PDK.git ../davinci_IHP_PDK
-./install_pdk.sh ../davinci_IHP_PDK               # adds davinci-drc-ihp
+source ~/davinci/activate                          # the environment install.sh made
+python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"
+git clone -b v1.4.0 https://github.com/IHP-GmbH/davinci_IHP_PDK.git ../davinci_IHP_PDK   # its test layouts
 davinci-drc-ihp --path=../davinci_IHP_PDK/testing/testcases/unit/metal1.gds --run_dir=drc_ihp
 ```
 
 It exits with 1: the test layout has violations, and the report lists them. GF180MCU works the
-same way (`davinci_gf180`, `davinci-drc-gf180`; the deck is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new)).
-Other modes and locations:
-**[docs/INSTALLING.md](docs/INSTALLING.md)**.
+same way (`davinci_gf180`, `davinci-drc-gf180`; the deck is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new)). A deck checkout installs with `./install_pdk.sh`;
+other modes and locations: **[docs/INSTALLING.md](docs/INSTALLING.md)**.
 
 ## Check it yourself: one public chip per technology
 
@@ -304,7 +307,7 @@ Not implemented, and where semantics differ: [the command reference](docs/SYNTAX
 import davinci
 
 s = davinci.settings
-print(s.device)                   # cpu -- the default: the C++ engine on the CPU
+print(s.device)                   # auto -- the default: the GPU only where measured faster
 s.threads = 8                     # default None: the engine chooses
 s.max_threads = 16                # a ceiling on whatever the engine chooses
 s.max_memory_gb = 8               # a ceiling, not a reservation
@@ -313,9 +316,10 @@ s.on_degenerate_ring = "error"    # malformed input: "ignore", "warn" (the defau
 
 | setting | values | default |
 |---|---|---|
-| `device` | `"cpu"`, `"gpu"` (the work a GPU does faster), `"auto"` (stays on the CPU) | `"cpu"` |
+| `device` | `"cpu"` (never opens a device), `"gpu"` (asks for the GPU), `"auto"` (the GPU where measured faster; a CPU run without one) | `"auto"` |
+| `gpu` | `"auto"`, `"on"`, `"off"` (opens no device library, whatever `device` says) | `"auto"` |
 
-A setting refuses a value it does not understand. A deck run reads `DAVINCI_DEVICE`. The settings:
+A setting refuses a value it does not understand. A deck run takes `device` from the runner's `--device` (`"auto"` unless given) and reads `DAVINCI_GPU` from the environment. The settings:
 [the settings guide](docs/guide/settings.rst).
 
 </details>
@@ -323,8 +327,9 @@ A setting refuses a value it does not understand. A deck run reads `DAVINCI_DEVI
 <details>
 <summary><b>Hardware: CPU and GPU</b></summary>
 
-Davinci runs on the CPU by default. With `settings.device = "gpu"` (or `DAVINCI_DEVICE=gpu`), the
-C++ engine sends the work a GPU does faster to its OpenCL lane and keeps the rest on the CPU. On a small design the
+Davinci 1.4.0 runs with `settings.device = "auto"` by default: on a machine with a usable OpenCL GPU the
+C++ engine sends the work the GPU is measured to do faster to its OpenCL lane and keeps the rest on the CPU;
+without one, it is a CPU run. `"cpu"` (`DAVINCI_DEVICE=cpu` for a script, `--device=cpu` for a deck run, or `DAVINCI_GPU=off`) keeps everything on the CPU. On a small design the
 GPU's start-up can cost more than it saves.
 
 On two IHP SG13G2 designs on one laptop, a CPU + GPU run of the whole deck was 1.19× and 1.14× as fast as a
@@ -348,16 +353,16 @@ These measurements cover two IHP designs. Other devices have no published whole-
 On one more GPU run of each design the GPU answered 4 one-layer `space` checks and 52 and 76 net joins; no GPU
 answer was rejected. The method and the limits: [docs/guide/hardware.rst](docs/guide/hardware.rst).
 
-- **CPU: the default.** The C++ engine answers on the CPU with NumPy;
+- **CPU: every command.** The C++ engine answers on the CPU with NumPy;
   `davinci.cpproute.log_summary()` logs how many calls it answered.
-- **GPU: optional, through OpenCL.** With `settings.device = "gpu"`, the commands run in C++ on the
+- **GPU: optional, through OpenCL.** With `settings.device` `"auto"` or `"gpu"`, the commands run in C++ on the
   host as on a CPU run; eligible work goes to the C++ kernels' **OpenCL** device lane:
   one-layer `space` / `isolated` checks and net extractions, where the machine's cached measurements
   predict a saving. The measured RTX 5070 run produced the same reports as the
   CPU run on both designs above. Space and nets choose among devices with exact
-  answers using measured costs, including start-up. The machine is calibrated with
-  `DAVINCI_OPENCL_RECALIBRATE=1`, and until then a GPU run stays on the CPU and loads no
-  driver. `DAVINCI_OPENCL_DEVICE` accepts comma-separated platform:device indices,
+  answers using measured costs, including start-up. The first automatic run of a new engine
+  build on a machine with an OpenCL GPU measures it once, in a child process, under a lock in
+  the lane's cache folder. `DAVINCI_OPENCL_DEVICE` accepts comma-separated platform:device indices,
   `pci:0000:01:00.0` keys or name substrings such as `5070`. It defaults to
   `settings.gpu_devices`. A single matching device is forced. Choices are cached beside
   binaries in `DAVINCI_OPENCL_CACHE`; empty disables caching and recalibrates each process.
@@ -396,7 +401,7 @@ cd ..                      # import davinci from anywhere but python/, which hol
 The build targets this machine's CPU; `DAVINCI_MARCH=generic` builds for any x86-64 CPU.
 After changing a C++ header or a Cython file, `rm -rf build davinci/_core.cpp davinci/_kernel.cpp`
 (or `./build.sh --skip-deps`). `DAVINCI_BUILD_JOBS=4` lowers the compiler count;
-per-compiler memory was not measured for 1.3.1.
+per-compiler memory is not measured.
 GPU builds and troubleshooting: **[docs/BUILDING.md](docs/BUILDING.md)**.
 
 </details>
@@ -431,7 +436,8 @@ NOTICE                  the engine's licence notice and the third-party notice (
                         with local patches 0001-0016); full texts in LICENSE
                         and src/third_party/clipper2/LICENSE
 python/davinci/         the installable package
-  _core.pyx  _kernel.pyx  Cython bindings of the two C++ extensions
+  _core.pyx  _kernel*.pyx  Cython bindings of the two C++ extensions (_kernel.pyx plus
+                        its _kernel_<part>.pyx parts and included .pxi bindings)
   layer.py  layout.py     the user-facing objects
   checks.py  selects.py   checks, row filters and relational selectors
   builders.py             booleans, sizing, transforms, edge construction
@@ -457,7 +463,8 @@ install.sh  install_pdk.sh  build.sh   install Davinci, add a rule deck, build f
 | **[docs/INSTALLING.md](docs/INSTALLING.md)** | `install.sh` and `install_pdk.sh`: the three ways to install, saved answers, rule decks |
 | **[docs/BUILDING.md](docs/BUILDING.md)** | Building from source, GPU builds, the docs build, troubleshooting |
 | **[docs/TOOLS.md](docs/TOOLS.md)** | Command-line tools: `davinci-lyrdb2layout` and the corpus fetchers |
-| **[docs/RESULTS.md](docs/RESULTS.md)** | The results against KLayout: per PDK, per design (CSV), the known differences |
+| **[docs/RESULTS.md](docs/RESULTS.md)** | The results against KLayout: per PDK, per design (CSV) |
+| **[docs/KNOWN_DIFFERENCES.md](docs/KNOWN_DIFFERENCES.md)** | What still differs from KLayout 0.30.9, and why, with the ids the tests name |
 | **[testing/README.md](testing/README.md)** | The test tree, how the tests are written, and the deck results |
 
 ## Contributing

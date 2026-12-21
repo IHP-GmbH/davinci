@@ -33,10 +33,22 @@ THE ARGUMENT IS RESOLVED ON THE HOST, ONCE, AT OUTPUT. ``notes=`` on
                     nothing
     a str           the name of a STRING property column; a row whose
                     value is absent gets no note
-    a callable      ``row -> sequence of str``, called with each
-                    written row's position in the layer
     a sequence      one sequence of str per row of the layer -- or, for
                     a one-row output, the row's lines themselves
+
+A callable is refused: a note's text is never made by Python code per
+row. ``notes_format=`` (beside ``notes=``, never with it) writes one
+line per row from the row's own values, filled in C++: a printf-style
+format whose every placeholder names its value, ``%(name)<flags><width>
+.<precision><conversion>`` as Python's ``%`` spells a named value --
+flags ``-+ #0``; ``d`` and ``i`` write a number's integer part, ``f F e
+E g G`` a number, ``s`` text; ``%%`` is a percent sign. A name is, in
+this order: a property column of the layer; ``row``, the row's position
+in the layer; or a measure of the row's geometry in microns --
+``left``, ``bottom``, ``right``, ``top`` (its box) on every kind, plus
+``area`` (um^2) on polygons, ``length`` on edges and ``distance`` on
+edge pairs (the shortest distance between the pair's edges, 0 where
+they touch). A row whose named property is absent gets no note.
 
 ``rows=`` subsets the notes exactly as it subsets the geometry, and a
 count that matches neither the layer nor the subset raises: a note
@@ -65,8 +77,12 @@ external string sequences in the compiled interface; C++ builds the columns.
 
 from __future__ import annotations
 
-__all__ = ["DEFAULT", "PackedNotes", "output_notes", "pack_lists",
-           "pack_grid", "tagged_values"]
+from types import SimpleNamespace
+
+from davinci._kernel import ReadColumnSlot
+
+__all__ = ["DEFAULT", "NoteFormat", "PackedNotes", "note_format", "output_notes",
+           "pack_lists", "pack_grid", "tagged_values"]
 
 DENSITY_NAMES = ("density_num2", "density_den2")
 
@@ -90,6 +106,73 @@ class _Default:
 DEFAULT = _Default()
 
 
+class NoteFormat:
+    """A ``notes_format=`` argument, parsed and checked once.
+
+    Attributes
+    ----------
+    spec : str
+        The format as given.
+    names : list of str
+        Each placeholder's name, in the order written.
+    """
+
+    __slots__ = ("spec", "names")
+
+    def __init__(self, spec):
+        """Parse the format in C++.
+
+        Parameters
+        ----------
+        spec : str
+            A printf-style line whose every placeholder names its
+            value (see the module docstring).
+
+        Raises
+        ------
+        TypeError
+            If ``spec`` is not a str.
+        ValueError
+            If a placeholder is not well formed; the message names it.
+        """
+        if not isinstance(spec, str):
+            raise TypeError(f"notes_format takes a str, not {type(spec).__name__}")
+        from davinci._kernel import facade_note_format_fields
+
+        self.spec = spec
+        self.names = facade_note_format_fields(spec)[0]
+
+
+def note_format(notes, notes_format):
+    """Fold an output's ``notes_format=`` into its ``notes=``.
+
+    Parameters
+    ----------
+    notes : object
+        The ``notes=`` argument.
+    notes_format : str or None
+        The ``notes_format=`` argument.
+
+    Returns
+    -------
+    object
+        ``notes`` when no format is given, else the parsed
+        :class:`NoteFormat`.
+
+    Raises
+    ------
+    TypeError
+        If both are given, or the format is not a str.
+    ValueError
+        If a placeholder is not well formed.
+    """
+    if notes_format is None:
+        return notes
+    if notes is not DEFAULT:
+        raise TypeError("notes= and notes_format= both give a marker's text; pass one of them")
+    return NoteFormat(notes_format)
+
+
 class PackedNotes:
     """Notes in the writer's flat form.
 
@@ -110,7 +193,39 @@ class PackedNotes:
         How many items the notes describe.
     """
 
-    __slots__ = ("text", "note_off", "item_off", "kind", "count")
+    __slots__ = ("_text", "_note_off", "_item_off", "_kind", "count")
+
+    text = ReadColumnSlot("_text")
+    note_off = ReadColumnSlot("_note_off")
+    item_off = ReadColumnSlot("_item_off")
+    kind = ReadColumnSlot("_kind")
+
+    @classmethod
+    def _from_columns(cls, text, note_off, item_off, kind=None):
+        """Retain the native packer's checked column handles.
+
+        Returns
+        -------
+        PackedNotes
+            Density notes in window order.
+        """
+        out = cls.__new__(cls)
+        out._text, out._note_off, out._item_off, out._kind = text, note_off, item_off, kind
+        out.count = len(item_off) - 1
+        return out
+
+    def _writer_fields(self):
+        """Use the current public header after an export or column replacement.
+
+        Returns
+        -------
+        object
+            Writer columns with their storage pinned through the report call.
+        """
+        from davinci._kernel import _slot_argument
+
+        return SimpleNamespace(text=_slot_argument(self._text), note_off=_slot_argument(self._note_off),
+                               item_off=_slot_argument(self._item_off), kind=_slot_argument(self._kind))
 
     def __init__(self, text, note_off, item_off, kind=None):
         """Hold the arrays.
@@ -129,27 +244,6 @@ class PackedNotes:
         self.kind = (None if kind is None
                      else facade_note_buffer(kind, "uint8"))
         self.count = int(self.item_off.size) - 1
-
-
-def _pack(encoded, counts, kinds=None):
-    """The flat form from encoded notes and a per-item count.
-
-    Parameters
-    ----------
-    encoded : list of bytes
-    counts : numpy.ndarray
-        int64, notes per item.
-    kinds : list of int, optional
-        One kind per note; omitted for all-text notes.
-
-    Returns
-    -------
-    PackedNotes
-    """
-    from davinci._kernel import facade_pack_encoded
-
-    text, note_off, item_off, kind = facade_pack_encoded(encoded, counts, kinds)
-    return PackedNotes(text, note_off, item_off, None if kinds is None else kind)
 
 
 def pack_lists(per_item):
@@ -235,14 +329,14 @@ def _from_column(layer, name, sel):
     TypeError
         If the column holds numbers.
     """
-    from davinci._kernel import facade_note_column
+    from davinci._kernel import facade_store_note_column
 
     props = getattr(layer, "_props", None)
     if props is None or name not in props.names():
         raise ValueError(f"notes name the property {name!r}, which the layer does not carry")
     if props.kind(name) != "string":
         raise TypeError(f"notes from a property need a STRING column; {name!r} holds numbers")
-    return PackedNotes(*facade_note_column(props.column(name), sel))
+    return PackedNotes(*facade_store_note_column(props, name, sel))
 
 
 def _from_sequence(notes, size, sel, n_written):
@@ -321,14 +415,12 @@ def tagged_values(props, sel):
     the grid is the item order, and the notes per item are the count
     of what is not None. No python loop walks the rows.
     """
-    from davinci._kernel import facade_tagged_notes
+    from davinci._kernel import facade_store_notes
 
     names = props.names()
     if not names:
         return None
-    columns = [props.column(n) for n in names]  # loop-ok: property columns
-    kinds = [props.kind(n) for n in names]  # loop-ok: property columns
-    arrays = facade_tagged_notes(names, columns, kinds, sel)
+    arrays = facade_store_notes(props, names, sel)
     return None if arrays[0].size == 0 else PackedNotes(*arrays)
 
 
@@ -355,15 +447,15 @@ def _default(layer, sel, dbu, arrays):
     if set(DENSITY_NAMES) <= set(props.names()):
         if arrays is None:
             return None
-        from davinci.writer.density_notes import (local_density_notes,
+        from davinci.writer.density_notes import (_local_density_notes,
                                                   polygon_boxes)
-        boxes = polygon_boxes(arrays)
+        boxes = polygon_boxes(arrays, _native=True)
         if boxes[0].size == 0:
             return None
         from davinci._kernel import facade_props
 
         sub = props if sel is None else facade_props(props, sel)
-        return pack_grid(local_density_notes(sub, boxes, int(dbu)))
+        return PackedNotes._from_columns(*_local_density_notes(sub, boxes, int(dbu), packed=True))
     return tagged_values(props, sel)
 
 
@@ -394,7 +486,7 @@ def output_notes(layer, rows, notes, dbu, arrays=None):
     Raises
     ------
     TypeError
-        For a form the module does not take.
+        For a form the module does not take: a callable among them.
     """
     if notes is None:
         return None
@@ -405,18 +497,20 @@ def output_notes(layer, rows, notes, dbu, arrays=None):
         return _default(layer, sel, dbu, arrays)
     if isinstance(notes, str):
         return _from_column(layer, notes, sel)
+    if isinstance(notes, NoteFormat):
+        from davinci._kernel import facade_format_notes
+
+        return PackedNotes(*facade_format_notes(layer, notes.spec, sel, int(dbu)))
     if callable(notes):
-        from davinci._kernel import facade_sequence
-
-        positions = facade_sequence(size, increment=True) if sel is None else sel
-        from davinci._kernel import facade_callback_notes
-
-        return PackedNotes(*facade_callback_notes(notes, positions))
+        raise TypeError("notes take None, a property name or a sequence; a callable is not taken -- "
+                        "write the line with notes_format=")
     if isinstance(notes, (bytes, bytearray)):
         raise TypeError("notes are str, not bytes")
     try:
         seq = list(notes)
     except TypeError:
-        raise TypeError(f"notes take None, a property name, a callable or "
-                        f"a sequence, not {type(notes).__name__}") from None
-    return _from_sequence(seq, size, sel, n_written)
+        raise TypeError(f"notes take None, a property name or a sequence, "
+                        f"not {type(notes).__name__}") from None
+    from davinci._kernel import _facade_admitted_notes
+
+    return PackedNotes(*_facade_admitted_notes(seq, size, sel, n_written))

@@ -16,9 +16,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p8/preparation.hpp"
+#include "port/p8/payload_columns.hpp"
 #include "machine/column_ops.hpp"
 #include "checks/parallel.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -41,6 +43,118 @@ void columns(const std::vector<Column>& cols, size_t count) {
 }
 void real(Buffer& b, i64 at, double v) { std::memcpy(static_cast<char*>(b.data()) + 8 * at, &v, 8); }
 }
+
+namespace {
+template<typename T>
+std::string calibration_hex(T value) {
+    char digits[32];
+    auto end = std::to_chars(digits, digits + sizeof digits, value, 16);
+    return {digits, end.ptr};
+}
+
+// Round toward zero as int(float) does, including finite doubles outside int64.
+std::string integral_hex(double value) {
+    if (std::isnan(value)) throw std::invalid_argument("cannot convert float NaN to integer");
+    if (std::isinf(value)) throw std::overflow_error("cannot convert float infinity to integer");
+    int exponent = 0;
+    const double fraction = std::frexp(std::abs(value), &exponent);
+    const int shift = std::max(0, exponent - std::numeric_limits<double>::digits);
+    const auto significand = static_cast<uint64_t>(std::ldexp(fraction, exponent - shift));
+    std::string digits = calibration_hex(significand << (shift % 4));
+    digits.append(static_cast<size_t>(shift / 4), '0');
+    if (significand && value < 0) digits.insert(digits.begin(), '-');
+    return digits;
+}
+}  // namespace
+
+std::vector<std::string> calibration_integers(Column input) {
+    std::vector<std::string> words(static_cast<size_t>(input.size));
+    std::generate(words.begin(), words.end(), [input, row = int64_t{0}]() mutable {
+        const auto index = row++;
+        if (input.type == F64) return integral_hex(input.real(index));
+        if (input.type == U64) {
+            uint64_t number;
+            std::memcpy(&number, static_cast<const char*>(input.data) + index * input.stride, sizeof number);
+            return calibration_hex(number);
+        }
+        const auto number = input.integer(index);
+        return calibration_hex(input.type == Bool ? int64_t(number != 0) : number);
+    });
+    return words;
+}
+
+std::vector<int64_t> calibration_candidates(Column input) {
+    std::vector<int64_t> result(static_cast<size_t>(input.size));
+    std::generate(result.begin(), result.end(), [input, row = int64_t{0}]() mutable {
+        const auto index = row++;
+        if (input.type == F64) {
+            const double number = input.real(index);
+            if (std::isnan(number)) throw std::invalid_argument("cannot convert float NaN to integer");
+            if (std::isinf(number)) throw std::overflow_error("cannot convert float infinity to integer");
+            if (number < -0x1p63 || number >= 0x1p63)
+                throw std::overflow_error("Python int too large to convert to C long");
+            return static_cast<int64_t>(number);
+        }
+        if (input.type == U64) {
+            uint64_t number;
+            std::memcpy(&number, static_cast<const char*>(input.data) + index * input.stride, sizeof number);
+            if (number > INT64_MAX) throw std::overflow_error("Python int too large to convert to C long");
+            return static_cast<int64_t>(number);
+        }
+        const auto number = input.integer(index);
+        return input.type == Bool ? int64_t(number != 0) : number;
+    });
+    return result;
+}
+
+std::string select_measurements(const FormatMeasurements& measurements, bool durable,
+                                const std::string& rate, const std::string& tolerance) {
+    const auto encoded = [](const std::vector<int64_t>& values) {
+        return calibration_integers({values.data(), static_cast<int64_t>(values.size()), sizeof(int64_t), I64});
+    };
+    return calibration_select(encoded(measurements.widths), encoded(measurements.medians),
+                              durable ? calibration_hex(measurements.bytes) : "0", durable, rate, tolerance);
+}
+
+p4::Column expression_numbers(Column source) {
+    p4::Column result;
+    if (source.type == F64 && source.stride == sizeof(double) && source.size > 0 &&
+        reinterpret_cast<uintptr_t>(source.data) % alignof(double) == 0) {
+        const auto* data = static_cast<const double*>(source.data);
+        result.numbers.assign(data, data + source.size);
+    } else if (source.type == Bool) {
+        result.numbers.resize(source.size);
+        // The caller may have written a noncanonical byte through a uint8 view.
+        std::generate(result.numbers.begin(), result.numbers.end(), [source, row = int64_t{0}]() mutable {
+            return double(source.integer(row++) != 0);
+        });
+    } else {
+        result.numbers.resize(source.size);
+        import_numbers(source, result.numbers);
+    }
+    p4::value_kind(result, false, false, source.type == Bool);
+    return result;
+}
+
+hierarchy::TypedSpan expression_truth_span(const p4::Column& value, int64_t rows) {
+    auto flags = std::make_shared<std::vector<uint8_t>>(p4::truth_column(value, rows));
+    // The VM writes zero or one into every byte, the native boolean column format.
+    static_assert(sizeof(bool) == sizeof(uint8_t));
+    return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(flags,
+        std::span(reinterpret_cast<bool*>(flags->data()), flags->size()));
+}
+
+void export_expression_bools(const p4::Column& value, uint8_t* output) noexcept {
+    std::transform(value.numbers.begin(), value.numbers.end(), output,
+                   [](double number) { return number != 0.0; });
+}
+
+int bind_expression_input(p4::Program& program, const std::string& key, const p4::Column& value) {
+    program.input(key, value);
+    return program.add("input", "", key, {}, {});
+}
+
+
 Buffers selection_rows(Column rows) {
     auto copy = convert(rows, I64, {}, false);
     bool changed = false;

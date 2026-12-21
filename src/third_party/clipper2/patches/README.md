@@ -472,8 +472,8 @@ test at those sites.
 **Measured** (3,000 random sets of 2-6 slivers, each a triangle whose third
 vertex lies within 1.5 units of the line through the other two, against
 KLayout 0.30.9; with the patch / without it): their merge is exact on 2,609 /
-736, `- box` on 2,396 / 991, `& box` on 2,314 / 2,071; beyond the gate's 1
-unit on 6 / 5, 4 / 4, 5 / 5 (two merges and two differences come within 1
+736, `- box` on 2,396 / 991, `& box` on 2,314 / 2,071; beyond the 1-unit
+tolerance on 6 / 5, 4 / 4, 5 / 5 (two merges and two differences come within 1
 unit). Three cases (merge, and two of them in `-` too) go from within 1 unit
 to beyond it, all of one kind: a sliver about 0.01 units
 thin crossed by another sliver, whose part beyond the crossing the reference's
@@ -1007,7 +1007,7 @@ walk counts (0011-0015's W324 counters, six of them) to process-wide
 atomics on its way out. A merge of a million small clusters calls Clipper2
 a million times on every thread, and those shared additions contended:
 1.1 M pairs of boxes took 8% more CPU and 3% more wall than without the
-patches (server, five interleaved rounds).
+patches (a 24-core / 48-thread x86-64 machine, five interleaved runs).
 
 **Fix:** a third test-only switch, `SetDavinciSweepCounting`, read once per
 `Execute` like the other two. The counts reach the totals only while a test

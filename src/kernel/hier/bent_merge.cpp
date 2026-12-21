@@ -862,6 +862,7 @@ void bent_merge(const BentRows& rows, const BentPlacements& p, i64 cell_count, s
         }
     }
     // the placements' transforms and, per parent, its rows in their listed order
+    const auto cell_order = bottom_up(p, cell_count);
     std::vector<Xf> xf(static_cast<std::size_t>(p.count));
     std::vector<std::vector<i64>> placed_in(static_cast<std::size_t>(cell_count));
     double widest = 1.0;
@@ -876,7 +877,7 @@ void bent_merge(const BentRows& rows, const BentPlacements& p, i64 cell_count, s
     // most the widest magnification, plus the ones here)
     const i64 margin = static_cast<i64>(std::ceil(widest)) + 2;
     std::vector<std::vector<Item>> items(static_cast<std::size_t>(cell_count));
-    for (const i64 c : bottom_up(p, cell_count)) {
+    for (const i64 c : cell_order) {
         std::vector<Member> members;
         const auto& mine = own[static_cast<std::size_t>(c)];
         for (std::size_t k = 0; k < mine.size(); ++k) {

@@ -23,8 +23,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <set>
 #include <stdexcept>
+#include <unordered_map>
+#include <utility>
 
 namespace davinci::checks::detail {
 
@@ -469,6 +473,220 @@ bool order_dependent_hides(const SubjectPool& sp, const Pair& p, Shielding verdi
     return (verdict == Shielding::AsGiven) == subject_part_leads;
 }
 
+// ------------------------------------------------------------------ the first edge of a one-polygon pair
+//
+// KLAYOUT 0.30.9'S PICK (decision 349, the owner: first_edges / second_edges stay, one edge of a one-layer pair
+// to each, by KLayout's own rule). Of a pair of two edges of ONE polygon KLayout keeps as first the object its
+// box scanner reports first (dbRegionCheckUtils.cc, Edge2EdgeCheckBase::add: no swap within a layer), and
+// first_edges / second_edges hand the pair out in that order (dbAsIfFlatEdgePairs.cc, dbDeepEdgePairs.cc).
+// A single-polygon check (width, notch: run_single_polygon_check) enters the polygon's edges in its stored
+// order -- the outer contour, then the holes by edge count and then by their points, each contour from its
+// lowest (then leftmost) vertex, the outer one clockwise and a hole counter-clockwise: the order the kernel
+// holds them in -- and scans them (db::box_scanner::do_process): up to 100 objects every overlapping pair
+// (i, j) with i before j, i first; above, a sweep -- the boxes sorted by bottom and taken in bands, each band
+// sorted by left, a pair reported once with the later one in the band's order first. The sweep is replayed
+// below with the same sorts and partitions on the same sequence, so it gives the same order. Deep mode does
+// all of it per cell, on the polygon in the cell's own frame (measured on 0.30.9: a cell placed in the eight
+// orientations gives the cell frame's pick in each): the frame the kernel is handed. A pair of TWO polygons
+// keeps the kernel's order (the polygon met first, first). A space check's one-polygon pairs take the same
+// single-polygon rule (KLayout's own scan set there also holds the neighbours' edges; the owner, 15 Dec:
+// "for space, it should randomly pick one and give the other").
+
+namespace {
+
+// The rank of every edge of one polygon in KLayout's stored order (above). The contours are the runs of
+// chained edges; a contour is a hole when it turns left at its lowest (then leftmost) start vertex; the outer
+// contours keep their order and come first, the holes follow by edge count and then by their vertices from
+// that start vertex (lower, then further left). O(n log n) for many holes, O(n) else.
+void klayout_edge_ranks(const Edge* e, i64 n, std::vector<i64>& rank) {
+    struct Contour {
+        i64 lo, hi, start;
+        bool hole;
+    };
+    thread_local std::vector<Contour> contours;
+    contours.clear();
+    for (i64 lo = 0; lo < n;) {
+        i64 hi = lo + 1;
+        while (hi < n && chained(e, hi - 1)) {
+            ++hi;
+        }
+        i64 start = lo;
+        for (i64 k = lo + 1; k < hi; ++k) {
+            if (e[k].y1 < e[start].y1 || (e[k].y1 == e[start].y1 && e[k].x1 < e[start].x1)) {
+                start = k;
+            }
+        }
+        const Edge& in = e[start == lo ? hi - 1 : start - 1];
+        const Edge& out = e[start];
+        const __int128 turn = static_cast<__int128>(in.x2 - in.x1) * (out.y2 - out.y1) -
+                              static_cast<__int128>(in.y2 - in.y1) * (out.x2 - out.x1);
+        contours.push_back({lo, hi, start, turn > 0});
+        lo = hi;
+    }
+    std::stable_sort(contours.begin(), contours.end(), [e](const Contour& a, const Contour& b) {
+        if (a.hole != b.hole) {
+            return !a.hole;
+        }
+        if (!a.hole) {
+            return false;
+        }
+        const i64 na = a.hi - a.lo, nb = b.hi - b.lo;
+        if (na != nb) {
+            return na < nb;
+        }
+        for (i64 k = 0; k < na; ++k) {
+            const Edge& ea = e[a.lo + (a.start - a.lo + k) % na];
+            const Edge& eb = e[b.lo + (b.start - b.lo + k) % nb];
+            if (ea.y1 != eb.y1) {
+                return ea.y1 < eb.y1;
+            }
+            if (ea.x1 != eb.x1) {
+                return ea.x1 < eb.x1;
+            }
+        }
+        return false;
+    });
+    rank.assign(static_cast<std::size_t>(n), 0);
+    i64 r = 0;
+    for (const Contour& c : contours) {
+        const i64 m = c.hi - c.lo;
+        for (i64 k = 0; k < m; ++k) {
+            rank[static_cast<std::size_t>(c.lo + (c.start - c.lo + k) % m)] = r++;
+        }
+    }
+}
+
+// KLayout's sweep (db::box_scanner::do_process above its brute-force threshold, fill factor 2) over the edges
+// e[0, n) entered in the order `order` (insertion position -> edge), with the enlargement `enl`: for every wanted
+// pair k (edges a[k], b[k]), first[k] = the edge reported first, -1 if the scanner never tests the pair.
+//
+// WHICH ONE IS FIRST, WITHOUT THE PAIR LOOP. The scanner reports a pair once, the first time it is tested; the
+// later object of the two by the bottom sort enters in some band, and the other is still in that band then (two
+// boxes that overlap with `enl` cannot leave it before); in that band's sweep by left the one sorted later is
+// processed as the new object while the other is still in the window, so the pair is tested there, the
+// later-sorted one first. Replaying the bands (the sort by bottom, each band's partition and sort by left, every
+// window partition of its sweep -- they set the next band's input order, and so how its ties sort) then gives
+// every wanted pair's order from its band's positions alone: O(n log n) plus the windows, not every candidate
+// pair as the scanner pays.
+void sweep_first(const Edge* e, const std::vector<i64>& order, i64 enl, const i64* a, const i64* b, i64 count,
+                 std::vector<i64>& first) {
+    const std::size_t n = order.size();
+    thread_local std::vector<BBox> bb;
+    thread_local std::vector<std::size_t> pp, ins, adj_off, adj;
+    thread_local std::vector<i64> entered, pos;
+    thread_local std::vector<i64> deciding;
+    bb.resize(n);
+    ins.resize(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Edge& g = e[order[k]];
+        bb[k] = {imin(g.x1, g.x2), imin(g.y1, g.y2), imax(g.x1, g.x2), imax(g.y1, g.y2)};
+        ins[static_cast<std::size_t>(order[k])] = k;
+    }
+    // the wanted pairs of every object (insertion positions), CSR
+    adj_off.assign(n + 1, 0);
+    for (i64 k = 0; k < count; ++k) {
+        ++adj_off[ins[static_cast<std::size_t>(a[k])] + 1];
+        ++adj_off[ins[static_cast<std::size_t>(b[k])] + 1];
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        adj_off[k + 1] += adj_off[k];
+    }
+    adj.resize(adj_off[n]);
+    {
+        std::vector<std::size_t> fill(adj_off.begin(), adj_off.end() - 1);
+        for (i64 k = 0; k < count; ++k) {
+            adj[fill[ins[static_cast<std::size_t>(a[k])]]++] = static_cast<std::size_t>(k);
+            adj[fill[ins[static_cast<std::size_t>(b[k])]]++] = static_cast<std::size_t>(k);
+        }
+    }
+    first.assign(static_cast<std::size_t>(count), -1);
+    entered.assign(n, -1);
+    pos.resize(n);
+    deciding.clear();
+    pp.resize(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        pp[k] = k;
+    }
+    const auto overlap = [&](std::size_t i, std::size_t j) {
+        const BBox& b1 = bb[i];
+        const BBox& b2 = bb[j];
+        return b1.xlo < b2.xhi + enl && b2.xlo < b1.xhi + enl && b1.ylo < b2.yhi + enl && b2.ylo < b1.yhi + enl;
+    };
+    std::sort(pp.begin(), pp.end(), [&](std::size_t x, std::size_t y) { return bb[x].ylo < bb[y].ylo; });
+    i64 y = bb[pp.front()].ylo;
+    auto current = pp.begin();
+    auto future = pp.begin();
+    i64 band = 0;
+    while (future != pp.end()) {
+        const i64 below = y + 1 - enl;
+        current = std::partition(current, future, [&](std::size_t k) { return bb[k].yhi < below; });
+        const auto min_band = static_cast<std::ptrdiff_t>(static_cast<std::size_t>(double(future - current) * 2.0));
+        i64 yy = y;
+        do {
+            yy = bb[*future].ylo;
+            do {
+                const std::size_t obj = *future;
+                entered[obj] = band;
+                for (std::size_t q = adj_off[obj]; q < adj_off[obj + 1]; ++q) {
+                    const std::size_t k = adj[q];
+                    const std::size_t other = ins[static_cast<std::size_t>(a[k])] == obj ? ins[static_cast<std::size_t>(b[k])]
+                                                                                          : ins[static_cast<std::size_t>(a[k])];
+                    if (other == obj || entered[other] >= 0) {
+                        deciding.push_back(static_cast<i64>(k));
+                    }
+                }
+                ++future;
+            } while (future != pp.end() && bb[*future].ylo == yy);
+        } while (future != pp.end() && future - current < min_band);
+        std::sort(current, future, [&](std::size_t x, std::size_t z) { return bb[x].xlo < bb[z].xlo; });
+        if (!deciding.empty()) {
+            for (auto t = current; t != future; ++t) {
+                pos[*t] = t - pp.begin();
+            }
+            for (const i64 k : deciding) {
+                const std::size_t ia = ins[static_cast<std::size_t>(a[k])], ib = ins[static_cast<std::size_t>(b[k])];
+                if (ia != ib && overlap(ia, ib)) {
+                    first[static_cast<std::size_t>(k)] = pos[ia] > pos[ib] ? a[k] : b[k];
+                }
+            }
+            deciding.clear();
+        }
+        // the band's sweep by left: only its window partitions, which order the next band's input
+        auto c = current;
+        auto f = current;
+        i64 x = bb[*c].xlo;
+        while (f != future) {
+            const i64 left_of = x + 1 - enl;
+            c = std::partition(c, f, [&](std::size_t k) { return bb[k].xhi < left_of; });
+            const auto min_box = static_cast<std::ptrdiff_t>(static_cast<std::size_t>(double(f - c) * 2.0));
+            i64 xx = x;
+            do {
+                xx = bb[*f].xlo;
+                do {
+                    ++f;
+                } while (f != future && bb[*f].xlo == xx);
+            } while (f != future && f - c < min_box);
+            x = xx;
+        }
+        y = yy;
+        ++band;
+    }
+    // a giant polygon's buffers are not kept for the thread's lifetime (a few tens of bytes an edge)
+    if (n > (static_cast<std::size_t>(1) << 20)) {
+        std::vector<BBox>().swap(bb);
+        std::vector<std::size_t>().swap(pp);
+        std::vector<std::size_t>().swap(ins);
+        std::vector<std::size_t>().swap(adj_off);
+        std::vector<std::size_t>().swap(adj);
+        std::vector<i64>().swap(entered);
+        std::vector<i64>().swap(pos);
+        std::vector<i64>().swap(deciding);
+    }
+}
+
+}  // namespace
+
+
 // Pass 0 for the subject edges [edge_lo, edge_hi): every pool edge that passes the
 // candidate filters and that the pair rules report, appended to `pairs` in subject-edge
 // order, pool candidates in grid order. `lookup` supplies this thread's stamp arrays
@@ -794,6 +1012,36 @@ void poly_pipeline_pairs(Scratch* team, int threads, const Edge* se, i64 ns, con
         t_shield = since(t_mark);
     }
 
+    // a one-polygon pair leaves with KLayout's first edge first (one_polygon_order)
+    thread_local std::vector<std::uint8_t> swapped;
+    swapped.clear();
+    // the common polygon (one contour, at most 100 edges) is held in the scanner's order: its pair's first edge is
+    // its lower edge, no lookup needed
+    const bool pick = pp.scanner_pair_order && self_pool && n_eps > 0;
+    const bool in_order = pick && polygon_in_scanner_order(se, ns);
+    if (pick && !in_order) {
+        thread_local std::vector<i64> first, second, at;
+        first.clear();
+        second.clear();
+        at.clear();
+        for (i64 n = 0; n < n_eps; ++n) {
+            if (!discarded[static_cast<std::size_t>(n)] && ltags[pairs[n].lj] == 0 && lown[pairs[n].lj] >= 0) {
+                first.push_back(pairs[n].ei);
+                second.push_back(lown[pairs[n].lj]);
+                at.push_back(n);
+            }
+        }
+        if (!at.empty()) {
+            thread_local std::vector<std::uint8_t> swap;
+            swap.assign(at.size(), 0);
+            one_polygon_order(se, ns, static_cast<i64>(pp.d), first.data(), second.data(),
+                              static_cast<i64>(at.size()), swap.data());
+            swapped.assign(static_cast<std::size_t>(n_eps), 0);
+            for (std::size_t k = 0; k < at.size(); ++k) {
+                swapped[static_cast<std::size_t>(at[k])] = swap[k];
+            }
+        }
+    }
     i64 kept = 0;
     for (i64 n = 0; n < n_eps; ++n) {
         if (discarded[static_cast<std::size_t>(n)]) {
@@ -801,8 +1049,10 @@ void poly_pipeline_pairs(Scratch* team, int threads, const Edge* se, i64 ns, con
         }
         const Pair& p = pairs[n];
         const i64 partner_tag = ltags[p.lj];
-        const Edge& f = p.m.first;
-        const Edge& s = p.m.second;
+        const bool own = pick && partner_tag == 0 && lown[p.lj] >= 0;
+        const bool swap = own && (in_order ? lown[p.lj] < p.ei : (!swapped.empty() && swapped[static_cast<std::size_t>(n)]));
+        const Edge& f = swap ? p.m.second : p.m.first;
+        const Edge& s = swap ? p.m.first : p.m.second;
         const i64 row[10] = {f.x1, f.y1, f.x2, f.y2, s.x1, s.y1, s.x2, s.y2,
                              subj_idx, partner_tag == 0 ? subj_idx : partner_tag - 1};
         if (pp.return_edge_rows) {
@@ -1159,6 +1409,9 @@ void run_pairs_on_edge_grid(Scratch* team, int threads, i64 si, const Polys& sub
         if (different_properties && intruder_group_props[owner] == subject_property) {
             continue;
         }
+        if (pp.twin_edge_owner != nullptr && pp.twin_edge_owner[j] == si) {
+            continue;  // the subject's own boundary on the other layer: neither a partner nor a shield
+        }
         if (!nets_match(pp.net_match, subject_net, pp.intruder_nets == nullptr ? 0 : pp.intruder_nets[owner])) {
             continue;  // outside the subject's net constraint: neither a partner nor a shield
         }
@@ -1181,6 +1434,52 @@ void run_pairs_on_edge_grid(Scratch* team, int threads, i64 si, const Polys& sub
 
 }  // namespace
 
+bool polygon_in_scanner_order(const Edge* e, i64 n) {
+    if (n <= 0 || n > kScanSetInOrder) {
+        return false;
+    }
+    for (i64 k = 0; k + 1 < n; ++k) {
+        if (!chained(e, k)) {
+            return false;
+        }
+    }
+    if (e[n - 1].x2 != e[0].x1 || e[n - 1].y2 != e[0].y1) {
+        return false;
+    }
+    for (i64 k = 1; k < n; ++k) {
+        if (e[k].y1 < e[0].y1 || (e[k].y1 == e[0].y1 && e[k].x1 < e[0].x1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void one_polygon_order(const Edge* e, i64 n, i64 enl, const i64* a, const i64* b, i64 count, std::uint8_t* swap) {
+    if (count <= 0) {
+        return;
+    }
+    thread_local std::vector<i64> rank, order, first;
+    klayout_edge_ranks(e, n, rank);
+    if (n <= kScanSetInOrder) {
+        for (i64 k = 0; k < count; ++k) {
+            swap[k] = rank[static_cast<std::size_t>(b[k])] < rank[static_cast<std::size_t>(a[k])] ? 1 : 0;
+        }
+        return;
+    }
+    order.resize(static_cast<std::size_t>(n));
+    for (i64 k = 0; k < n; ++k) {
+        order[static_cast<std::size_t>(rank[static_cast<std::size_t>(k)])] = k;
+    }
+    sweep_first(e, order, enl, a, b, count, first);
+    for (i64 k = 0; k < count; ++k) {
+        const i64 f = first[static_cast<std::size_t>(k)];
+        // a pair the scanner never tests (its boxes apart by the enlargement) keeps the polygon's order
+        swap[k] = f >= 0 ? (f == b[k] ? 1 : 0)
+                         : (rank[static_cast<std::size_t>(b[k])] < rank[static_cast<std::size_t>(a[k])] ? 1 : 0);
+    }
+}
+
+
 // Validate only delivered pairs and derive their CPU visit key, without querying a pair
 // grid or enumerating admissible pairs. CPU visits subject edges in order, then cells in
 // row-major order, then ascending pool indices. A stamped edge is first seen in the
@@ -1189,16 +1488,23 @@ void run_pairs_on_edge_grid(Scratch* team, int threads, i64 si, const Polys& sub
 // shielding only deletes rows. Cost: O(candidate edges + delivered rows), no pool gathering.
 i64 key_device_subject(Scratch& sc, i64 si, const Polys& polys, const Grid& bbox_grid,
                          const PipelineParams& pp, const std::vector<DeviceOrderRow>& delivered,
-                         std::array<std::uint64_t, 3>* keys) {
+                         std::array<std::uint64_t, 3>* keys, int pool) {
     const Edge* se = polys.e + polys.off[si];
     const i64 ns = polys.off[si + 1] - polys.off[si];
     const BBox sb = polys.bb[si];
     const i64 margin = ceil_i64(pp.d);
-    const bool hollow = pp.near_edge_pools && subject_is_hollow(se, ns, sb, margin);
-    if (hollow) {
+    // an own-polygon pool is the subject's edges alone (prepare_subject_pool): no candidates
+    const bool hollow = pool != POOL_INTRA && pp.near_edge_pools && subject_is_hollow(se, ns, sb, margin);
+    if (pool == POOL_INTRA) {
+        sc.cand.clear();
+    } else if (hollow) {
         find_candidates_near_edges(sc, se, ns, sb, polys.bb, bbox_grid, pp.d, si);
         build_subject_grid(sc, se, ns, pp.d);
     } else find_candidates_local(sc, sb, polys.bb, bbox_grid, pp.d, si);
+    if (pool != POOL_INTRA && pp.net_match == NetMatch::Same) {
+        // the subject's pool holds its own net's polygons alone (prepare_subject_pool)
+        keep_net_matched(sc.cand, pp.subject_nets[si], pp.intruder_nets, pp.net_match);
+    }
     // Candidate order determines pool order. Gaps left by filtered edges do not
     // change the ordering, so full polygon offsets replace a gathered edge lookup.
     std::size_t capacity = 16;
@@ -1271,8 +1577,13 @@ i64 key_device_subject(Scratch& sc, i64 si, const Polys& polys, const Grid& bbox
         // and (for hollow subjects) shares a subject-grid cell. Rechecking that
         // pool predicate here would repeat work for every delivered marker.
         Marker marker;
+        // under a net constraint the pair's polygons are ones it admits: under "different" never
+        // one polygon (one net), nor two of one net
+        const bool net_refused = pp.net_match != NetMatch::Any &&
+                                 (other == si ? pp.net_match == NetMatch::Different
+                                              : !nets_match(pp.net_match, pp.subject_nets[si], pp.intruder_nets[other]));
         if (value[8] != si || value[9] != other || other < si ||
-            (other == si && (partner <= ei || pp.different_polygons)) ||
+            (other == si && (partner <= ei || pp.different_polygons)) || net_refused ||
             edge_boxes_apart(a, b, pp.d) || !pp.rules->find_marker(a, b, marker)) {
             ++rejected;
             continue;
@@ -1330,6 +1641,10 @@ void subject_run_pairs_edge_grid_team(std::vector<Scratch>& team, int threads, i
 
 i64 team_size_for(i64 subject_edges, int threads) {
     return threads_for(subject_edges, kTeamEdgesPerThread, threads);
+}
+
+bool subject_pool_near_edges(const Edge* se, i64 ns, const BBox& sb, i64 di) {
+    return ns > 0 && subject_is_hollow(se, ns, sb, di);
 }
 
 }  // namespace davinci::checks::detail

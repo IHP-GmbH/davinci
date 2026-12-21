@@ -87,18 +87,26 @@ def test_boundary_edges_coalesce_collinear_seams(tmp_path, monkeypatch, family, 
 
 @pytest.mark.parametrize("family", ["angles", "magnified", "oblique", "offgrid", "rows"])
 @pytest.mark.parametrize("flat", [False, True])
-def test_pair_side_convention_keeps_canonical_report_order(tmp_path, monkeypatch, family, flat):
-    """Pair geometry is exact; side extraction follows canonical report order."""
+def test_pair_sides_are_the_references_own(tmp_path, monkeypatch, family, flat):
+    """Pair geometry is exact; first_edges / second_edges are the reference's own.
+
+    A width pair is two edges of one polygon, and the reference hands out as
+    its first edge the one its box scanner reports first -- the polygon's
+    order, or the scanner's sweep above 100 edges (decision 349;
+    ``test_first_edges_pick``). The flattened file is the reference's input
+    for both files: a layout placed at right angles is checked flat.
+    """
     paths = write(tmp_path, family)
     reference = Oracle(paths[1])
-    want = kl_snapshot(reference.region(1).width_check(150))
+    pairs = reference.region(1).width_check(150)
+    want = kl_snapshot(pairs)
     monkeypatch.setattr(CppLayer, "_cpp_interface", _forbidden)
     a = davinci.Layout(str(paths[int(flat)]), top_cell="TOP").read_layer(1, 0).width(0.15)
     assert snapshot(a, properties=False) == want
-    for side, name in enumerate(("first_edges", "second_edges")):
+    for name in ("first_edges", "second_edges"):
         before = route_counts()["cpp"].get(name, 0)
         got = snapshot(getattr(a, name)(), properties=False)
-        assert got == ("edge", sorted(p[side] for p in want[1]))
+        assert got == kl_snapshot(getattr(pairs, name)())
         assert route_counts()["cpp"].get(name, 0) > before
 
 
@@ -151,13 +159,14 @@ def test_space_pairs_equal_reference_on_merged_input(tmp_path, monkeypatch, flat
 
 
 def test_reference_pair_sides_are_not_a_function_of_geometry(tmp_path):
-    """Why symmetric pairs use a canonical side order rather than the reference's.
+    """Why a two-polygon pair's sides are not computed from its geometry.
 
     The reference's first edge of a symmetric pair depends on its scan order:
     translated copies of the same two edges come out in both orders, and space
     and isolated order the same edges differently. No rule computed from the
-    pair's geometry can reproduce it, so first_edges / second_edges take the
-    lesser edge first (the order the report writes) and only the union of the
+    pair's geometry alone can reproduce it: for one polygon's two edges the
+    engine replays the scanner over the polygon (``test_first_edges_pick``);
+    for two polygons it keeps the polygon met first, and only the union of the
     two sides is compared with the reference.
     """
     import klayout.db as db

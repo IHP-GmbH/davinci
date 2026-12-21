@@ -19,10 +19,11 @@ Random scenes with fixed seeds -- overlapping box clusters (L / T / U shapes),
 stars (sloped edges, a concave joint at every inner point), convex polygons and
 all of them mixed and overlapping -- sized in three corner modes by three
 amounts, each answer compared with klayout.db's ``Region.sized`` vertex for
-vertex after merging. No rectilinear case misses. 42 sloped cases miss today
-(the same with 1.2.0, which misses twelve more); they are listed in
-KNOWN_MISSES with the area of their XOR and are xfail-strict, so a fix that
-makes one KLayout's must take it off the list, and the count shows in CI.
+vertex after merging. Every case is KLayout's: the sloped growths since the
+sizer takes the reference's own contours and merges each polygon's on its
+own before merging the polygons' answers (W328, 15 Dec 2026; the 36 sloped
+cases listed in KNOWN_MISSES until then missed by 1 to 626 dbu^2).
+KNOWN_MISSES stays as the mechanism: a case added to it is xfail-strict.
 """
 
 import math
@@ -102,53 +103,12 @@ def _reference(path, amount, mode):
     return region.sized(amount, MODES.index(mode))
 
 
-#: The cases whose growth misses KLayout 0.30.9 today (DECISIONS W328), with the area of the XOR of the merged
-#: answers in dbu^2. Sloped shapes only -- no rectilinear case misses; 1.2.0 misses all of them and twelve more.
-#: Each is xfail-strict: a fix that makes one KLayout's must take it off this list.
-KNOWN_MISSES = {
-    "convex-diamond_limit-120-1": 72,
-    "convex-octagon_limit-120-1": 24,
-    "convex-octagon_limit-120-2": 58,
-    "convex-octagon_limit-120-3": 147,
-    "convex-square_limit-120-1": 40,
-    "convex-square_limit-120-2": 27,
-    "convex-square_limit-120-3": 1,
-    "mixed-diamond_limit-120-2": 228,
-    "mixed-diamond_limit-17-2": 57,
-    "mixed-diamond_limit-400-2": 626,
-    "mixed-octagon_limit-120-2": 37,
-    "mixed-octagon_limit-120-3": 135,
-    "mixed-octagon_limit-17-2": 38,
-    "mixed-octagon_limit-400-2": 141,
-    "mixed-square_limit-120-1": 13,
-    "mixed-square_limit-120-2": 3284,
-    "mixed-square_limit-120-3": 124,
-    "mixed-square_limit-17-2": 147,
-    "mixed-square_limit-400-2": 20633,
-    "star-diamond_limit-120-1": 106,
-    "star-diamond_limit-120-2": 133,
-    "star-diamond_limit-120-3": 141,
-    "star-diamond_limit-17-2": 30,
-    "star-diamond_limit-400-1": 165,
-    "star-diamond_limit-400-2": 152,
-    "star-diamond_limit-400-3": 169,
-    "star-octagon_limit-120-1": 236,
-    "star-octagon_limit-120-2": 488,
-    "star-octagon_limit-120-3": 246,
-    "star-octagon_limit-17-1": 12,
-    "star-octagon_limit-17-2": 8,
-    "star-octagon_limit-400-2": 32,
-    "star-octagon_limit-400-3": 165,
-    "star-square_limit-120-1": 351,
-    "star-square_limit-120-2": 491,
-    "star-square_limit-120-3": 493,
-    "star-square_limit-17-1": 271,
-    "star-square_limit-17-2": 62,
-    "star-square_limit-17-3": 98,
-    "star-square_limit-400-1": 479,
-    "star-square_limit-400-2": 576,
-    "star-square_limit-400-3": 54,
-}
+#: The cases whose growth misses KLayout 0.30.9 (DECISIONS W328), with the area of the XOR of the merged answers in
+#: dbu^2; each is xfail-strict. Empty since 15 Dec 2026: the 36 sloped cases listed here (1.2.0 missed twelve more)
+#: are KLayout's exactly now that a sloped growth is sized with the reference's contours (dbPolygon.cc
+#: polygon_contour::size, ported in bridge/sizer.cpp) and each polygon is merged on its own first, as the reference's
+#: SizingPolygonFilter does. Six mixed cases had left the list on 07 Dec 2026 with the snapping merge (decision 309).
+KNOWN_MISSES = {}
 
 
 def _cases():

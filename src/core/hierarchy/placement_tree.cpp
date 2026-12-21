@@ -19,6 +19,8 @@
 #include "hierarchy/placement_tree.hpp"
 #include "../../kernel/port/p5/transforms.hpp"
 #include "hierarchy/deep_scalar.hpp"
+#include "hierarchy/projection_columns.hpp"
+#include "hierarchy/tree_columns.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +28,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 
 namespace davinci::hierarchy {
@@ -230,9 +233,17 @@ LinearEntries linear_entries(const LinearPart& part) noexcept {
 void linear_entries_columns(const double* angle_degrees, const double* magnification,
                             const uint8_t* mirror, std::size_t count, double* a, double* b,
                             double* c, double* d) noexcept {
+    linear_entries_columns(angle_degrees, magnification, mirror, count, a, b, c, d, nullptr, count);
+}
+
+void linear_entries_columns(const double* angle_degrees, const double* magnification,
+                            const uint8_t* mirror, std::size_t count, double* a, double* b,
+                            double* c, double* d, const int64_t* rows, std::size_t source_count) {
     for (std::size_t i = 0; i < count; ++i) {
+        const size_t src = rows ? static_cast<size_t>(rows[i]) : i;
+        if (src >= source_count) throw std::out_of_range("variant row outside registry");
         const LinearEntries entries =
-            linear_entries(LinearPart {angle_degrees[i], magnification[i], mirror[i] != 0});
+            linear_entries(LinearPart {angle_degrees[src], magnification[src], mirror[src] != 0});
         a[i] = entries.a;
         b[i] = entries.b;
         c[i] = entries.c;
@@ -743,6 +754,16 @@ void PlacementTree::variant_boxes(W* const box[4], uint8_t* has, const W* const 
             }
         }
     }
+    // Public in-place boxes can be byte-offset NumPy buffers. These fixed-size
+    // loads and stores also preserve overlapping columns in their original order.
+    auto load = [](const W* col, size_t row) {
+        W value;
+        std::memcpy(&value, reinterpret_cast<const std::byte*>(col) + row * sizeof(W), sizeof(W));
+        return value;
+    };
+    auto store = [](W* col, size_t row, W value) {
+        std::memcpy(reinterpret_cast<std::byte*>(col) + row * sizeof(W), &value, sizeof(W));
+    };
     struct Mapped {
         uint32_t variant;
         W box[4];
@@ -757,8 +778,8 @@ void PlacementTree::variant_boxes(W* const box[4], uint8_t* has, const W* const 
         for (uint32_t v : variants_at[lv]) {
             const int64_t src = identity_of_cell[cell_of[v]];
             if (src < 0) continue;
-            const W a = matrix[0][v], b = matrix[1][v], c = matrix[2][v], d = matrix[3][v];
-            const W x0 = box[0][src], y0 = box[1][src], x1 = box[2][src], y1 = box[3][src];
+            const W a = load(matrix[0], v), b = load(matrix[1], v), c = load(matrix[2], v), d = load(matrix[3], v);
+            const W x0 = load(box[0], src), y0 = load(box[1], src), x1 = load(box[2], src), y1 = load(box[3], src);
             const W ax0 = box_mul(a, x0), ax1 = box_mul(a, x1);
             const W by0 = box_mul(b, y0), by1 = box_mul(b, y1);
             const W cx0 = box_mul(c, x0), cx1 = box_mul(c, x1);
@@ -771,7 +792,7 @@ void PlacementTree::variant_boxes(W* const box[4], uint8_t* has, const W* const 
                                      has[src]});
         }
         for (const Mapped& m : mapped) {
-            for (int k = 0; k < 4; ++k) box[k][m.variant] = m.box[k];
+            for (int k = 0; k < 4; ++k) store(box[k], m.variant, m.box[k]);
             has[m.variant] = m.has;
         }
         // PUSH: each live placement of a variant at this level grows its
@@ -804,14 +825,14 @@ void PlacementTree::variant_boxes(W* const box[4], uint8_t* has, const W* const 
                 hi_x = box_add(std::max<int64_t>(0, cx), std::max<int64_t>(0, rx));
                 hi_y = box_add(std::max<int64_t>(0, cy), std::max<int64_t>(0, ry));
             }
-            const W grown[4] = {box_add(box[0][child], static_cast<W>(box_add(ox, lo_x))),
-                                box_add(box[1][child], static_cast<W>(box_add(oy, lo_y))),
-                                box_add(box[2][child], static_cast<W>(box_add(ox, hi_x))),
-                                box_add(box[3][child], static_cast<W>(box_add(oy, hi_y)))};
-            box[0][parent] = std::min(box[0][parent], grown[0]);
-            box[1][parent] = std::min(box[1][parent], grown[1]);
-            box[2][parent] = std::max(box[2][parent], grown[2]);
-            box[3][parent] = std::max(box[3][parent], grown[3]);
+            const W grown[4] = {box_add(load(box[0], child), static_cast<W>(box_add(ox, lo_x))),
+                                box_add(load(box[1], child), static_cast<W>(box_add(oy, lo_y))),
+                                box_add(load(box[2], child), static_cast<W>(box_add(ox, hi_x))),
+                                box_add(load(box[3], child), static_cast<W>(box_add(oy, hi_y)))};
+            store(box[0], parent, std::min(load(box[0], parent), grown[0]));
+            store(box[1], parent, std::min(load(box[1], parent), grown[1]));
+            store(box[2], parent, std::max(load(box[2], parent), grown[2]));
+            store(box[3], parent, std::max(load(box[3], parent), grown[3]));
             has[parent] = 1;
         }
     }
@@ -1607,16 +1628,14 @@ template <typename T>
 void LayerExpansion<T>::plan_driver() {
     const uint32_t cells = m_tree.cell_count();
     const std::vector<uint64_t>& multiplicity = m_tree.multiplicity();
-    bool any_reached = false, any_lost = false;
-    for (uint32_t c = 0; c < cells; ++c) {
-        if (m_cell_ring_offset[c + 1] == m_cell_ring_offset[c]) continue;
-        (multiplicity[c] > 0 ? any_reached : any_lost) = true;
+    bool any_reached = false;
+    for (uint32_t c = 0; c < cells && !any_reached; ++c) {
+        any_reached = m_cell_ring_offset[c + 1] > m_cell_ring_offset[c] && multiplicity[c] > 0;
     }
     if (!any_reached) return;  // nothing the top places: an empty flatten
-    if (any_lost) {
-        throw std::runtime_error(
-            "flatten: content cell never reached by the composition -- schedule bug");
-    }
+    // A cell with content the chosen top never places (a label row is read
+    // for every cell; a polygon read is scoped to the top) has no image: each
+    // placement into it has a parent of multiplicity 0, so add() skips it.
     // An overflow is a REFUSAL, not a defect, so it has its own type (the
     // binding raises OverflowError): the command then refuses the call.
     if (m_tree.multiplicity_overflowed()) {
@@ -2204,6 +2223,7 @@ DeepScalarResult PlacementTree::scalar_reduce(const LayerRings<T>& rings,
             static_cast<uint64_t>(size) > rings.vertex_count - static_cast<uint64_t>(start))
             throw std::invalid_argument("deep scalar: ring window outside vertex columns");
         const auto variant = rings.owner_variant[row];
+        if (variant >= variant_count()) throw std::out_of_range("placement tree: invalid row variant");
         cells[row] = cell_of_variant(variant);
         const auto part = variant_linear(variant);
         if (part.angle_degrees != 0 || part.magnification != 1 || part.mirror)
@@ -2305,3 +2325,77 @@ template DeepScalarResult PlacementTree::scalar_reduce<int32_t>(const LayerRings
 template DeepScalarResult PlacementTree::scalar_reduce<int64_t>(const LayerRings<int64_t>&, ScalarOperation) const;
 
 }  // namespace davinci::hierarchy
+
+namespace davinci::hierarchy::projection {
+namespace {
+TypedSpan index_column(const std::vector<uint32_t>& ids) {
+    int64_t* data;
+    auto span = output_column(ids.size(), data);
+    widen_cell_ids(ids, data);
+    return span;
+}
+} // namespace
+
+IndexColumns live_edges(const PlacementTree& tree) {
+    return {false, index_column(tree.live_edge_parent()), index_column(tree.live_edge_child())};
+}
+
+IndexColumns live_rows(const PlacementTree& tree) {
+    if (tree.all_reached()) return {true, {}, {}};
+    return {false, index_column(tree.live_single_rows()), index_column(tree.live_lattice_rows())};
+}
+
+TypedSpan carries(const PlacementTree& tree, const uint8_t* flags) {
+    auto values = tree.carries(flags);
+    std::ranges::transform(values, values.begin(), [](uint8_t flag) { return flag != 0; });
+    return take_tree_column(values);
+}
+
+namespace {
+
+template<class T>
+ProjectedColumns project_width(const PlacementTree& tree, const FrameInput& inputs, const WindowSet* windows,
+                               const uint8_t* holes, int threads, const Options& options, bool validate_only) {
+    auto rings = inputs.rings<T>();
+    rings.hole = holes;
+    rings.edge_rows = options.edges;
+    LayerExpansion<T> expansion(tree, rings, windows, threads);
+    ProjectedColumns result;
+    if (validate_only) return result;
+    if (options.moving) expansion.move_each_image(options.dx, options.dy);
+
+    if (options.project) {
+        result.limit = sizeof(T) == 4 ? double(INT32_MAX) : 0x1p60;
+        result.extent = expansion.extent_bound();
+        result.past_extent = !(projection_extent(result.extent) <= result.limit);
+        if (result.past_extent) return result;
+    }
+    const auto rows = expansion.ring_total(), vertices = expansion.vertex_total();
+    if (options.budget.high >= 0) {
+        result.needed = projection_bytes(rows, vertices, sizeof(T), options.source ? 2 : 1);
+        result.past_budget = std::tie(result.needed.high, result.needed.low) >
+                             std::tie(options.budget.high, options.budget.low);
+        if (result.past_budget) return result;
+    }
+
+    T *x, *y;
+    int64_t *sizes, *source = nullptr;
+    result.x = output_column(vertices, x);
+    result.y = output_column(vertices, y);
+    result.sizes = output_column(rows, sizes);
+    if (options.source) result.source = output_column(rows, source);
+    expansion.fill(x, y, sizes, source, threads);
+    result.unwindowed = expansion.unwindowed_ring_total();
+    return result;
+}
+
+} // namespace
+
+ProjectedColumns project_rows(const PlacementTree& tree, const FrameInput& inputs, bool narrow,
+                              const WindowSet* windows, const uint8_t* holes, int threads,
+                              const Options& options, bool validate_only) {
+    if (narrow) return project_width<int32_t>(tree, inputs, windows, holes, threads, options, validate_only);
+    return project_width<int64_t>(tree, inputs, windows, holes, threads, options, validate_only);
+}
+
+} // namespace davinci::hierarchy::projection

@@ -40,8 +40,7 @@ merged again by its next reader.
 
 from __future__ import annotations
 
-import collections
-import weakref
+from davinci import _kernel
 
 __all__ = ["PendingPart", "part_counts"]
 
@@ -52,8 +51,9 @@ __all__ = ["PendingPart", "part_counts"]
 #: in parts; at the GF180 deck's 10 GB box that is 160 MiB a worker, and the
 #: largest part its comp table keeps (comp's crossing rows) is 6.6 MB.
 PART_SHARE = 64
-# id(audit) -> (weakref to the audit, the kept region's bytes), least recently used first.
-_KEPT = collections.OrderedDict()
+# The native book of the kept parts: id(audit) -> (weakref to the audit, the kept region's bytes),
+# least recently used first.
+_PARTS = _kernel._KeptParts()
 # Parts merged and parts taken already merged from their read's audit, since load (tests).
 _COUNTS = {"merged": 0, "reused": 0}
 
@@ -83,12 +83,7 @@ def _kept_region(audit):
         The region, or None when there is none (none built yet, released, or
         no audit).
     """
-    if audit is None:
-        return None
-    region = getattr(audit, "part_region", None)
-    if region is not None and id(audit) in _KEPT:
-        _KEPT.move_to_end(id(audit))
-    return region
+    return _PARTS.kept_region(audit)
 
 
 def _part_budget():
@@ -101,9 +96,7 @@ def _part_budget():
         machine's memory, the cgroup's limit and ``settings.max_memory_gb``,
         read when a part is kept, so the run's own ceiling decides.
     """
-    from davinci.placement import _memory_box_bytes
-
-    return _memory_box_bytes() // PART_SHARE
+    return _kernel._cache_memory_share(PART_SHARE)
 
 
 def _keep_region(audit, region):
@@ -115,95 +108,20 @@ def _keep_region(audit, region):
         A read's merge audit (nothing is kept without one).
     region : davinci._kernel.Region
         Its rows that go flat, projected and merged.
-    """
-    if audit is None:
-        return
-    from davinci._cppheld import region_bytes
-
-    key = id(audit)
-
-    def forget(ref, key=key):
-        """Drop the record of an audit that is gone (only while it is still this one's).
-
-        Parameters
-        ----------
-        ref : weakref.ref
-            The dead reference.
-        key : int
-            The audit's id.
-        """
-        if _KEPT.get(key, (None,))[0] is ref:
-            del _KEPT[key]
-
-    audit.part_region = region
-    _KEPT[key] = (weakref.ref(audit, forget), int(region_bytes(region)))
-    _KEPT.move_to_end(key)
-    total = sum(size for _, size in _KEPT.values())
-    budget = _part_budget()
-    while total > budget and len(_KEPT) > 1:
-        _, (ref, size) = _KEPT.popitem(last=False)
-        total -= size
-        held = ref()
-        if held is not None:
-            held.part_region = None
-
-
-class PendingPart:
-    """The rows of a read that go flat, projected and merged on first read.
 
     Notes
     -----
-    Built once and shared by every layer that holds it (a view and the
-    answers that keep its part as it is). Until then it costs its row list:
-    8 B per row that goes flat.
+    The release is one removal from the oldest end and the audit's own ``part_region`` setter, which
+    may touch, keep or drop other parts. The next victim and whether more than one part is kept are
+    read after it; the byte total is summed once and each removed size is subtracted from that
+    running total (a part a setter evicts in the meantime is still counted in it).
     """
+    _PARTS.keep_region(audit, region, _part_budget)
 
-    __slots__ = ("_like", "_base", "_rows", "_built", "_audit")
 
-    def __init__(self, like, base, rows, audit=None):
-        """A part not built yet.
-
-        Parameters
-        ----------
-        like : Layer
-            The layer whose key the part takes.
-        base : Layer
-            The product read.
-        rows : numpy.ndarray
-            int64 positions of its rows that go flat.
-        audit : object, optional
-            The read's merge audit, on which the merged region is kept for
-            every later view of the read (ONE MERGE PER READ above); None
-            keeps it on this part only.
-        """
-        self._like, self._base, self._rows, self._built = like, base, rows, None
-        self._audit = audit
-
-    def build(self):
-        """The part: every occurrence of the rows placed flat and merged.
-
-        Returns
-        -------
-        CppLayer
-            The flat part, recorded as that projection of the read (so a
-            join streams the read's own rows for it); the same object on
-            every call.
-        """
-        if self._built is None:
-            from davinci._cpphier import _note_projection
-            from davinci.cpproute import CppLayer
-
-            region = _kept_region(self._audit)
-            if region is None:
-                region = _projected_region(self._like, self._base, self._rows, why="crossing rows")
-                _COUNTS["merged"] += 1
-                _keep_region(self._audit, region)
-            else:
-                _COUNTS["reused"] += 1
-            self._built = _note_projection(CppLayer.born("polygon", self._like, region),
-                                           self._base, self._rows)
-            self._like = self._base = self._rows = self._audit = None
-        return self._built
+#: The rows of a read that go flat, projected and merged on first read (``_kernel.PendingPart``):
+#: built once and shared by every layer that holds it, until then 8 B per row that goes flat.
+PendingPart = _kernel.PendingPart
 
 
 def _projected_region(like, base, rows, why=None, log=True):
@@ -227,17 +145,7 @@ def _projected_region(like, base, rows, why=None, log=True):
     davinci._kernel.Region
         The merged flat region of those rows' every occurrence.
     """
-    from davinci import _kernel, _flatlog
-    from davinci.cpproute import _key, _sync_threads
-
-    _sync_threads()
-    if rows.size == 0:
-        return _kernel.Region.empty(_key(like))
-    ticket = _flatlog.start(like, why, stored_rows=int(rows.size), force_reason=why is not None) if log else None
-    flat_sizes, x, y = _projected_rings(base, rows)
-    region = _kernel.Region.from_spans(_key(like), x, y, flat_sizes, clockwise=True)
-    _flatlog.finish(ticket, region)
-    return region
+    return _kernel._cache_projected_region(like, base, rows, why, log)
 
 
 def _projected_rings(base, rows):
@@ -249,10 +157,6 @@ def _projected_rings(base, rows):
         The product read.
     rows : numpy.ndarray
         int64 positions into it.
-    why : str, optional
-        Explicit reason for projecting this subset.
-    log : bool, optional
-        False when the caller logs the complete assembled view.
 
     Returns
     -------
@@ -262,20 +166,7 @@ def _projected_rings(base, rows):
         stay the keyholes the read stored, landing where the file put
         them). 2 x the width per vertex, plus 8 B a ring.
     """
-    from davinci import _kernel
-    from davinci.cpproute import _host
-    from davinci.placement import _memory_box_bytes, layout_tree
-    from davinci.settings import settings
-
-    get = object.__getattribute__
-    owner = _host(get(base, "_polygon_array").cell_trans_id)
-    table = {"x": _host(get(base, "_x")), "y": _host(get(base, "_y")),
-             "starts": _host(get(base, "_offsets"))[:-1], "sizes": _host(get(base, "_sizes")),
-             "cell": owner, "owner": owner}
-    got = _kernel.p7_gather(table, rows)
-    threads = int(settings.threads) if settings.threads is not None else 0
-    return layout_tree(base._layout).project(got["x"], got["y"], got["starts"], got["sizes"],
-                                             got["owner"], threads=threads, budget=_memory_box_bytes())
+    return _kernel._cache_projected_rings(base, rows)
 
 
 def _view_region(view):
@@ -291,17 +182,4 @@ def _view_region(view):
     Region
         The whole read's shared region, or this subset's new region.
     """
-    from davinci import _flatlog
-    from davinci.cpproute import region_of
-
-    if view._hrows is None and view._hwhole is not None:
-        return region_of(view._hwhole)
-    rows = view._hier_rows()
-    ticket = _flatlog.start(view, stored_rows=int(rows.size))
-    region = _projected_region(view, view._hbase, rows, log=False)
-    if view._hpart is not None:
-        part = region_of(view._hpart)
-        if not part.is_empty():
-            region = part if region.is_empty() else region.join_apart(part)
-    _flatlog.finish(ticket, region)
-    return region
+    return _kernel._cache_view_region(view)

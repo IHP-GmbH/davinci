@@ -133,6 +133,14 @@ namespace davinci::geometry {
             BooleanOp op
         );
 
+        // execute_boolean after the merge's snapping pass (merge_snap.hpp)
+        // has run on a union's rings, or for an operation that has none.
+        static Clipper2Lib::Paths64 execute_boolean_body(
+            const Clipper2Lib::Paths64& subject,
+            const Clipper2Lib::Paths64& clip,
+            BooleanOp op
+        );
+
         static std::pair<Clipper2Lib::Paths64, Clipper2Lib::Paths64> execute_andnot(
             const Clipper2Lib::Paths64& subject,
             const Clipper2Lib::Paths64& clip

@@ -18,6 +18,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <string>
 #include <stdexcept>
@@ -87,7 +88,10 @@ public:
     bool empty() const { return n_ == 0; }
     bool narrow() const { return wide_ == nullptr && n_ != 0; }
     int64_t operator[](size_t i) const {
-        return wide_ ? wide_[i] : narrow_ ? static_cast<int64_t>(narrow_[i]) : static_cast<int64_t>(bits_[i]);
+        // A contiguous external array may begin at an odd byte offset.
+        if (wide_) return load(wide_, i);
+        if (narrow_) return load(narrow_, i);
+        return bits_[i];
     }
     int64_t front() const { return (*this)[0]; }
     int64_t back() const { return (*this)[n_ - 1]; }
@@ -105,11 +109,17 @@ public:
     }
     // int64 memory to read: the view's own when wide, else `scratch` filled by widened().
     const int64_t* wide_data(Column& scratch) const {
-        if (!narrow()) return wide_;
+        if (!narrow() && reinterpret_cast<uintptr_t>(wide_) % alignof(int64_t) == 0) return wide_;
         scratch = widened();
         return scratch.data();
     }
 private:
+    template<typename T>
+    static T load(const T* data, size_t i) {
+        T value;
+        std::memcpy(&value, reinterpret_cast<const unsigned char*>(data) + i * sizeof(T), sizeof(T));
+        return value;
+    }
     const int64_t* wide_ = nullptr;
     const int32_t* narrow_ = nullptr;
     const uint8_t* bits_ = nullptr;
@@ -175,7 +185,13 @@ Column net_remap(int64_t nets, const std::vector<Column>& groups, int threads);
 Column nonzero(ColumnView values);
 Column ring_order(ColumnView x, ColumnView y, ColumnView sizes, ColumnView frame);
 Column net_remap_columns(int64_t nets, const std::vector<std::vector<Column>>& groups, int threads);
-struct NamedColumn { std::vector<std::string> names; Column labels; };
+struct NamedColumn {
+    std::span<const std::string> names;
+    Column labels;
+
+    // The caller keeps this immutable name column alive through name_remap.
+    void borrow_names(const std::vector<std::string>& storage) noexcept { names = storage; }
+};
 struct NameRule { std::string cell; bool has_cell = false; std::vector<std::string> names; };
 Column name_remap(int64_t nets, const std::vector<NamedColumn>& columns,
     const std::vector<NameRule>& implicit, const std::vector<NameRule>& explicit_rules,

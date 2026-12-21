@@ -9,6 +9,8 @@
  */
 
 #include "hierarchy/layer_reader.hpp"
+#include "hierarchy/read_polygon.hpp"
+#include "hierarchy/read_span.hpp"
 
 #include <algorithm>
 #include <string>
@@ -811,6 +813,90 @@ LabelRead read_labels(const LayoutDatabase& database, uint32_t label_key) {
         return read;
     }
     return LabelRead {};   // unreachable: attempt 1 rethrows
+}
+
+ReadPolygon read_polygon_columns(LayoutDatabase& database, int layer, int datatype) {
+    const auto key = (static_cast<uint32_t>(layer) << 16) | static_cast<uint32_t>(datatype);
+    const bool started_narrow = database.coord_width() == common::CoordWidth::Int32;
+    const auto read = read_layer(database, key);
+    auto& store = database.geometry();
+    const auto id = read.lay_id;
+    if (!store.find_layer(id)) {
+        throw std::runtime_error("layer " + std::to_string(layer) + "/" +
+                                 std::to_string(datatype) + " read but has no tables");
+    }
+    const bool narrow = database.coord_width() == common::CoordWidth::Int32;
+    auto& content = store.layer(id).polygon();
+    auto& starts = content.polygons.vertex_start;
+    // The reader has already computed each prefix. The public signed offsets
+    // add the total as a sentinel and own their storage apart from the read.
+    struct Offsets {
+        OwnerGeneration owner{OwnerType::KernelColumn, 1};
+        std::vector<int64_t> values;
+    };
+    auto offsets = std::make_shared<Offsets>();
+    offsets->values.reserve(starts.size() + 1);
+    offsets->values.insert(offsets->values.end(), starts.begin(), starts.end());
+    offsets->values.push_back(static_cast<int64_t>(content.verts.x.size()));
+    OwnerToken offset_owner(std::shared_ptr<const OwnerGeneration>(offsets, &offsets->owner));
+    return {id, started_narrow && !narrow,
+            store.polygon_column(id, PolygonColumn::X),
+            store.polygon_column(id, PolygonColumn::Y),
+            store.polygon_column(id, PolygonColumn::Sizes),
+            TypedSpan::from_column(store.owner_token(id), content.polygons.cell_trans_id),
+            TypedSpan::from_column(std::move(offset_owner), offsets->values),
+            narrow ? store.track_promotion(id) : nullptr};
+}
+
+DesignColumns design_columns(OpenedLayout& layout, DesignTable table) {
+    auto& design = layout.database().geometry().design;
+    const auto owner = layout.token();
+    const auto field = [&](auto& column) { return TypedSpan::from_column(owner, column); };
+    const auto coord = [&](auto& column) { return coord_span(owner, column); };
+    // The tables with fewer than 11 columns start from a value-initialized result and assign the
+    // used columns. A braced list that names only the first columns of the array relies on the
+    // compiler to construct the rest, and GCC 15.2 leaves them uninitialized (their owner
+    // pointers are then released as garbage when the result is destroyed).
+    DesignColumns out{};
+    switch (table) {
+        case DesignTable::Instances: {
+            auto& rows = design.instances;
+            out.columns[0] = field(rows.instance_id);
+            out.columns[1] = field(rows.ref_cell_trans_id);
+            out.columns[2] = field(rows.parent_cell_trans_id);
+            out.columns[3] = coord(rows.x);
+            out.columns[4] = coord(rows.y);
+            return out;
+        }
+        case DesignTable::Arrays: {
+            auto& rows = design.arrays;
+            return {{field(rows.instance_id), field(rows.ref_cell_trans_id),
+                     field(rows.parent_cell_trans_id), field(rows.columns), field(rows.rows),
+                     coord(rows.x), coord(rows.y), coord(rows.col_step_x),
+                     coord(rows.col_step_y), coord(rows.row_step_x), coord(rows.row_step_y)}};
+        }
+        case DesignTable::Edges:
+            out.columns[0] = field(design.edge_parent_ct);
+            out.columns[1] = field(design.edge_ref_ct);
+            return out;
+    }
+    throw std::invalid_argument("unknown placement table");
+}
+
+ReadLabels read_label_columns(LayoutDatabase& database, int layer, int texttype) {
+    const auto key = (static_cast<uint32_t>(layer) << 16) | static_cast<uint32_t>(texttype);
+    const auto width = database.coord_width();
+    const auto id = read_labels(database, key).lay_id;
+    auto& store = database.geometry();
+    if (!store.find_layer(id)) {
+        throw std::runtime_error("text layer " + std::to_string(layer) + "/" +
+                                 std::to_string(texttype) + " read but has no tables");
+    }
+    const auto owner = store.owner_token(id);
+    auto& rows = store.layer(id).text().texts;
+    return {id, width != database.coord_width(),
+            TypedSpan::from_column(owner, rows.cell_trans_id),
+            coord_span(owner, rows.x), coord_span(owner, rows.y), TextColumn(owner, rows.text)};
 }
 
 } // namespace davinci::hierarchy

@@ -16,7 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "hierarchy/row_frames.hpp"
+#include "hierarchy/frame_commands.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -320,7 +320,7 @@ FrameRows<T> filter_frame_rows(const PlacementTree& tree, const LayerRings<T>& r
     Integer base = frame_base(tree, rows.ring_count);
     require_memory(base, budget);
     const LayerExpansion<T> checked(tree, rows, nullptr, 1, false);
-    if (tree.cell_of_variant(top_variant) != tree.top_cell())
+    if (top_variant >= tree.variant_count() || tree.cell_of_variant(top_variant) != tree.top_cell())
         throw std::invalid_argument("frame filter: top variant belongs to another cell");
     const Bound lo(window.lo_num, window.lo_den), hi(window.hi_num, window.hi_den);
     uint64_t largest = 0;
@@ -492,4 +492,56 @@ std::pair<FrameRows<T>, FrameRows<T>> partition_frame_checks(
 INSTANTIATE(int32_t)
 INSTANTIATE(int64_t)
 #undef INSTANTIATE
+
+FrameColumns filter_frame_input(const PlacementTree& tree, const FrameInput& input, bool narrow,
+                                FrameMeasure measure, const FrameWindow& window, uint32_t top,
+                                uint64_t budget) {
+    if (!input.identity(tree)) return {};
+    FrameColumns result;
+    if (narrow) {
+        auto rows = filter_frame_rows(tree, input.rings<int32_t>(), measure, window, top, budget);
+        result = detach_frame(rows, true);
+    } else {
+        auto rows = filter_frame_rows(tree, input.rings<int64_t>(), measure, window, top, budget);
+        result = detach_frame(rows, true);
+    }
+    result.pruned = tree.has_nonorthogonal_parts();
+    return result;
+}
+
+bool check_frame_owners(const PlacementTree& tree, const FrameInput& a, const FrameInput& b) {
+    return a.identity(tree) && b.identity(tree);
+}
+
+template <class T>
+static std::pair<FrameColumns, FrameColumns> checked_partition(
+    const PlacementTree& tree, const FrameInput& a, const FrameInput& b,
+    int64_t distance, bool square, uint64_t budget) {
+    auto result = partition_frame_checks(tree, a.rings<T>(), b.rings<T>(), distance, square, budget);
+    return {detach_frame(result.first, false), detach_frame(result.second, false)};
+}
+
+std::pair<FrameColumns, FrameColumns> check_frame_inputs(
+    const PlacementTree& tree, const FrameInput& a, const FrameInput& b, bool narrow,
+    int64_t distance, bool square, uint64_t budget) {
+    return narrow ? checked_partition<int32_t>(tree, a, b, distance, square, budget)
+                  : checked_partition<int64_t>(tree, a, b, distance, square, budget);
+}
+
+TypedSpan own_frame_column(const PlacementTree& tree, const FrameInput& input, bool narrow) {
+    auto cells = narrow ? cells_resolved_in_own_frame(tree, input.rings<int32_t>())
+                        : cells_resolved_in_own_frame(tree, input.rings<int64_t>());
+    return take_tree_column(cells);
+}
+
+TreeMultiplicity frame_multiplicity(const PlacementTree& tree) {
+    return {tree_multiplicity_column(tree), tree_levels_column(tree),
+            tree.multiplicity_overflowed(), tree.max_level()};
+}
+
+TypedSpan copy_cell_frames(const PlacementTree& tree) {
+    auto bits = tree.cell_frames();
+    return take_tree_column(bits);
+}
+
 }  // namespace davinci::hierarchy

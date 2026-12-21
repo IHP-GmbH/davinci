@@ -180,7 +180,7 @@ def test_constructor_and_structural_rows_keep_order(tmp_path):
 
 
 def test_pair_sides_and_empty_reference(tmp_path, monkeypatch):
-    """Canonical pair sides preserve row provenance, including empty selections."""
+    """Pair sides in the pair's own order preserve row provenance, including empty selections."""
     from davinci.arrays import EdgePairArray
     from davinci.conversions import EdgePairConversionMixin
 
@@ -194,8 +194,9 @@ def test_pair_sides_and_empty_reference(tmp_path, monkeypatch):
         raise AssertionError("old pair conversion executed")
     monkeypatch.setattr(EdgePairConversionMixin, "_pair_edges", forbidden)
     first, second = pairs.first_edges(), pairs.second_edges()
-    np.testing.assert_array_equal(first.edge_array.x1, [0, 0])
-    np.testing.assert_array_equal(second.edge_array.x1, [20, 6])
+    # the pair's own order, symmetric or not (decision 349)
+    np.testing.assert_array_equal(first.edge_array.x1, [20, 0])
+    np.testing.assert_array_equal(second.edge_array.x1, [0, 6])
     np.testing.assert_array_equal(first.edge_array.poly_id, [0, 1])
     assert pairs.select([]).first_edges().size == 0
 

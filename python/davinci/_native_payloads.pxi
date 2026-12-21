@@ -15,242 +15,176 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 """Native row payloads; columns are exported only for existing readers."""
 
-from libc.math cimport isnan, isinf, NAN
+from libc.math cimport isnan
 
 
 cdef class NumericProps:
-    """Numeric properties owned by C++ vectors, with the property-store API."""
-    cdef dict _positions
-    cdef vector[vector[double]] _values
-    cdef vector[vector[string]] _text
-    cdef vector[vector[uint8_t]] _present
-    cdef set _string_names
-    cdef readonly Py_ssize_t size
+    """Owned native property columns with detached public exports."""
+    # Arbitrary Python keys retain their hash, equality and ordering protocols.
 
     def __init__(self, Py_ssize_t size):
-        if size < 0:
-            raise ValueError("negative property row count")
+        if self._publishing:
+            raise RuntimeError("property store changed during publication")
+        self._store.reset(size)
         self.size = size
-        self._positions = {}
-        self._string_names = set()
+        self._foreign = None
 
     @staticmethod
     def from_props(props, size=0, numeric_only=True):
         """Import numeric columns once; refuse strings before importing anything."""
-        cdef NumericProps out
-        if isinstance(props, NumericProps):
-            if numeric_only and (<NumericProps>props)._string_names:
-                raise NotImplementedError("native row admission requires numbers")
-            return props
-        if props is None:
-            return NumericProps(size)
-        if numeric_only and any(props.kind(name) != "number" for name in props.names()):
-            raise NotImplementedError("native row properties require numbers")
-        out = NumericProps(props.size)
-        for name in props.names():
-            out.put(name, props.column(name))
-        return out
+        return _import_properties(props, size, numeric_only)
 
     def __bool__(self):
-        return bool(self._positions)
+        return not self._store.empty()
 
     def names(self):
-        return sorted(self._positions)
+        return _property_names(self)
 
     @property
     def _cols(self):
-        # Compatibility export for a preserved body joining a legacy store.
-        return {name: self.column(name) for name in self.names()}
+        return _property_export(self, PROPERTY_COLUMNS)
 
     @property
     def _kinds(self):
-        return {name: self.kind(name) for name in self.names()}
+        return _property_export(self, PROPERTY_KINDS)
+
+    cdef object _items(self):
+        cdef vector[pair[string, size_t]] entries
+        if self._foreign is not None:
+            return self._foreign.items()
+        entries = self._store.items()
+        return [(entry.first.decode("utf8", "surrogatepass"), entry.second) for entry in entries]
+
+    cdef Py_ssize_t _slot(self, name) except? -1:
+        if self._foreign is not None:
+            return self._foreign.get(name, -1)
+        if type(name) is str:
+            return self._store.find(name.encode("utf8", "surrogatepass"))
+        return dict(self._items()).get(name, -1)
+
+    cdef size_t _required_slot(self, name) except *:
+        cdef Py_ssize_t slot = self._slot(name)
+        if slot < 0:
+            raise KeyError(name)
+        return <size_t>slot
+
+    cdef bint _text_key(self, name) except *:
+        cdef Py_ssize_t slot = self._slot(name)
+        return slot >= 0 and self._store.textual(slot)
 
     def kind(self, name):
-        if name not in self._positions:
+        cdef Py_ssize_t slot = self._slot(name)
+        if slot < 0:
             return None
-        return "string" if name in self._string_names else "number"
+        if self._foreign is not None or type(name) is not str:
+            return "string" if self._text_key(name) else "number"
+        return "string" if self._store.textual(slot) else "number"
 
     def column(self, name):
-        cdef size_t pos
-        cdef Py_ssize_t i
-        cdef double[::1] view
-        if name not in self._positions:
-            return None
-        pos = self._positions[name]
-        if name in self._string_names:
-            out = np.empty(self.size, dtype=object)
-            for i in range(self.size):
-                out[i] = self._text[pos][i].decode("utf8") if self._present[pos][i] else None
-            return out
-        out = np.empty(self.size, dtype=np.float64)
-        view = out
-        if self.size:
-            memcpy(&view[0], self._values[pos].data(), self.size * sizeof(double))
-        return out
+        return _property_array(self, name)
 
     def missing(self, name):
         return _p8_view(p8_missing(self.size))
 
     def as_dict(self):
-        from davinci.props import _as_list
-        return {name: _as_list(self.column(name)) for name in self.names()}
+        return _property_export(self, PROPERTY_LISTS)
 
     def put(self, name, values, present=None):
-        from davinci.props import _as_column
-        column, kind = _as_column(values, self.size)
-        cdef const double[::1] view
-        cdef const uint8_t[::1] mask = facade_sequence(self.size, "uint8", 1) if present is None else np.ascontiguousarray(present, dtype=np.uint8)
-        if mask.shape[0] != self.size:
-            raise ValueError("property presence length mismatch")
-        cdef size_t pos
-        cdef Py_ssize_t i
-        if name not in self._positions:
-            self._positions[name] = self._values.size()
-            self._values.push_back(vector[double]())
-            self._text.push_back(vector[string]())
-            self._present.push_back(vector[uint8_t]())
-        pos = self._positions[name]
-        self._string_names.discard(name)
-        self._values[pos].clear()
-        self._text[pos].clear()
-        self._present[pos].clear()
-        if kind == "string":
-            self._string_names.add(name)
-            self._text[pos].resize(self.size)
-            self._present[pos].resize(self.size, 0)
-            for i in range(self.size):
-                if mask[i] and column[i] is not None:
-                    self._text[pos][i] = column[i].encode("utf8")
-                    self._present[pos][i] = 1
-            return
-        view = np.ascontiguousarray(column, dtype=np.float64)
-        self._values[pos].resize(self.size)
-        for i in range(self.size):
-            self._values[pos][i] = view[i] if mask[i] else NAN
+        _put_property(self, name, values, present)
+
+    cdef size_t _claim(self, name) except *:
+        if self._foreign is None and type(name) is str:
+            return self._store.ensure(name.encode("utf8", "surrogatepass"))
+        cdef dict names = dict(self._items()) if self._foreign is None else self._foreign
+        cdef size_t end = self._store.numbers.size()
+        # Reserve before setdefault can publish an index into the native owner.
+        self._store.reserve_slot()
+        cdef size_t slot = names.setdefault(name, end)
+        if slot == end:
+            self._store.append_slot()
+        if self._foreign is None:
+            self._store.release_names()
+            self._foreign = names
+        return slot
+
+    cdef void _replace_column(self, name, vector[double]& numbers, vector[string]& texts,
+                              vector[uint8_t]& valid, bint textual) except *:
+        if self._publishing:
+            raise RuntimeError("property store changed during publication")
+        self._publishing = True
+        try:
+            self._store.replace(self._claim(name), numbers, texts, valid, textual)
+        finally:
+            self._publishing = False
+
+    cdef size_t _allocate_slot(self, name, bint textual) except *:
+        cdef vector[double] numbers
+        cdef vector[string] texts
+        cdef vector[uint8_t] valid
+        cdef size_t slot = self._claim(name)
+        self._store.replace(slot, numbers, texts, valid, textual)
+        return slot
 
     def drop(self, name):
-        if name in self._positions:
-            pos = self._positions.pop(name)
-            self._values[<size_t>pos].clear()
-            self._text[<size_t>pos].clear()
-            self._present[<size_t>pos].clear()
-            self._string_names.discard(name)
+        if self._publishing:
+            raise RuntimeError("property store changed during publication")
+        self._publishing = True
+        try:
+            if self._foreign is None and type(name) is str:
+                self._store.drop(name.encode("utf8", "surrogatepass"))
+            else:
+                names = dict(self._items()) if self._foreign is None else self._foreign
+                if name in names:
+                    slot = names.pop(name)
+                    self._store.erase_slot(slot)
+                    self._store.release_names()
+                    self._foreign = names if names else None
+        finally:
+            self._publishing = False
+
+    cdef void _take(self, NumericProps source):
+        self._store = move(source._store)
+        self._foreign = source._foreign
 
     def copy(self):
         cdef NumericProps out = NumericProps(self.size)
-        out._positions = dict(self._positions)
-        out._values = self._values
-        out._text = self._text
-        out._present = self._present
-        out._string_names = set(self._string_names)
+        self._store.copy_to(out._store)
+        if self._foreign is not None:
+            out._foreign = self._foreign.copy()
+        return out
+
+    cdef NumericProps _gather(self, P8Column rows, bint exact):
+        cdef NumericProps out = NumericProps(rows.size)
+        self._store.gather(rows, exact, out._store)
+        if self._foreign is not None:
+            out._foreign = self._foreign.copy()
         return out
 
     def select(self, rows):
+        cdef _P2RowInput admitted
+        cdef P2RowSpan native
+        if isinstance(rows, _PinnedColumn):
+            admitted = _p2_row_input(rows)
+            native = admitted.span()
+            return self._gather(_p8_indices(native.data(), native.size()), False)
         cdef const int64_t[::1] idx = np.ascontiguousarray(rows, dtype=np.int64)
-        cdef NumericProps out = NumericProps(idx.shape[0])
-        cdef size_t pos
-        cdef Py_ssize_t i
-        for i in range(idx.shape[0]):
-            if idx[i] < 0 or idx[i] >= self.size:
-                raise IndexError("property row out of range")
-        out._positions = dict(self._positions)
-        out._string_names = set(self._string_names)
-        out._values.resize(self._values.size())
-        out._text.resize(self._values.size())
-        out._present.resize(self._values.size())
-        for pos in range(self._values.size()):
-            if not self._text[pos].empty():
-                out._text[pos].resize(idx.shape[0])
-                out._present[pos].resize(idx.shape[0])
-                for i in range(idx.shape[0]):
-                    out._text[pos][i] = self._text[pos][idx[i]]
-                    out._present[pos][i] = self._present[pos][idx[i]]
-            if self._values[pos].empty():
-                continue
-            out._values[pos].resize(idx.shape[0])
-            for i in range(idx.shape[0]):
-                out._values[pos][i] = self._values[pos][idx[i]]
-        return out
+        return self._gather(_p8_indices(&idx[0] if idx.shape[0] else NULL, idx.shape[0]), False)
 
     def concat(self, other):
-        cdef NumericProps right = NumericProps.from_props(other, numeric_only=False)
-        cdef NumericProps out = NumericProps(self.size + right.size)
-        cdef size_t pos, source
-        cdef Py_ssize_t i
-        for name in sorted(set(self.names()) | set(right.names())):
-            if self.kind(name) and right.kind(name) and self.kind(name) != right.kind(name):
-                raise TypeError(f"property {name!r} has different kinds on the two sides")
-            pos = out._values.size()
-            out._positions[name] = pos
-            out._values.push_back(vector[double]())
-            out._text.push_back(vector[string]())
-            out._present.push_back(vector[uint8_t]())
-            if name in self._string_names or name in right._string_names:
-                out._string_names.add(name)
-                out._text[pos].resize(out.size)
-                out._present[pos].resize(out.size, 0)
-                if name in self._positions:
-                    source = self._positions[name]
-                    for i in range(self.size):
-                        out._text[pos][i] = self._text[source][i]
-                        out._present[pos][i] = self._present[source][i]
-                if name in right._positions:
-                    source = right._positions[name]
-                    for i in range(right.size):
-                        out._text[pos][self.size + i] = right._text[source][i]
-                        out._present[pos][self.size + i] = right._present[source][i]
-                continue
-            out._values[pos].resize(out.size, NAN)
-            if name in self._positions:
-                source = self._positions[name]
-                for i in range(self.size):
-                    out._values[pos][i] = self._values[source][i]
-            if name in right._positions:
-                source = right._positions[name]
-                for i in range(right.size):
-                    out._values[pos][self.size + i] = right._values[source][i]
-        return out
+        return _concatenate_properties(self, NumericProps.from_props(other, numeric_only=False))
 
     def join_max(self, group, Py_ssize_t n_group):
-        cdef const int64_t[::1] gid = np.ascontiguousarray(group, dtype=np.int64)
-        if gid.shape[0] != self.size or n_group < 0:
-            raise ValueError("invalid property groups")
-        cdef NumericProps out = NumericProps(n_group)
-        cdef size_t pos, source
-        cdef Py_ssize_t i, g
-        cdef double value, prior
-        for i in range(self.size):
-            if gid[i] < 0 or gid[i] >= n_group:
-                raise ValueError("property group out of range")
-        for name in self.names():
-            pos = out._values.size()
-            out._positions[name] = pos
-            out._text.push_back(vector[string]())
-            out._present.push_back(vector[uint8_t]())
-            if name in self._string_names:
-                out._string_names.add(name)
-                out._values.push_back(vector[double]())
-                out._text[pos].resize(n_group)
-                out._present[pos].resize(n_group, 0)
-                source = self._positions[name]
-                for i in range(self.size):
-                    g = gid[i]
-                    if self._present[source][i] and (not out._present[pos][g] or self._text[source][i] > out._text[pos][g]):
-                        out._text[pos][g] = self._text[source][i]
-                        out._present[pos][g] = 1
-                continue
-            out._values.push_back(vector[double](n_group, NAN))
-            for i in range(self.size):
-                g = gid[i]
-                value = self._values[<size_t>self._positions[name]][i]
-                prior = out._values[pos][g]
-                if not isnan(value) and (isnan(prior) or value > prior):
-                    out._values[pos][g] = value
-            for i in range(n_group):
-                if isinf(out._values[pos][i]):
-                    out._values[pos][i] = NAN
-        return out
+        cdef bint borrowed = (type(group) is np.ndarray and group.dtype == np.int64 and group.ndim == 1
+                              and group.flags.c_contiguous and group.flags.aligned)
+        cdef const int64_t[::1] gid = group if borrowed else np.array(
+            group, dtype=np.int64, order="C", copy=True, ndmin=1)
+        return _reduce_properties(self, &gid[0] if gid.shape[0] else NULL, gid.shape[0], n_group, borrowed)
+
+    cdef NumericProps _join_groups(self, const int64_t* groups, size_t count, Py_ssize_t n_group):
+        return _reduce_properties(self, groups, count, n_group)
+
+
+include "_port_p4_pair_rows.pxi"
 
 
 _PAIR_NAMES = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2")
@@ -258,80 +192,75 @@ _PAIR_NAMES = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2")
 
 cdef class PairRows:
     """C++ owned edge-pair rows; legacy accessors export columns on demand."""
-    cdef vector[vector[int64_t]] _coords
-    cdef vector[uint8_t] _symmetric
-    cdef readonly Py_ssize_t size
-    cdef readonly object dtype
-    cdef bint _has_symmetric
 
     @staticmethod
     def from_array(array):
         from davinci._runcontext import coord_width
+        from davinci.arrays import EdgePairArray
         from davinci.cpproute import _host
 
-        cdef PairRows out
-        cdef const int64_t[::1] col
+        cdef PairRows out, source
         cdef const uint8_t[::1] sym
         cdef size_t c
-        cdef Py_ssize_t i
         if isinstance(array, PairRows):
             return array
         out = PairRows()
         out.size = array.size
         out.dtype = coord_width(array.dtype, "native edge pairs")
-        out._coords.resize(8)
+        if type(array) is EdgePairArray and type(array._native_pairs) is PairRows:
+            source = <PairRows>array._native_pairs
+            if source.size == out.size and source.dtype == out.dtype:
+                out._coords.copy_from(source._coords)
+                return out
+        if type(array) is EdgePairArray and array._native_pairs is None and _layer_import_pairs(out, array):
+            return out
         for c in range(8):
-            col = np.ascontiguousarray(_host(getattr(array, _PAIR_NAMES[c])), dtype=np.int64)
-            if col.shape[0] != out.size:
-                raise ValueError("edge-pair column length mismatch")
-            out._coords[c].resize(out.size)
-            for i in range(out.size):
-                out._coords[c][i] = col[i]
-        out._has_symmetric = array.symmetric is not None
-        out._symmetric.resize(out.size, 0)
-        if out._has_symmetric:
+            host = _host(getattr(array, _PAIR_NAMES[c]))
+            host = _coordinate_words(host)
+            values = np.ascontiguousarray(host, dtype=np.int32 if host.dtype == np.int32 else np.int64)
+            if not values.flags.aligned:
+                values = values.copy()
+            out._coords.import_column(c, _p4_coord(values), out.size, out.dtype == np.int32)
+        if array.symmetric is not None:
             sym = np.ascontiguousarray(_host(array.symmetric), dtype=np.uint8)
-            if sym.shape[0] != out.size:
-                raise ValueError("edge-pair symmetry length mismatch")
-            for i in range(out.size):
-                out._symmetric[i] = sym[i]
+            out._coords.import_symmetry(&sym[0] if sym.shape[0] else NULL, sym.shape[0], out.size)
         return out
 
     def __len__(self):
         return self.size
 
     def __getattr__(self, name):
+        global _p4_coordinate_exports
         cdef size_t c
-        cdef Py_ssize_t i
-        cdef int64_t[::1] col
-        cdef uint8_t[::1] sym
+        cdef int32_t[::1] narrow
+        cdef int64_t[::1] wide
+        cdef uint8_t[::1] flags
         if name == "symmetric":
-            if not self._has_symmetric:
+            if not self._coords.has_symmetric():
                 return None
             result = np.empty(self.size, dtype=np.uint8)
-            sym = result
-            for i in range(self.size):
-                sym[i] = self._symmetric[i]
+            flags = result
+            if self.size:
+                self._coords.export_symmetry(&flags[0])
             return result.view(np.bool_)
         if name not in _PAIR_NAMES:
             raise AttributeError(name)
         c = _PAIR_NAMES.index(name)
-        result = np.empty(self.size, dtype=np.int64)
-        col = result
-        for i in range(self.size):
-            col[i] = self._coords[c][i]
-        return result.astype(self.dtype, copy=False)
+        _p4_coordinate_exports += 1
+        result = np.empty(self.size, dtype=self.dtype)
+        if self.size and self.dtype == np.int32:
+            narrow = result
+            self._coords.export_column(c, &narrow[0])
+        elif self.size:
+            wide = result
+            self._coords.export_column(c, &wide[0])
+        return result
 
     def join(self, other):
         cdef PairRows right = PairRows.from_array(other)
         cdef PairRows out = PairRows()
-        cdef size_t c
         out.size = self.size + right.size
         out.dtype = np.result_type(self.dtype, right.dtype)
-        out._coords = self._coords
-        for c in range(8):
-            out._coords[c].insert(out._coords[c].end(), right._coords[c].begin(), right._coords[c].end())
-        out._has_symmetric = self._has_symmetric or right._has_symmetric
-        out._symmetric = self._symmetric
-        out._symmetric.insert(out._symmetric.end(), right._symmetric.begin(), right._symmetric.end())
+        with nogil:
+            out._coords.join(self._coords, right._coords)
         return out

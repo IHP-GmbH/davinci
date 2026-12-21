@@ -99,6 +99,15 @@ struct RepetitionDescriptor {
 [[nodiscard]] uint64_t repetition_site_count(
     const RepetitionDescriptor* repetition) noexcept;
 
+// The box of a repetition's site offsets, the record's own (0, 0) included --
+// what a copy's box grows by over every copy (the record box is the copy box
+// summed with this). kInvalidIndex: the point box at the origin. Never
+// expanded for a grid; an explicit list is walked once. Throws on an index
+// past the table.
+struct OasisLayoutIndex;
+[[nodiscard]] common::BBox repetition_extent(const OasisLayoutIndex& index,
+                                             uint32_t repetition_index);
+
 struct PlacementTarget {
     bool valid = false;
     bool by_refnum = false;

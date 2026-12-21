@@ -1207,71 +1207,68 @@ def _stored_rows(layout, lay, dt):
     return int(np.asarray(store.base(store.id_of(lay, dt, "polygon")).sizes).size)
 
 
-class TestChipExtent:
-    """`extent` -- the whole design's box, whatever layer it sits on.
+def _read_everything(layout):
+    """Read every polygon and label layer the file carries, as a deck that reads all would."""
+    for lay, dt in layout.core.layers:               # loop-ok: layers
+        layout.read_layer(int(lay), int(dt))
+    if layout._gtrans is None:                       # noqa: SLF001
+        for lay, texttype in layout.core.label_layers:  # loop-ok: layers
+            layout.read_labels(int(lay), int(texttype))
+    return layout
 
-    Added 2026-09-03 for a gap reported from the GF180 deck. Upstream
-    KLayout spells this `extent` and chip-area rules are written
-    `CHIP = extent.sized(0.0)`; with no equivalent here, the deck's
-    `_chip_extent()` could only union the layers it NAMED. On the
-    density testcases the true die boundary sits on an annotation layer
-    no rule mentions, so CHIP collapsed toward the one drawn rectangle
-    and every density ratio came out inflated.
+
+def _kl_box(path, top=None):
+    """The reference's top-cell box of a fixture, dbu: what its DRC `extent` answers (the oracle)."""
+    import klayout.db as kdb
+
+    ly = kdb.Layout()
+    ly.read(path)
+    cell = ly.cell(top) if top else ly.top_cell()
+    bb = cell.bbox()
+    return None if bb.empty() else (bb.left, bb.bottom, bb.right, bb.top)
+
+
+class TestChipExtent:
+    """`extent` -- the reference's top-cell box, by probing (decision 349).
+
+    Added 2026-09-03 for a gap reported from the GF180 deck, as the box of
+    every shape in the file (the reference's `extent`). Rulings 4 and 11
+    (2026-11-30) made it the running box of the layers read, ruling 308
+    dropped the origin from that box; decision 349 (2026-12-15) restored the
+    reference's definition: the chosen top cell's box over every layer and
+    text of the file, built from the boxes the open already holds -- no
+    layer is read to answer it, and no read moves it. The oracle below is
+    the reference itself (its Python module reads the fixture); the rules
+    case by case are test_layout_extent_klayout.py.
     """
 
-    def test_it_bounds_a_layer_no_rule_would_name(self, layouts):
-        """The whole point: not the drawn shape, the whole design."""
-        layout = Layout(layouts["chip_extent"])
-        # A union over the layer a deck WOULD name bounds only this.
-        assert layout.read_layer(1, 0).bbox.coords_dbu == (0, 0, 1000, 1000)
-        # The design is really this much bigger, on 235/0.
-        assert layout.extent.coords_dbu == (-5000, -5000, 9000, 7000)
-
-    def test_it_stays_scoped_to_the_chosen_top_after_a_read(self, layouts):
-        """The core read holds every cell's rows. Bounding an already
-        read layer from those columns answered for the whole file --
-        on a forty-top testbench file, one cell's chip extent came out
-        as the largest cell's once any layer had been read."""
-        layout = Layout(layouts["two_top_same"], top_cell="BETA")
-        assert layout.extent.coords_dbu == (500, 0, 800, 100)
-        assert layout.read_layer(1, 0).size == 2
-        assert layout.extent.coords_dbu == (500, 0, 800, 100)
-        other = Layout(layouts["two_top_same"], top_cell="ALPHA")
-        other.read_layer(1, 0)
-        assert other.extent.coords_dbu == (0, 0, 100, 100)
-
-    # KLayout 0.30.9's top-cell bbox of the `placed_extent` fixture, dbu.
+    # The reference's top-cell boxes (KLayout 0.30.9), dbu.
     PLACED_EXTENT = (6500, 500, 9300, 4300)
+    LABELLED_EXTENT = (-200, 1000, 1000, 1300)
 
-    def test_it_bounds_where_the_cells_are_placed_after_a_read(
-            self, layouts):
-        """A layer read earlier is bounded where its rows are PLACED.
+    def test_a_fresh_layout_answers_the_references_box(self, layouts):
+        layout = Layout(layouts["chip_extent"])
+        assert layout.extent.coords_dbu == _kl_box(layouts["chip_extent"])
+        assert layout.extent.empty is False
 
-        The density deck runs after the main deck in one process, so
-        every layer is already read when it asks for the extent. The
-        stored rows of a hierarchical design sit in their cells' own
-        frames: bounding those coordinates gave a box reaching back to
-        each cell's own origin, and every density window shifted with
-        it (a 13 x 5 mm test chip: 6.9 mm of empty windows, a global
-        density of 12.1 % where the layout holds 29.0 %).
-        """
+    def test_reads_never_move_it(self, layouts):
+        layout = Layout(layouts["chip_extent"])
+        before = layout.extent.coords_dbu
+        assert layout.read_layer(1, 0).bbox.coords_dbu == (0, 0, 1000, 1000)
+        layout.read_layer(235, 0)
+        assert layout.extent.coords_dbu == before == (-5000, -5000, 9000, 7000)
+
+    def test_it_is_scoped_to_the_chosen_top(self, layouts):
+        for top in ("ALPHA", "BETA"):                # loop-ok: fixed
+            layout = Layout(layouts["two_top_same"], top_cell=top)
+            assert layout.extent.coords_dbu == _kl_box(layouts["two_top_same"], top), top
+
+    def test_it_bounds_where_the_cells_are_placed(self, layouts):
+        """No origin: the box is where the cells are placed (a 13 x 5 mm test
+        chip once got 6.9 mm of empty density windows from a box reaching
+        back to the cells' own origins)."""
         layout = Layout(layouts["placed_extent"])
-        assert layout.extent.coords_dbu == self.PLACED_EXTENT
-        assert layout.read_layer(1, 0).bbox.coords_dbu == self.PLACED_EXTENT
-        assert layout.extent.coords_dbu == self.PLACED_EXTENT
-        assert layout.read_layer(2, 0).bbox.coords_dbu == (
-            7000, 1000, 9050, 4000)
-        assert layout.extent.coords_dbu == self.PLACED_EXTENT
-
-    def test_a_partly_read_design_is_bounded_like_an_unread_one(
-            self, layouts):
-        """Only 2/0 read: the read layer and the unread 1/0 both bounded
-        where they sit, and the read handle left valid."""
-        layout = Layout(layouts["placed_extent"])
-        held = layout.read_layer(2, 0)
-        assert layout.extent.coords_dbu == self.PLACED_EXTENT
-        assert held.valid is True
-        assert held.bbox.coords_dbu == (7000, 1000, 9050, 4000)
+        assert layout.extent.coords_dbu == self.PLACED_EXTENT == _kl_box(layouts["placed_extent"])
 
     def test_it_reports_microns_like_every_other_threshold(self, layouts):
         extent = Layout(layouts["chip_extent"]).extent
@@ -1283,219 +1280,136 @@ class TestChipExtent:
         assert extent.width.microns == 14
         assert extent.height.microns == 12
 
-    def test_bounding_does_not_leave_the_design_resident(self, layouts):
-        """A layer read only to bound the design is handed back.
-
-        Otherwise asking a cheap question would quietly materialize
-        every layer in the file.
-        """
-        layout = Layout(layouts["chip_extent"])
-        layout.extent
-        assert layout.core.store.id_of(235, 0, "polygon") is None
+    def test_asking_reads_nothing(self, layouts):
+        """No layer or label layer is read, and no variant is made."""
+        layout = Layout(layouts["labelled_extent"], top_cell="TOP")
+        variants = len(layout.core.cell_trans_columns()["cell"])
+        assert layout.extent.coords_dbu == self.LABELLED_EXTENT
+        for lay, dt in layout.core.layers:           # loop-ok: layers
+            assert layout.core.store.id_of(lay, dt, "polygon") is None
+        for lay, texttype in layout.core.label_layers:  # loop-ok: layers
+            assert layout.core.store.id_of(lay, texttype, "text") is None
+        assert len(layout.core.cell_trans_columns()["cell"]) == variants
 
     def test_a_layer_already_read_survives_being_bounded(self, layouts):
-        """Reading one twice RAISES, so the extent must not re-read it."""
         layout = Layout(layouts["chip_extent"])
         held = layout.read_layer(1, 0)
         assert layout.extent.coords_dbu == (-5000, -5000, 9000, 7000)
-        # Still live, still usable, not forgotten out from under us.
         assert held.valid is True
         assert held.size == 1
 
     def test_the_layers_it_unions_are_the_ones_present(self, layouts):
         assert Layout(layouts["chip_extent"]).layers == [(1, 0), (235, 0)]
 
-    # KLayout 0.30.9's top-cell bbox of the `labelled_extent` fixture's TOP.
-    LABELLED_EXTENT = (-200, 1000, 1000, 1300)
+    # The reference's boxes: `labelled_extent` (GDS and its OASIS copy) under
+    # both of its tops, and `label_only_cell`.
+    LABELLED = (("labelled_extent", "TOP", (-200, 1000, 1000, 1300)),
+                ("labelled_extent", "OTHER", (-5000, -5000, 5100, 5100)),
+                ("oasis_labelled_extent", "TOP", (-200, 1000, 1000, 1300)),
+                ("oasis_labelled_extent", "OTHER", (-5000, -5000, 5100, 5100)),
+                ("label_only_cell", "TOP", (0, -30, 2490, 820)))
 
-    def test_it_counts_the_labels_where_they_are_placed(self, layouts):
-        """A text widens the box by its point, as KLayout's cell box does.
+    def test_texts_count_as_their_points(self, layouts):
+        """A cell's box counts its texts, each as its point, unread -- the GF180
+        IO corner cell's cell-name texts sit 65 um off its drawn frame, and the
+        die area every density ratio divides by counts them."""
+        for name, top, want in self.LABELLED:        # loop-ok: fixed
+            layout = Layout(layouts[name], top_cell=top)
+            assert layout.extent.coords_dbu == want == _kl_box(layouts[name], top), (name, top)
 
-        On the GF180 IO corner cell the cell-name labels sit at the
-        origin, 65 um outside the drawn frame: a box of the polygons
-        alone was 84,004 um2 where KLayout's is 125,428 um2, so the
-        metal2 coverage came out above 30 % and M2.4 never fired.
-        """
+    def test_a_turn_off_the_quarter_and_a_magnification_are_carried(self, layouts):
+        """The walk carries boxes the reference's way (per layer, four rounded
+        corners): `skew`, `frac_mag` and `labelled_skew` answer without a read."""
+        for name in ("skew", "frac_mag", "labelled_skew"):  # loop-ok: fixed
+            layout = Layout(layouts[name])
+            assert layout.extent.coords_dbu == _kl_box(layouts[name]), name
+        assert Layout(layouts["labelled_skew"]).extent.coords_dbu == (0, 0, 866, 500)
+
+    # The reference's boxes of the `skew_sub_tops` sub cells, dbu.
+    SKEW_SUB_TOPS = (("PIN", (-40, 0, 1000, 400)),
+                     ("BLK", (-40, 0, 1001, 401)))
+
+    def test_a_sub_top_off_the_quarter_bounds_its_own_subtree(self, layouts):
+        for top, want in self.SKEW_SUB_TOPS:         # loop-ok: fixed
+            fresh = Layout(layouts["skew_sub_tops"], top_cell=top)
+            assert fresh.extent.coords_dbu == want, top
+            fresh.read_labels(5, 0)
+            fresh.read_layer(1, 0)
+            assert fresh.extent.coords_dbu == want, top
+
+    def test_a_global_transform_carries_it(self, layouts):
+        """Under a global transform the box is carried as the reference
+        carries its extent: corners in microns through the transformation,
+        rounded back to the database unit."""
+        import klayout.db as kdb
+
+        for spec in ({"dx": 10.0}, {"rotation": 90}, {"mirror": True, "dy": -2.5},
+                     {"rotation": 30}, {"rotation": 30, "magnification": 1.5}):  # loop-ok: fixed
+            layout = Layout(layouts["labelled_extent"], top_cell="TOP")
+            layout.global_transform(**spec)
+            x0, y0, x1, y1 = self.LABELLED_EXTENT
+            t = kdb.DCplxTrans(spec.get("magnification", 1.0), spec.get("rotation", 0.0),
+                               spec.get("mirror", False), spec.get("dx", 0.0), spec.get("dy", 0.0))
+            want = kdb.DBox(x0 * 0.001, y0 * 0.001, x1 * 0.001, y1 * 0.001).transformed(t).to_itype(0.001)
+            assert layout.extent.coords_dbu == (want.left, want.bottom, want.right, want.top), spec
+
+    def test_file_extent_is_the_same_box(self, layouts):
+        for name, top, want in self.LABELLED:        # loop-ok: fixed
+            layout = Layout(layouts[name], top_cell=top)
+            assert layout.file_extent.coords_dbu == layout.extent.coords_dbu == want, (name, top)
+
+    def test_it_is_a_chip_rectangle(self, layouts):
+        """`to_polygon_set().sized(0.0)` is one polygon of the box's area, as a deck takes it."""
         layout = Layout(layouts["labelled_extent"], top_cell="TOP")
-        assert layout.read_layer(1, 0).bbox.coords_dbu == (900, 1000,
-                                                           1000, 1100)
-        assert layout.extent.coords_dbu == self.LABELLED_EXTENT
-
-    def test_labels_read_before_are_bounded_and_kept(self, layouts):
-        """A label layer already read is bounded from its record, not
-        read again, and stays usable; one read only to bound the design
-        is handed back."""
-        layout = Layout(layouts["labelled_extent"], top_cell="TOP")
-        held = layout.read_labels(5, 0)
-        assert layout.extent.coords_dbu == self.LABELLED_EXTENT
-        assert held.valid is True
-        assert layout.core.store.id_of(63, 63, "text") is None
+        chip = layout.extent.to_polygon_set().sized(0.0)
+        x0, y0, x1, y1 = self.LABELLED_EXTENT
+        assert int(chip.size) == 1
+        assert chip.bbox.coords_dbu == self.LABELLED_EXTENT
+        assert int(chip.area().value) == (x1 - x0) * (y1 - y0)
 
 
 class TestExtentFromCellBoxes:
-    """The extent carried up the placements from per-cell boxes.
+    """The decoding walk (`_extent_from_cell_boxes`): each cell's box over all
+    its layers from one decode of the file, carried up the quarter-turn
+    placements. Not the extent (that is the probe's, by the reference's
+    rules); it bounds the rows a read would store, and must agree with the
+    reference wherever it answers."""
 
-    On a design whose placements are all quarter turns at unit
-    magnification no layer is read: each cell's box over all its layers
-    comes from one walk of the file and is placed up to the top. It must
-    answer exactly what reading every layer answers.
-    """
-
-    # Quarter turns, mirrors, lattices, nesting, siblings, two tops, an
-    # OASIS file; `skew` (a rotation off the quarter turn) and
-    # `frac_mag` (magnified) take the reading route.
     NAMES = ("hier", "flat", "placed_extent", "chip_extent", "sibs",
              "sibsdeep", "skiplev", "edgemix", "mirrorall", "twins",
              "lifted", "deepnets", "clip", "promo", "promo2",
              "empty_cell", "oasis", "nest", "skew", "frac_mag")
 
-    @staticmethod
-    def read_route(path, monkeypatch, **kw):
-        """The extent by reading every layer, the route kept as oracle."""
-        with monkeypatch.context() as patch:
-            patch.setattr(Layout, "_extent_from_cell_boxes",
-                          lambda self: False)
-            return Layout(path, **kw).extent.coords_dbu
-
-    def test_it_answers_what_reading_every_layer_answers(
-            self, layouts, monkeypatch):
+    def test_it_answers_the_references_box(self, layouts):
         quick = 0
         for name in self.NAMES:                      # loop-ok: fixtures
             if name not in layouts:
                 continue
             layout = Layout(layouts[name])
             took = layout._extent_from_cell_boxes()  # noqa: SLF001
-            quick += took is not False
-            assert layout.extent.coords_dbu == self.read_route(
-                layouts[name], monkeypatch), name
+            if took is False:
+                continue
+            quick += 1
+            assert took == _kl_box(layouts[name]) == layout.extent.coords_dbu, name
         assert quick >= 12
 
-    def test_a_turn_off_the_quarter_or_a_magnification_reads(
-            self, layouts):
+    def test_a_turn_off_the_quarter_or_a_magnification_declines(self, layouts):
         for name in ("skew", "frac_mag"):            # loop-ok: fixed
-            assert Layout(layouts[name])._extent_from_cell_boxes() \
-                is False, name                       # noqa: SLF001
+            assert Layout(layouts[name])._extent_from_cell_boxes() is False, name  # noqa: SLF001
 
-    def test_the_chosen_top_scopes_it(self, layouts, monkeypatch):
+    def test_the_chosen_top_scopes_it(self, layouts):
         for name, top in (("two_top_same", "ALPHA"),  # loop-ok: fixed
                           ("two_top_same", "BETA"),
                           ("twintop", "WTOP"), ("twintop", "DEADTOP")):
             layout = Layout(layouts[name], top_cell=top)
-            assert layout._extent_from_cell_boxes() is not False
-            assert layout.extent.coords_dbu == self.read_route(
-                layouts[name], monkeypatch, top_cell=top), (name, top)
+            took = layout._extent_from_cell_boxes()  # noqa: SLF001
+            assert took is not False
+            assert took == _kl_box(layouts[name], top), (name, top)
 
-    def test_nothing_is_read_and_no_variant_is_made(self, layouts):
-        layout = Layout(layouts["placed_extent"])
-        variants = len(layout.core.cell_trans_columns()["cell"])
-        assert layout.extent.coords_dbu == \
-            TestChipExtent.PLACED_EXTENT
-        assert len(layout.core.cell_trans_columns()["cell"]) == variants
-        for lay, dt in layout.core.layers:           # loop-ok: layers
-            assert layout.core.store.id_of(lay, dt, "polygon") is None
-
-    def test_a_global_transform_reads(self, layouts):
+    def test_a_global_transform_declines(self, layouts):
         layout = Layout(layouts["placed_extent"])
         layout.global_transform(rotation=90)
-        assert layout._extent_from_cell_boxes() is False
-
-    # KLayout 0.30.9's top-cell bboxes, dbu: `labelled_extent` (GDS and
-    # its OASIS copy) under both of its tops, and `label_only_cell`.
-    LABELLED = (("labelled_extent", "TOP", TestChipExtent.LABELLED_EXTENT),
-                ("labelled_extent", "OTHER", (-5000, -5000, 5100, 5100)),
-                ("oasis_labelled_extent", "TOP",
-                 TestChipExtent.LABELLED_EXTENT),
-                ("oasis_labelled_extent", "OTHER",
-                 (-5000, -5000, 5100, 5100)),
-                ("label_only_cell", "TOP", (0, -30, 2490, 820)))
-
-    def test_texts_count_as_their_points_without_a_read(self, layouts):
-        """A cell's box counts its texts, each as its point.
-
-        The quarter-turn route bounded geometry alone, so a label outside
-        the drawn frame -- the GF180 IO corner cell's cell-name texts, 65
-        um off it -- was lost again on every quarter-turn design, and
-        with it the die area every density ratio divides by. A cell that
-        holds only texts must still reach the top through its placements.
-        """
-        for name, top, want in self.LABELLED:        # loop-ok: fixed
-            layout = Layout(layouts[name], top_cell=top)
-            assert layout._extent_from_cell_boxes() == want, (  # noqa: SLF001
-                name, top)
-            assert layout.extent.coords_dbu == want, (name, top)
-            for lay, texttype in layout.core.label_layers:  # loop-ok: few
-                assert layout.core.store.id_of(lay, texttype, "text") \
-                    is None, (name, lay, texttype)
-
-    def test_texts_under_a_turn_off_the_quarter_are_bounded(self, layouts):
-        """The reading route flattens a label layer placed at 30 degrees.
-
-        Its one-vertex rows once carried one offset per text where the
-        flatten reads one more (the end of the last ring) and refused the
-        layer; a photonics framework design with such placements raised
-        instead of answering its extent. KLayout 0.30.9's box is
-        (0,0;866,500) dbu.
-        """
-        layout = Layout(layouts["labelled_skew"])
         assert layout._extent_from_cell_boxes() is False  # noqa: SLF001
-        assert layout.extent.coords_dbu == (0, 0, 866, 500)
-
-    def test_texts_agree_with_the_reading_route(self, layouts, monkeypatch):
-        for name, top, want in self.LABELLED:        # loop-ok: fixed
-            assert self.read_route(layouts[name], monkeypatch,
-                                   top_cell=top) == want, (name, top)
-
-    # KLayout 0.30.9's cell bboxes of the `skew_sub_tops` sub cells, dbu.
-    SKEW_SUB_TOPS = (("PIN", (-40, 0, 1000, 400)),
-                     ("BLK", (-40, 0, 1001, 401)))
-
-    def test_a_sub_top_off_the_quarter_bounds_its_own_subtree(self, layouts):
-        """A sub-top's extent keeps only the rows its subtree places.
-
-        The core reads every cell's texts whatever the chosen top; on the
-        reading route they went to the projection unscoped, and a row of
-        a cell the chosen top never reaches -- the top's own text here --
-        made it refuse: the sub-top extent RAISED on any design with a
-        placement off the quarter turn. Read fresh, after the label layer
-        was read and after the geometry layer was read.
-        """
-        for top, want in self.SKEW_SUB_TOPS:         # loop-ok: fixed
-            fresh = Layout(layouts["skew_sub_tops"], top_cell=top)
-            assert fresh._extent_from_cell_boxes() is False  # noqa: SLF001
-            assert fresh.extent.coords_dbu == want, top
-            labelled = Layout(layouts["skew_sub_tops"], top_cell=top)
-            held = labelled.read_labels(5, 0)
-            assert labelled.extent.coords_dbu == want, top
-            assert held.valid is True
-            drawn = Layout(layouts["skew_sub_tops"], top_cell=top)
-            drawn.read_layer(1, 0)
-            assert drawn.extent.coords_dbu == want, top
-
-    # The box of every placed vertex and text point of `labelled_extent`'s
-    # TOP mapped by each transform, from KLayout 0.30.9's ICplxTrans over
-    # its recursive shape walk, dbu.
-    MAPPED = (({"dx": 10.0}, (9800, 1000, 11000, 1300)),
-              ({"rotation": 90}, (-1300, -200, -1000, 1000)),
-              ({"mirror": True, "dy": -2.5}, (-200, -3800, 1000, -3500)),
-              ({"rotation": 30}, (-698, 809, 366, 1601)),
-              ({"rotation": 30, "magnification": 1.5},
-               (-1047, 1214, 549, 2401)))
-
-    def test_a_global_transform_maps_the_texts_too(self, layouts):
-        """Under a global transform every point is mapped, texts included.
-
-        The reading route unioned mapped geometry with texts read raw,
-        so `dx=10` gave (-300,..) where the mapped design starts at
-        (9700,..). A quarter turn at unit magnification maps the box's
-        corners; any other transform maps each placed point.
-        """
-        for spec, want in self.MAPPED:               # loop-ok: fixed
-            layout = Layout(layouts["labelled_extent"], top_cell="TOP")
-            layout.global_transform(**spec)
-            assert layout.extent.coords_dbu == want, spec
-        layout = Layout(layouts["skew_sub_tops"], top_cell="PIN")
-        layout.global_transform(dx=10)
-        assert layout.extent.coords_dbu == (9960, 0, 11000, 400)
 
 
 class TestChosenTopRootsTheFlatten:
@@ -1592,7 +1506,7 @@ class TestBoxToPolygonSet:
     def test_the_extent_becomes_a_rectangle_of_the_same_size(self, layouts):
         if "chip_extent" not in layouts:
             pytest.skip("fixture chip_extent unavailable (KLayout missing?)")
-        box = Layout(layouts["chip_extent"]).extent
+        box = _read_everything(Layout(layouts["chip_extent"])).extent
         chip = box.to_polygon_set()
         assert chip.size == 1
         # 14000 x 12000 dbu, which is the box's own area exactly.
@@ -1602,7 +1516,7 @@ class TestBoxToPolygonSet:
         """`extent.sized(0.0)` is how every upstream deck opens."""
         if "chip_extent" not in layouts:
             pytest.skip("fixture chip_extent unavailable (KLayout missing?)")
-        chip = Layout(layouts["chip_extent"]).extent.to_polygon_set()
+        chip = _read_everything(Layout(layouts["chip_extent"])).extent.to_polygon_set()
         assert chip.sized(0.0).area().value == 168_000_000
 
     def test_a_layer_bbox_converts_too(self, layouts):
@@ -1637,7 +1551,7 @@ class TestBoxToPolygonSet:
         """Material to the RIGHT, or per-vertex commands disagree."""
         if "chip_extent" not in layouts:
             pytest.skip("fixture chip_extent unavailable (KLayout missing?)")
-        chip = Layout(layouts["chip_extent"]).extent.to_polygon_set()
+        chip = _read_everything(Layout(layouts["chip_extent"])).extent.to_polygon_set()
         # Four convex corners, which is what a correctly wound
         # rectangle has and a reversed one has none of.
         assert chip.corners(-90).size == 4

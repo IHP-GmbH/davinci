@@ -15,77 +15,169 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Stored hierarchy decisions and column kernels."""
 
-cdef extern from "port/p7/rows.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7Split "davinci::port::p7::Split":
-        vector[int64_t] stored
-        vector[int64_t] flat
-        cppbool refused
-    cdef cppclass P7Rings "davinci::port::p7::Rings":
-        vector[int64_t] x
-        vector[int64_t] y
-        vector[int64_t] sizes
-        vector[int64_t] cell
-        vector[int64_t] owner
-    cdef cppclass P7Tiles "davinci::port::p7::Tiles":
-        vector[int64_t] offsets
-        vector[int64_t] ids
-    cdef cppclass CP7Rows "davinci::port::p7::Rows":
-        CP7Rows(const CMergeAudit&, const int64_t*, int64_t) except +
-        vector[int64_t] clean(bint) except +
-        vector[int64_t] present(const int64_t*, int64_t) except +
-        vector[uint8_t] mask(const int64_t*, int64_t) except +
-        vector[int64_t] measures(const int64_t*, int64_t) except +
-        int64_t images(const int64_t*, int64_t) except +
-        bint has_images(const int64_t*, int64_t) except +
-        bint rectangles(const int64_t*, int64_t) except +
-        vector[uint8_t] squares(const int64_t*, int64_t, bint) except +
-        vector[uint8_t] window(const int64_t*, int64_t, int, bint, int64_t,
-                               bint, int64_t, bint, bint, cppbool&) except +
-        P7Split decide(const int64_t*, int64_t, const uint8_t*, int64_t,
-                       int, bint, double) except +
-        vector[uint8_t] join_flags(const int64_t*, int64_t, const uint8_t*, int64_t) except +
-        bint lengths_kept(const int64_t*, int64_t, bint, int64_t, bint, int64_t, bint, bint) except +
-        vector[int64_t] shrink_survivors(const int64_t*, int64_t, int64_t, int64_t) except +
-        int64_t max_span(const int64_t*, int64_t) except +
-    vector[int32_t] p7_c_narrow "davinci::port::p7::narrow"(const vector[int64_t]&) except +
-    int64_t p7_c_narrow_teams "davinci::port::p7::narrow_teams"()
-    vector[int64_t] p7_c_starts "davinci::port::p7::starts"(const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_take "davinci::port::p7::take"(const int64_t*, int64_t, const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_choose "davinci::port::p7::choose"(const int64_t*, int64_t, const uint8_t*, bint) except +
-    int64_t p7_c_count "davinci::port::p7::row_count"(const int64_t*, int64_t, const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_boxes "davinci::port::p7::ring_boxes"(const int64_t*, const int64_t*, int64_t,
-                                                             const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_cover "davinci::port::p7::cover_boxes"(const int64_t*, const int64_t*, int64_t,
-                                                             const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_rings "davinci::port::p7::box_rings"(const int64_t*, int64_t) except +
-    P7Tiles p7_c_tiles "davinci::port::p7::boxes_by_tile"(const int64_t*, int64_t, const int64_t*, int64_t,
-                                                        const int64_t*, int64_t, int64_t) except +
-    vector[int64_t] p7_c_reached "davinci::port::p7::reached_cells"(const int64_t*, int64_t, const int64_t*,
-                                                                 int64_t, int64_t, int64_t, int64_t) except +
-    P7Rings p7_c_gather "davinci::port::p7::gather"(const int64_t*, const int64_t*, int64_t,
-                                                  const int64_t*, const int64_t*, const int64_t*,
-                                                  const int64_t*, int64_t, const int64_t*, int64_t) except +
+# Cache byte accounting. The ordered Python registries own the weak references.
+from cpython.long cimport PyLong_AsLongLongAndOverflow
+
+
+def _p7_region_bytes(Region region not None):
+    """Estimate the retained bytes from vertex and polygon counts in that order."""
+    if region._impl.get() == NULL:
+        raise ValueError("unbound region")
+    cdef size_t vertices = ring_vertex_count(region._impl.get()[0])
+    cdef size_t polygons = polygon_count(region._impl.get()[0])
+    cdef pair[uint64_t, uint64_t] words = p7_region_bytes(vertices, polygons)
+    if words.first == 0:
+        return words.second
+    return (int(words.first) << 64) + int(words.second)
+
+
+cdef int64_t _p7_native_charge(object size):
+    cdef int overflow
+    cdef int64_t n
+    if type(size) is int:
+        n = PyLong_AsLongLongAndOverflow(size, &overflow)
+        if not overflow:
+            return n
+    return -1
+
+
+cdef class _P7CacheBudget:
+    """Running bytes for one recency walk, including charges a pin refused to release."""
+
+    cdef object _bytes(self):
+        if self._wide is None:
+            return self._budget.bytes()
+        return self._wide
+
+    cdef void _charge(self, object size) except *:
+        cdef int64_t n
+        if self._wide is None:
+            n = _p7_native_charge(size)
+            if n >= 0 and self._budget.charge(n):
+                return
+        self._wide = self._bytes() + size
+
+    def charge(self, size):
+        """Count a record even when it exceeds the limit."""
+        self._charge(size)
+
+    def keep_read_region(self, size, dict limits):
+        """Charge an affordable region using the budget live after pricing (``limits["read_region_budget"]()``)."""
+        cdef int64_t n, ceiling
+        budget = limits["read_region_budget"]()
+        if self._wide is None:
+            n = _p7_native_charge(size)
+            if n >= 0:
+                ceiling = _p7_native_charge(budget)
+                if ceiling >= 0:
+                    return bool(self._budget.keep_if_fits(n, ceiling))
+        if self._bytes() + size > budget:
+            return False
+        self._charge(size)
+        return True
+
+    def release_oldest(self, list keys, protected, limit, release):
+        """Visit live cutter records in snapshot order until their current charges fit."""
+        cdef P7CacheOrder order = P7CacheOrder(len(keys))
+        cdef int64_t ceiling = _p7_native_charge(limit)
+        cdef size_t pos = 0
+        while True:
+            if self._wide is None and ceiling >= 0:
+                if not order.oldest_over(self._budget, ceiling, pos):
+                    return
+            elif not order.oldest(pos) or self._bytes() <= limit:
+                return
+            key = keys[pos]
+            if key == protected:
+                continue
+            release(key, self)
+
+    def discharge(self, size):
+        """Debit the live charge before the owner drops the payload."""
+        cdef int64_t n
+        if self._wide is None:
+            n = _p7_native_charge(size)
+            if n >= 0 and self._budget.discharge(n):
+                return
+        self._wide = self._bytes() - size
+
+
+def _p7_newest_records(list records):
+    """Walk the existing item snapshot without acquiring its weak owners or copying payloads."""
+    cdef P7CacheOrder order = P7CacheOrder(len(records))
+    cdef size_t pos = 0
+    while order.newest(pos):
+        yield records[pos]
+
+
+cdef _P7CacheBudget _p7_sum_cache(entries, int size_column, bint live_only):
+    """Sum ordered record charges, checking each weak owner at its turn if requested."""
+    cdef _P7CacheBudget held = _P7CacheBudget()
+    for entry in entries:
+        if not live_only or entry[0]() is not None:
+            held._charge(entry[size_column])
+    return held
+
+
+def _p7_cache_total(entries, int size_column, bint live_only=False):
+    """Return the exact byte total for a cache diagnostic or admission."""
+    return _p7_sum_cache(entries, size_column, live_only)._bytes()
+
+
+def _p7_cutter_budget(entries):
+    """Start an oldest-first walk with the charges published before eviction."""
+    return _p7_sum_cache(entries, 2, False)
+
+
+cdef _HierColumn _p7_admit(arr, _HierKind kind):
+    cdef _HierColumn col = _hier_column(arr, kind)
+    if col.ndim != 1:
+        if kind == _h_byte:
+            raise ValueError("hier mask must be one-dimensional")
+        raise ValueError("hier column must be one-dimensional")
+    return col
+
+
+cdef tuple _p7_inputs(first, second, _HierKind kind):
+    # An unaligned external int64 buffer aliases its caller until the worker
+    # starts. A later __array__ can edit it. Pin its original shape and defer
+    # the alignment copy until that converter returns.
+    if (not isinstance(first, _PinnedColumn) and _hier_may_call_python(second)
+            and (type(first) is not np.ndarray or not first.flags.aligned)):
+        raw = np.ascontiguousarray(first, dtype=np.int64)
+        if raw.ndim != 1:
+            raise ValueError("hier column must be one-dimensional")
+        if not raw.flags.aligned:
+            lease = memoryview(raw)
+            right = _p7_admit(second, kind)
+            return _p7_admit(np.asarray(lease), _h_int64), right
+        first = raw
+    return _p7_admit(first, _h_int64), _p7_admit(second, kind)
 
 
 cdef object _p7_i64(object arr):
-    out = np.ascontiguousarray(arr, dtype=np.int64)
-    if out.ndim != 1:
-        raise ValueError("hier column must be one-dimensional")
-    return out
+    cdef _HierColumn col = _p7_admit(arr, _h_int64)
+    return memoryview(_AuditColumn.over(col, col.native.data, col.count, 1, sizeof(int64_t), b"q"))
 
 
 cdef object _p7_u8(object arr):
-    out = np.ascontiguousarray(arr, dtype=np.uint8)
-    if out.ndim != 1:
-        raise ValueError("hier mask must be one-dimensional")
-    return out
+    cdef _HierColumn col = _p7_admit(arr, _h_byte)
+    return memoryview(_AuditColumn.over(col, col.native.data, col.count, 1, 1, b"B"))
 
 
 cdef object _p7_boxes(object arr):
-    out = np.ascontiguousarray(arr, dtype=np.int64)
-    if out.ndim != 2 or out.shape[1] != 4:
-        raise ValueError("hier boxes must have four columns")
-    return out
+    cdef _HierColumn col
+    if isinstance(arr, _PinnedColumn):
+        col = _hier_column(arr, _h_int64)
+        if col.count % 4:
+            raise ValueError("hier boxes must have four columns")
+    else:
+        if type(arr) is not np.ndarray or arr.dtype.kind not in "biuf":
+            arr = np.ascontiguousarray(arr, dtype=np.int64)
+        col = _hier_column(arr, _h_int64)
+        if col.ndim != 2 or arr.shape[1] != 4:
+            raise ValueError("hier boxes must have four columns")
+    return memoryview(_AuditColumn.over(col, col.native.data, col.count // 4, 4, sizeof(int64_t), b"q"))
 
 
 cdef class _P7Buffer:
@@ -94,14 +186,6 @@ cdef class _P7Buffer:
     No vector is resized after publication. NumPy and memoryview consumers
     retain this owner, including when their originating layer is released.
     """
-    cdef vector[int64_t] _longs
-    cdef vector[int32_t] _words
-    cdef vector[uint8_t] _bytes
-    cdef vector[double] _doubles
-    cdef void* _data
-    cdef Py_ssize_t _shape[1]
-    cdef Py_ssize_t _strides[1]
-    cdef bytes _format
 
     def __getbuffer__(self, Py_buffer* buffer, int flags):
         buffer.buf = self._data
@@ -120,43 +204,51 @@ cdef class _P7Buffer:
         pass
 
 
-cdef object _p7_view(vector[int64_t]& got):
+cdef object _p7_result(const TypedSpan& values, bint native):
+    if native:
+        return pinned_column_v1(None, values)
     cdef _P7Buffer owner = _P7Buffer.__new__(_P7Buffer)
-    owner._longs = move(got)
-    owner._data = owner._longs.data()
-    owner._shape[0] = owner._longs.size()
-    owner._strides[0] = sizeof(int64_t)
-    owner._format = b"q"
+    owner._pin = values.view(values.kind(), values.width(), 0, values.length())
+    owner._data = <void*>owner._pin.data if values.length() else <void*>&owner._empty
+    owner._shape[0] = values.length()
+    owner._strides[0] = values.width()
+    owner._format = _pin_formats[<int>values.kind()]
     return np.asarray(owner)
 
 
-cdef object _p7_mask(vector[uint8_t]& got):
-    cdef _P7Buffer owner = _P7Buffer.__new__(_P7Buffer)
-    owner._bytes = move(got)
-    owner._data = owner._bytes.data()
-    owner._shape[0] = owner._bytes.size()
-    owner._strides[0] = sizeof(uint8_t)
-    owner._format = b"B"
-    return np.asarray(owner).view(bool)
+cdef object _p7_view(vector[int64_t]& got, bint native=False):
+    return _p7_result(take_result(got), native)
 
 
-cdef object _p7_coordinates(vector[int64_t]& got, bint wide):
+cdef object _p7_mask(vector[uint8_t]& got, bint native=False):
+    # The buffer exposes bool format over the original bytes. Relation callers
+    # can still recover all eight bits through their uint8 view.
+    return _p7_result(take_mask(got), native)
+
+
+cdef object _p7_coordinates(vector[int64_t]& got, bint wide, bint native=False):
     if wide:
-        return _p7_view(got)
-    cdef _P7Buffer owner = _P7Buffer.__new__(_P7Buffer)
+        return _p7_view(got, native)
+    cdef vector[int32_t] words
     with nogil:
-        owner._words = p7_c_narrow(got)
-    owner._data = owner._words.data()
-    owner._shape[0] = owner._words.size()
-    owner._strides[0] = sizeof(int32_t)
-    owner._format = b"i"
-    return np.asarray(owner)
+        words = p7_c_narrow(got)
+    return _p7_result(take_result(words), native)
 
 
-def _p7_narrow(values):
+def _p7_narrow(values, *, bint _native=False):
     """int64 values as int32 through the compiled narrowing; FOR TESTS ONLY."""
-    cdef vector[int64_t] got = np.ascontiguousarray(values, dtype=np.int64)
-    return _p7_coordinates(got, False)
+    cdef int64_t checked
+    if not isinstance(values, _PinnedColumn) and not (type(values) is np.ndarray and values.ndim == 1):
+        raw = np.ascontiguousarray(values, dtype=np.int64)
+        if raw.ndim > 1 and raw.shape[0]:
+            # All first-axis items have the same shape and scalar conversion rules.
+            checked = raw[0]
+        values = raw.reshape(-1)
+    cdef _HierColumn col = _p7_admit(values, _h_int64)
+    cdef vector[int32_t] words
+    with nogil:
+        words = p7_narrow_column(col.native.words(), col.count)
+    return _p7_result(take_result(words), _native)
 
 
 def _p7_narrow_teams():
@@ -164,908 +256,1115 @@ def _p7_narrow_teams():
     return p7_c_narrow_teams()
 
 
-def p7_starts(sizes):
+def p7_starts(sizes, *, bint _native=False):
     """Exclusive ring offsets, computed in C++."""
-    cdef const int64_t[::1] s = _p7_i64(sizes)
+    cdef _HierColumn col = _p7_admit(sizes, _h_int64)
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_starts(&s[0] if s.shape[0] else NULL, s.shape[0])
-    return _p7_view(out)
+        out = p7_c_starts(col.native.words(), col.count)
+    return _p7_view(out, _native)
 
 
-def p7_take(column, rows=None):
+def p7_take(column, rows=None, *, bint _native=False):
     """Gather an integer column with native bounds checking."""
-    cdef const int64_t[::1] c = _p7_i64(column)
-    cdef const int64_t[::1] r = _p7_i64([] if rows is None else rows)
-    cdef int64_t count = c.shape[0] if rows is None else r.shape[0]
+    cdef _HierColumn values, selection
+    cdef const int64_t* indices = NULL
+    cdef int64_t count
+    if rows is None:
+        values = _p7_admit(column, _h_int64)
+        count = values.count
+    else:
+        values, selection = _p7_inputs(column, rows, _h_int64)
+        indices, count = selection.native.words(), selection.count
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_take(&c[0] if c.shape[0] else NULL, c.shape[0],
-                        &r[0] if r.shape[0] else NULL, count)
-    return _p7_view(out)
+        out = p7_c_take(values.native.words(), values.count, indices, count)
+    return _p7_view(out, _native)
 
 
-def p7_choose(rows, mask, bint negate=False):
+def p7_choose(rows, mask, bint negate=False, *, bint _native=False):
     """Choose rows using a compiled boolean-column pass."""
-    cdef const int64_t[::1] r = _p7_i64(rows)
-    cdef const uint8_t[::1] m = _p7_u8(mask)
-    if m.shape[0] != r.shape[0]:
+    cdef _HierColumn values, flags
+    values, flags = _p7_inputs(rows, mask, _h_byte)
+    if flags.count != values.count:
         raise ValueError("hier selection: mask count differs from rows")
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_choose(&r[0] if r.shape[0] else NULL, r.shape[0],
-                          &m[0] if m.shape[0] else NULL, negate)
-    return _p7_view(out)
+        out = p7_c_choose(values.native.words(), values.count, <const uint8_t*>flags.native.data, negate)
+    return _p7_view(out, _native)
 
 
 def p7_row_count(mult, cells):
     """Sum multiplicities by stored cell without expanding placements."""
-    cdef const int64_t[::1] m = _p7_i64(mult)
-    cdef const int64_t[::1] c = _p7_i64(cells)
+    cdef _HierColumn weights, rows
+    weights, rows = _p7_inputs(mult, cells, _h_int64)
     cdef int64_t out
     with nogil:
-        out = p7_c_count(&m[0] if m.shape[0] else NULL, m.shape[0],
-                         &c[0] if c.shape[0] else NULL, c.shape[0])
+        out = p7_c_count(weights.native.words(), weights.count, rows.native.words(), rows.count)
     return out
 
 
-def p7_ring_boxes(x, y, sizes, bint cover=False):
+cdef _HierColumn _p7_operand(value, _HierKind kind, list pending=None):
+    # External converters run in argument order. An unaligned array of the
+    # requested dtype still aliases its caller until the last converter runs.
+    cdef _HierColumn col
+    if not isinstance(value, _PinnedColumn):
+        target = np.float64 if kind == _h_real else np.uint8 if kind == _h_byte else np.int64
+        if type(value) is not np.ndarray:
+            value = np.ascontiguousarray(value, dtype=target)
+        if (pending is not None and value.dtype == target and value.flags.c_contiguous
+                and not value.flags.aligned):
+            col = _HierColumn.__new__(_HierColumn)
+            PyObject_GetBuffer(value, &col.buffer, PyBUF_STRIDES)
+            col.acquired = True
+            col.count = value.size
+            col.ndim = max(1, value.ndim)
+            col.rows = value.shape[0] if value.ndim else 1
+            pending.append((col, kind))
+            return col
+    return _hier_column(value, kind)
+
+
+cdef void _p7_finish(list pending) except *:
+    cdef StreamColumn src
+    cdef _HierColumn col
+    for col, kind in pending:  # loop-ok: external argument buffers
+        src.data = <const unsigned char*>col.buffer.buf
+        src.count = col.count
+        src.stride = src.width = sizeof(int64_t)
+        if kind == _h_real:
+            with nogil:
+                col.native.reals(src, True)
+        else:
+            with nogil:
+                col.native.integers(src, sizeof(int64_t), False)
+
+
+cdef _HierColumn _p7_word(value, list pending=None):
+    if pending is None or isinstance(value, _PinnedColumn):
+        return _p7_admit(value, _h_int64)
+    cdef _HierColumn col = _p7_operand(value, _h_int64, pending)
+    if col.ndim != 1:
+        raise ValueError("hier column must be one-dimensional")
+    return col
+
+
+cdef _HierColumn _p7_table_column(value, int width, str error, list pending=None):
+    if not isinstance(value, _PinnedColumn) and type(value) is not np.ndarray:
+        value = np.ascontiguousarray(value, dtype=np.int64)
+    cdef _HierColumn col = _p7_operand(value, _h_int64, pending)
+    if isinstance(value, _PinnedColumn):
+        if width and col.count % width:
+            raise ValueError(error)
+    elif (width and (col.ndim != 2 or value.shape[1] != width)) or (not width and col.ndim != 1):
+        raise ValueError(error)
+    return col
+
+
+cdef _HierColumn _p7_box_column(value, list pending=None):
+    return _p7_table_column(value, 4, "hier boxes must have four columns", pending)
+
+
+cdef object _p7_dtype(value):
+    if isinstance(value, _PinnedColumn):
+        return _stream_dtypes[<int>(<_PinnedColumn>value).span.kind()]
+    return np.asarray(value).dtype
+
+
+cdef object _p7_matrix(vector[int64_t]& out, bint native, int64_t width):
+    values = _p7_view(out, native)
+    return values if native else values.reshape(-1, width)
+
+
+cdef tuple _p7_pin_pair(pair[TypedSpan, TypedSpan] spans):
+    return pinned_column_v1(None, spans.first), pinned_column_v1(None, spans.second)
+
+
+cdef tuple _p7_export_pair(values):
+    cdef Py_ssize_t half = len(values) // 2
+    return values[:half], values[half:]
+
+
+cdef tuple _p7_word_pair(vector[int64_t]& packed, bint native):
+    return _p7_pin_pair(p7_halves(packed)) if native else _p7_export_pair(_p7_view(packed))
+
+
+def p7_ring_boxes(x, y, sizes, bint cover=False, *, bint _native=False):
     """Ring bounds or exact outward slab covers, computed in C++."""
-    cdef const int64_t[::1] a = _p7_i64(x)
-    cdef const int64_t[::1] b = _p7_i64(y)
-    cdef const int64_t[::1] s = _p7_i64(sizes)
-    if a.shape[0] != b.shape[0]:
+    cdef list pending = []
+    cdef _HierColumn a = _p7_word(x, pending)
+    cdef _HierColumn b = _p7_word(y, pending)
+    cdef _HierColumn s = _p7_word(sizes, pending)
+    if a.count != b.count:
         raise ValueError("ring x/y counts differ")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
         if cover:
-            out = p7_c_cover(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                             a.shape[0], &s[0] if s.shape[0] else NULL, s.shape[0])
+            out = p7_c_cover(a.native.words(), b.native.words(),
+                             a.count, s.native.words(), s.count)
         else:
-            out = p7_c_boxes(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                             a.shape[0], &s[0] if s.shape[0] else NULL, s.shape[0])
-    return _p7_view(out).reshape(-1, 4)
+            out = p7_c_boxes(a.native.words(), b.native.words(),
+                             a.count, s.native.words(), s.count)
+    return _p7_matrix(out, _native, 4)
 
 
-def p7_box_rings(boxes):
+def p7_box_rings(boxes, *, bint _native=False):
     """Closed boxes as clockwise ring columns."""
-    arr = _p7_boxes(boxes)
-    cdef int64_t n = arr.shape[0]
-    cdef const int64_t[:, ::1] b = arr
+    cdef _HierColumn b = _p7_box_column(boxes)
+    cdef int64_t n = b.count // 4
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_rings(&b[0, 0] if n else NULL, n)
-    got = _p7_view(out)
-    return got[:4*n], got[4*n:], facade_sequence(n, value=4)
+        out = p7_c_rings(b.native.words(), n)
+    x, y = _p7_word_pair(out, _native)
+    return x, y, facade_sequence(n, value=4, _native=_native)
 
 
-def p7_boxes_by_tile(boxes, xs, ys, int64_t halo):
+def p7_boxes_by_tile(boxes, xs, ys, int64_t halo, *, bint _native=False):
     """Stable closed-box membership of each tile in a border grid."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
-    cdef const int64_t[::1] x = _p7_i64(xs)
-    cdef const int64_t[::1] y = _p7_i64(ys)
+    cdef list pending = []
+    cdef _HierColumn b = _p7_box_column(boxes, pending)
+    cdef _HierColumn x = _p7_word(xs, pending)
+    cdef _HierColumn y = _p7_word(ys, pending)
     cdef P7Tiles out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_tiles(&b[0, 0] if b.shape[0] else NULL, b.shape[0],
-                         &x[0] if x.shape[0] else NULL, x.shape[0],
-                         &y[0] if y.shape[0] else NULL, y.shape[0], halo)
-    return _p7_view(out.offsets), _p7_view(out.ids)
+        out = p7_c_tiles(b.native.words(), b.count // 4,
+                         x.native.words(), x.count,
+                         y.native.words(), y.count, halo)
+    return _p7_view(out.offsets, _native), _p7_view(out.ids, _native)
 
 
-def p7_reached_cells(boxes, tile, int64_t halo, int64_t grow, int64_t cell_halos, int64_t grid_side):
+def p7_reached_cells(boxes, tile, int64_t halo, int64_t grow, int64_t cell_halos, int64_t grid_side, *, bint _native=False):
     """Paint reached tile cells and return their horizontal runs."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
-    cdef const int64_t[::1] t = _p7_i64(tile)
-    if t.shape[0] != 4:
+    cdef list pending = []
+    cdef _HierColumn b = _p7_box_column(boxes, pending)
+    cdef _HierColumn t = _p7_word(tile, pending)
+    if t.count != 4:
         raise ValueError("tile must have four coordinates")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_reached(&b[0, 0] if b.shape[0] else NULL, b.shape[0], &t[0],
+        out = p7_c_reached(b.native.words(), b.count // 4, t.native.words(),
                            halo, grow, cell_halos, grid_side)
-    return _p7_view(out).reshape(-1, 4)
+    return _p7_matrix(out, _native, 4)
 
 
-def p7_gather(dict table, rows):
+def p7_gather(dict table, rows, *, bint _native=False):
     """Gather attributed rings, retaining their coordinate width and row order."""
-    cdef const int64_t[::1] x = _p7_i64(table["x"])
-    cdef const int64_t[::1] y = _p7_i64(table["y"])
-    cdef const int64_t[::1] s = _p7_i64(table["sizes"])
-    cdef const int64_t[::1] f = _p7_i64(table["starts"])
-    cdef const int64_t[::1] c = _p7_i64(table["cell"])
-    cdef const int64_t[::1] o = _p7_i64(table["owner"])
-    cdef const int64_t[::1] r = _p7_i64(rows)
-    if x.shape[0] != y.shape[0] or s.shape[0] != f.shape[0] or s.shape[0] != c.shape[0] or s.shape[0] != o.shape[0]:
+    cdef list pending = []
+    cdef _HierColumn x = _p7_word(table["x"], pending)
+    cdef _HierColumn y = _p7_word(table["y"], pending)
+    cdef _HierColumn s = _p7_word(table["sizes"], pending)
+    cdef _HierColumn f = _p7_word(table["starts"], pending)
+    cdef _HierColumn c = _p7_word(table["cell"], pending)
+    cdef _HierColumn o = _p7_word(table["owner"], pending)
+    cdef _HierColumn r = _p7_word(rows, pending)
+    if x.count != y.count or s.count != f.count or s.count != c.count or s.count != o.count:
         raise ValueError("ring table column counts differ")
+    cdef vector[int64_t] offsets
     cdef P7Rings out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_gather(&x[0] if x.shape[0] else NULL, &y[0] if y.shape[0] else NULL, x.shape[0],
-                          &f[0] if f.shape[0] else NULL, &s[0] if s.shape[0] else NULL,
-                          &c[0] if c.shape[0] else NULL, &o[0] if o.shape[0] else NULL, s.shape[0],
-                          &r[0] if r.shape[0] else NULL, r.shape[0])
-    sizes = _p7_view(out.sizes)
-    width = np.asarray(table["x"]).dtype
-    return {"x": _p7_coordinates(out.x, width == np.int64), "y": _p7_coordinates(out.y, width == np.int64),
-            "sizes": sizes, "starts": p7_starts(sizes), "cell": _p7_view(out.cell), "owner": _p7_view(out.owner)}
+        out = p7_c_gather(x.native.words(), y.native.words(), x.count,
+                          f.native.words(), s.native.words(),
+                          c.native.words(), o.native.words(), s.count,
+                          r.native.words(), r.count, &offsets)
+    sizes = _p7_view(out.sizes, _native)
+    wide = _p7_dtype(table["x"]) == np.int64
+    return {"x": _p7_coordinates(out.x, wide, _native), "y": _p7_coordinates(out.y, wide, _native),
+            "sizes": sizes, "starts": _p7_view(offsets, _native),
+            "cell": _p7_view(out.cell, _native), "owner": _p7_view(out.owner, _native)}
+
+
+cdef bint _p7_separate_relations(rows, pieces, int64_t count):
+    if type(pieces) not in (list, tuple):
+        return False
+    cdef bint regular = isinstance(rows, _PinnedColumn) or type(rows) in (list, tuple, np.ndarray)
+    for piece in pieces:  # loop-ok: one column per related operand
+        if isinstance(piece, _PinnedColumn):
+            return True
+        if regular:
+            regular = (type(piece) is np.ndarray and piece.dtype == np.uint8 and
+                       piece.ndim == 1 and piece.size == count)
+    return regular
 
 
 cdef class P7Rows:
     """Native decisions over a retained merge audit, independent of its index lifetime."""
-    cdef CP7Rows* _rows
-    cdef object _audit
 
     def __cinit__(self, HierMergeAudit audit, cells):
         self._rows = NULL
-        self._audit = audit
-        cdef const int64_t[::1] c = _p7_i64(cells)
+        cdef _HierColumn c = _p7_word(cells)
+        if audit is None:
+            raise TypeError("audit must be a HierMergeAudit")
+        self._audit = audit  # includes the leases for caller-owned audit inputs
         with nogil:
-            self._rows = new CP7Rows(deref(audit._impl), &c[0] if c.shape[0] else NULL, c.shape[0])
+            self._rows = new CP7Rows(audit._owner, c.native.words(), c.count)
 
     def __dealloc__(self):
         if self._rows != NULL:
             del self._rows
 
-    def clean(self, bint dirty=False):
+    def clean(self, bint dirty=False, *, bint _native=False):
         """The audit's clean or dirty row ids, in stored order."""
         cdef vector[int64_t] out
         with nogil:
             out = self._rows.clean(dirty)
-        return _p7_view(out)
+        return _p7_view(out, _native)
 
-    def present(self, rows):
+    def present(self, rows, *, bint _native=False):
         """Positive-area stored rows, excluding absent rows."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef vector[int64_t] out
         with nogil:
-            out = self._rows.present(&r[0] if r.shape[0] else NULL, r.shape[0])
-        return _p7_view(out)
+            out = self._rows.present(r.native.words(), r.count)
+        return _p7_view(out, _native)
 
-    def mask(self, rows):
+    def mask(self, rows, *, bint _native=False):
         """A full audit-row membership mask."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef vector[uint8_t] out
         with nogil:
-            out = self._rows.mask(&r[0] if r.shape[0] else NULL, r.shape[0])
-        return _p7_mask(out)
+            out = self._rows.mask(r.native.words(), r.count)
+        return _p7_mask(out, _native)
 
-    def measures(self, rows):
+    def measures(self, rows, *, bint _native=False):
         """The width and height of each stored row."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef vector[int64_t] out
         with nogil:
-            out = self._rows.measures(&r[0] if r.shape[0] else NULL, r.shape[0])
-        got = _p7_view(out)
-        return got[:r.shape[0]], got[r.shape[0]:]
+            out = self._rows.measures(r.native.words(), r.count)
+        return _p7_word_pair(out, _native)
 
     def images(self, rows):
         """The selected rows' placed image count."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef int64_t out
         with nogil:
-            out = self._rows.images(&r[0] if r.shape[0] else NULL, r.shape[0])
+            out = self._rows.images(r.native.words(), r.count)
         return out
 
     def has_images(self, rows):
         """Whether any selected row has a placed occurrence, without overflowing a sum."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef bint out
         with nogil:
-            out = self._rows.has_images(&r[0] if r.shape[0] else NULL, r.shape[0])
+            out = self._rows.has_images(r.native.words(), r.count)
         return out
 
-    def join_flags(self, rows, pieces):
+    def join_flags(self, rows, pieces, *, bint _native=False):
         """Stored and flat memberships for a union of separately related operands."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
-        bits = np.ascontiguousarray(pieces, dtype=np.uint8).reshape(len(pieces), len(rows))
-        cdef const uint8_t[:, ::1] b = bits
+        cdef list pending = [], owners = []
+        cdef _HierColumn r = _p7_word(rows, pending)
+        cdef _HierColumn col, matrix = None
+        cdef vector[const uint8_t*] columns
+        cdef int64_t count
         cdef vector[uint8_t] out
+        if isinstance(pieces, _PinnedColumn):
+            matrix = _p7_admit(pieces, _h_byte)
+            if (not r.count and matrix.count) or (r.count and matrix.count % r.count):
+                raise ValueError("hier join: packed piece count differs from rows")
+            count = matrix.count // r.count if r.count else 0
+        elif _p7_separate_relations(rows, pieces, r.count):
+            for piece in pieces:  # loop-ok: one column per operand
+                col = _p7_admit(piece, _h_byte)
+                if col.count != r.count:
+                    raise ValueError("hier join: piece count differs from rows")
+                owners.append(col)
+                columns.push_back(<const uint8_t*>col.native.data)
+            if len(rows) != r.count and pieces:
+                raise ValueError("hier join: piece count differs from rows")
+        else:
+            # Preserve NumPy's ordered coercion and reshape diagnostics for
+            # foreign sequences, including ragged inputs and scalar pieces.
+            raw = np.ascontiguousarray(pieces, dtype=np.uint8)
+            raw = raw.reshape(len(pieces), len(rows))
+            matrix = _hier_column(raw, _h_byte)
+            count = raw.shape[0]
+            if count and raw.shape[1] < r.count:
+                raise ValueError("hier join: piece count differs from rows")
+        if pending:
+            _p7_finish(pending)
         with nogil:
-            out = self._rows.join_flags(&r[0] if r.shape[0] else NULL, r.shape[0],
-                                        &b[0, 0] if b.shape[0] and b.shape[1] else NULL, b.shape[0])
-        flags = _p7_mask(out)
-        return flags[:r.shape[0]], flags[r.shape[0]:]
+            if matrix is None:
+                out = self._rows.join_flags(r.native.words(), r.count, columns)
+            else:
+                out = self._rows.join_flags(r.native.words(), r.count, <const uint8_t*>matrix.native.data, count)
+        return _p7_pin_pair(p7_halves(out)) if _native else _p7_export_pair(_p7_mask(out))
 
     def rectangles(self, rows):
         """Whether every selected row is a rectangle."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef bint out
         with nogil:
-            out = self._rows.rectangles(&r[0] if r.shape[0] else NULL, r.shape[0])
+            out = self._rows.rectangles(r.native.words(), r.count)
         return out
 
     def lengths_kept(self, rows, window, bint negate=False):
         """Whether any retained rectangle side passes a length window."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef list pending = []
+        cdef _HierColumn r = _p7_word(rows, pending)
         lo, hi, exact = window
         cdef bint hl = lo is not None, hh = hi is not None, inclusive = exact
         cdef int64_t low = 0 if lo is None else lo, high = 0 if hi is None else hi
         cdef bint out
+        if pending:
+            _p7_finish(pending)
         with nogil:
-            out = self._rows.lengths_kept(&r[0] if r.shape[0] else NULL, r.shape[0],
+            out = self._rows.lengths_kept(r.native.words(), r.count,
                                            hl, low, hh, high, inclusive, negate)
         return out
 
-    def shrink_survivors(self, rows, int64_t dx, int64_t dy):
+    def shrink_survivors(self, rows, int64_t dx, int64_t dy, *, bint _native=False):
         """Stored rows not eliminated by shrinking a rectangle's shorter side."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef vector[int64_t] out
         with nogil:
-            out = self._rows.shrink_survivors(&r[0] if r.shape[0] else NULL, r.shape[0], dx, dy)
-        return _p7_view(out)
+            out = self._rows.shrink_survivors(r.native.words(), r.count, dx, dy)
+        return _p7_view(out, _native)
 
     def max_span(self, rows):
         """Largest selected width or height, or zero for an empty selection."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef int64_t out
         with nogil:
-            out = self._rows.max_span(&r[0] if r.shape[0] else NULL, r.shape[0])
+            out = self._rows.max_span(r.native.words(), r.count)
         return out
 
-    def squares(self, rows, bint negate=False):
+    def squares(self, rows, bint negate=False, *, bint _native=False):
         """Square membership of each stored row."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef _HierColumn r = _p7_word(rows)
         cdef vector[uint8_t] out
         with nogil:
-            out = self._rows.squares(&r[0] if r.shape[0] else NULL, r.shape[0], negate)
-        return _p7_mask(out)
+            out = self._rows.squares(r.native.words(), r.count, negate)
+        return _p7_mask(out, _native)
 
-    def window(self, rows, str which, lo, hi, bint exact=False, bint negate=False):
+    def window(self, rows, str which, lo, hi, bint exact=False, bint negate=False, *, bint _native=False):
         """Compare stored measures, refusing contradictory axis classes."""
         cdef int kind = {"min": 0, "max": 1, "width": 2, "height": 3, "area": 4}[which]
-        cdef const int64_t[::1] r = _p7_i64(rows)
+        cdef list pending = []
+        cdef _HierColumn r = _p7_word(rows, pending)
         cdef bint hl = lo is not None, hh = hi is not None
         cdef int64_t low = 0 if lo is None else lo, high = 0 if hi is None else hi
         cdef cppbool clash = False
         cdef vector[uint8_t] out
+        if pending:
+            _p7_finish(pending)
         with nogil:
-            out = self._rows.window(&r[0] if r.shape[0] else NULL, r.shape[0], kind,
+            out = self._rows.window(r.native.words(), r.count, kind,
                                     hl, low, hh, high, exact, negate, clash)
-        return None if clash else _p7_mask(out)
+        return None if clash else _p7_mask(out, _native)
 
-    def decide(self, rows, bits, int mode=0, bint negate=False, double share=0.5):
+    def decide(self, rows, bits, int mode=0, bint negate=False, double share=0.5, *, bint _native=False):
         """Classify partial booleans or meetings, with complete twin closure."""
-        cdef const int64_t[::1] r = _p7_i64(rows)
-        cdef const uint8_t[::1] b = _p7_u8(bits)
+        cdef list pending = []
+        cdef _HierColumn r = _p7_word(rows, pending)
+        cdef _HierColumn b = _p7_admit(bits, _h_byte)
         cdef P7Split out
+        if pending:
+            _p7_finish(pending)
         with nogil:
-            out = self._rows.decide(&r[0] if r.shape[0] else NULL, r.shape[0],
-                                    &b[0] if b.shape[0] else NULL, b.shape[0], mode, negate, share)
-        return _p7_view(out.stored), _p7_view(out.flat), out.refused
+            out = self._rows.decide(r.native.words(), r.count,
+                                    <const uint8_t*>b.native.data, b.count, mode, negate, share)
+        return _p7_view(out.stored, _native), _p7_view(out.flat, _native), out.refused
 
 
-cdef extern from "port/p7/rows.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7Variants "davinci::port::p7::Variants":
-        vector[int64_t] cell
-        vector[int64_t] code
-        vector[int64_t] ident
-        vector[int64_t] nvid
-        vector[uint8_t] ortho
-        vector[uint8_t] identity
-        vector[uint8_t] exact
-        vector[uint8_t] quarter
-        vector[uint8_t] mirror
-        vector[double] angle
-        vector[double] mag
-        vector[uint8_t] nonmirror
-    P7Variants p7_c_variants "davinci::port::p7::variants"(const int64_t*, const double*, const double*,
-                                                          const uint8_t*, int64_t, int64_t) except +
-    void p7_c_level_check "davinci::port::p7::level_check"(const int64_t*, int64_t, int64_t,
-                                                          const int64_t*, const int64_t*, int64_t, int64_t) except +
+cdef object _p7_doubles(vector[double]& got, bint native):
+    return _p7_result(take_result(got), native)
 
 
-cdef object _p7_doubles(vector[double]& got):
-    cdef _P7Buffer owner = _P7Buffer.__new__(_P7Buffer)
-    owner._doubles = move(got)
-    owner._data = owner._doubles.data()
-    owner._shape[0] = owner._doubles.size()
-    owner._strides[0] = sizeof(double)
-    owner._format = b"d"
-    return np.asarray(owner)
+cdef _HierColumn _p7_real(value, list pending):
+    cdef _HierColumn col = _p7_operand(value, _h_real, pending)
+    col.check()
+    return col
 
 
-def p7_variants(dict columns, int64_t n_cells):
+def p7_variants(dict columns, int64_t n_cells, *, bint _native=False):
     """Classify variant orientations and identities in one native pass."""
-    cdef const int64_t[::1] c = _p7_i64(columns["cell"])
-    cdef const double[::1] a = np.ascontiguousarray(columns["angle"], dtype=np.float64)
-    cdef const double[::1] m = np.ascontiguousarray(columns["mag"], dtype=np.float64)
-    cdef const uint8_t[::1] b = _p7_u8(columns["mirror"])
-    if c.shape[0] != a.shape[0] or c.shape[0] != m.shape[0] or c.shape[0] != b.shape[0] or n_cells < 0:
+    cdef list pending = []
+    cdef _HierColumn c = _p7_word(columns["cell"], pending)
+    cdef _HierColumn a = _p7_real(columns["angle"], pending)
+    cdef _HierColumn m = _p7_real(columns["mag"], pending)
+    cdef _HierColumn b = _p7_admit(columns["mirror"], _h_byte)
+    if c.count != a.count or c.count != m.count or c.count != b.count or n_cells < 0:
         raise ValueError("variant column counts differ")
     cdef P7Variants out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_variants(&c[0] if c.shape[0] else NULL, &a[0] if a.shape[0] else NULL,
-                            &m[0] if m.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                            c.shape[0], n_cells)
-    return {"cell": _p7_view(out.cell), "code": _p7_view(out.code),
-            "ortho": _p7_mask(out.ortho), "identity": _p7_mask(out.identity),
-            "ident": _p7_view(out.ident), "exact": _p7_mask(out.exact),
-            "q": _p7_mask(out.quarter).view(np.uint8), "m": _p7_mask(out.mirror),
-            "nvid": _p7_view(out.nvid), "angle": _p7_doubles(out.angle),
-            "mag": _p7_doubles(out.mag), "mirror": _p7_mask(out.nonmirror)}
+        out = p7_c_variants(c.native.words(), <const double*>a.native.data,
+                            <const double*>m.native.data, <const uint8_t*>b.native.data,
+                            c.count, n_cells)
+    return {"cell": _p7_view(out.cell, _native), "code": _p7_view(out.code, _native),
+            "ortho": _p7_mask(out.ortho, _native), "identity": _p7_mask(out.identity, _native),
+            "ident": _p7_view(out.ident, _native), "exact": _p7_mask(out.exact, _native),
+            "q": _p7_result(take_result(out.quarter), _native), "m": _p7_mask(out.mirror, _native),
+            "nvid": _p7_view(out.nvid, _native), "angle": _p7_doubles(out.angle, _native),
+            "mag": _p7_doubles(out.mag, _native), "mirror": _p7_mask(out.nonmirror, _native)}
 
 
 def p7_level_check(dict columns, int64_t n_cells, dict edges, int64_t chosen):
     """Preserve the hierarchy depth, cycle, and top-cell acceptance rules."""
-    cdef const int64_t[::1] c = _p7_i64(columns["cell"])
-    cdef const int64_t[::1] p = _p7_i64(edges["parent_cell_trans_id"])
-    cdef const int64_t[::1] r = _p7_i64(edges["ref_cell_trans_id"])
-    if p.shape[0] != r.shape[0] or n_cells < 0:
+    cdef list pending = []
+    cdef _HierColumn c = _p7_word(columns["cell"], pending)
+    cdef _HierColumn p = _p7_word(edges["parent_cell_trans_id"], pending)
+    cdef _HierColumn r = _p7_word(edges["ref_cell_trans_id"], pending)
+    if p.count != r.count or n_cells < 0:
         raise ValueError("placement edge column counts differ")
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        p7_c_level_check(&c[0] if c.shape[0] else NULL, c.shape[0], n_cells,
-                          &p[0] if p.shape[0] else NULL, &r[0] if r.shape[0] else NULL,
-                          p.shape[0], chosen)
+        p7_c_level_check(c.native.words(), c.count, n_cells,
+                          p.native.words(), r.native.words(),
+                          p.count, chosen)
 
 
-cdef extern from "port/p7/rows.hpp" namespace "davinci::port::p7" nogil:
-    vector[uint8_t] p7_c_window "davinci::port::p7::window_mask"(const int64_t*, int64_t, bint, int64_t,
-                                                               bint, int64_t, bint, bint) except +
-    bint p7_c_equal "davinci::port::p7::all_equal"(const int64_t*, int64_t, int64_t) except +
-    vector[int64_t] p7_c_edges "davinci::port::p7::edge_variants"(const int64_t*, int64_t, const int64_t*,
-                                                                 int64_t, const int64_t*, int64_t, bint) except +
-    int64_t p7_c_median "davinci::port::p7::median_box_area"(const int64_t*, const int64_t*, int64_t,
-                                                            const int64_t*, const int64_t*, int64_t) except +
-
-
-def p7_window_mask(values, lo, hi, bint exact=False, bint negate=False):
+def p7_window_mask(values, lo, hi, bint exact=False, bint negate=False, *, bint _native=False):
     """Native integer-window comparisons for deferred-edge decisions."""
-    cdef const int64_t[::1] v = _p7_i64(values)
+    cdef list pending = []
+    cdef _HierColumn v = _p7_word(values, pending)
     cdef bint hl = lo is not None, hh = hi is not None
     cdef int64_t low = 0 if lo is None else lo, high = 0 if hi is None else hi
     cdef vector[uint8_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_window(&v[0] if v.shape[0] else NULL, v.shape[0], hl, low, hh, high, exact, negate)
-    return _p7_mask(out)
+        out = p7_c_window(v.native.words(), v.count, hl, low, hh, high, exact, negate)
+    return _p7_mask(out, _native)
 
 
 def p7_all_equal(values, int64_t value):
     """Whether every item of an integer column has the requested value."""
-    cdef const int64_t[::1] v = _p7_i64(values)
+    cdef _HierColumn v = _p7_word(values)
     cdef bint out
     with nogil:
-        out = p7_c_equal(&v[0] if v.shape[0] else NULL, v.shape[0], value)
+        out = p7_c_equal(v.native.words(), v.count, value)
     return out
 
 
-def p7_edge_variants(variants, offsets, rows=None, int64_t count=0):
+def p7_edge_variants(variants, offsets, rows=None, int64_t count=0, *, bint _native=False):
     """Map implicit edge rows through polygon offsets with native binary searches."""
-    cdef const int64_t[::1] v = _p7_i64(variants)
-    cdef const int64_t[::1] o = _p7_i64(offsets)
+    cdef list pending = []
+    cdef _HierColumn v = _p7_word(variants, pending)
+    cdef _HierColumn o = _p7_word(offsets, pending)
     cdef bint implicit = rows is None
-    cdef const int64_t[::1] r = _p7_i64([] if rows is None else rows)
-    cdef int64_t n = count if implicit else r.shape[0]
+    cdef _HierColumn selected
+    cdef const int64_t* indices = NULL
+    cdef int64_t n = count
+    if not implicit:
+        selected = _p7_word(rows, pending)
+        n = selected.count
     if n < 0:
         raise ValueError("edge count must be nonnegative")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_edges(&v[0] if v.shape[0] else NULL, v.shape[0],
-                          &o[0] if o.shape[0] else NULL, o.shape[0],
-                          &r[0] if r.shape[0] else NULL, n, implicit)
-    return _p7_view(out)
+        if not implicit:
+            indices = selected.native.words()
+        out = p7_c_edges(v.native.words(), v.count,
+                          o.native.words(), o.count,
+                          indices, n, implicit)
+    return _p7_view(out, _native)
 
 
 def p7_median_box_area(x, y, starts, sizes):
     """The lower median of stored-row bounding-box areas."""
-    cdef const int64_t[::1] a = _p7_i64(x)
-    cdef const int64_t[::1] b = _p7_i64(y)
-    cdef const int64_t[::1] f = _p7_i64(starts)
-    cdef const int64_t[::1] s = _p7_i64(sizes)
-    if a.shape[0] != b.shape[0] or f.shape[0] != s.shape[0]:
+    cdef list pending = []
+    cdef _HierColumn a = _p7_word(x, pending)
+    cdef _HierColumn b = _p7_word(y, pending)
+    cdef _HierColumn f = _p7_word(starts, pending)
+    cdef _HierColumn s = _p7_word(sizes, pending)
+    if a.count != b.count or f.count != s.count:
         raise ValueError("ring column counts differ")
     cdef int64_t out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_median(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                           a.shape[0], &f[0] if f.shape[0] else NULL, &s[0] if s.shape[0] else NULL, s.shape[0])
+        out = p7_c_median(a.native.words(), b.native.words(),
+                           a.count, f.native.words(), s.native.words(), s.count)
     return out
 
 
-def p7_constant(int64_t count, int64_t value):
+def p7_constant(int64_t count, int64_t value, *, bint _native=False):
     """A native constant column for top-frame ownership and empty selections."""
-    if count < 0:
-        raise ValueError("column count must be nonnegative")
     cdef vector[int64_t] out
     with nogil:
-        out = vector[int64_t](count, value)
-    return _p7_view(out)
+        out = p7_c_constant(count, value)
+    return _p7_view(out, _native)
 
 
-cdef extern from "port/p7/rows.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7Stream "davinci::port::p7::Stream":
-        vector[int64_t] x
-        vector[int64_t] y
-        vector[int64_t] sizes
-    cdef cppclass CP7Zone "davinci::port::p7::Zone":
-        CP7Zone(const int64_t*, int64_t, int64_t, int64_t) except +
-        vector[uint8_t] meets(const int64_t*, int64_t) except +
-        P7Stream select(const int64_t*, const int64_t*, int64_t, const int64_t*,
-                        int64_t, const CP7Zone*) except +
-    vector[int64_t] p7_c_classify "davinci::port::p7::classified_boxes"(
-        const int64_t*, const int64_t*, int64_t, const int64_t*, int64_t, bint, int64_t, int64_t) except +
-    vector[int64_t] p7_c_unique "davinci::port::p7::unique_records"(
-        const vector[const int64_t*]&, int64_t) except +
-    vector[int64_t] p7_c_pack "davinci::port::p7::pack_columns"(
-        const vector[const int64_t*]&, int64_t) except +
-    vector[int64_t] p7_c_concat "davinci::port::p7::concatenate"(
-        const vector[const int64_t*]&, const vector[int64_t]&) except +
-    vector[int64_t] p7_c_union "davinci::port::p7::union_rows"(
-        const int64_t*, int64_t, const int64_t*, int64_t) except +
-    cdef cppclass P7PairTables "davinci::port::p7::PairTables":
-        vector[int64_t] first
-        vector[int64_t] second
-    P7PairTables p7_c_owned_pairs "davinci::port::p7::owned_pairs"(
-        const int64_t*, const int64_t*, int64_t, const int64_t*) except +
-    vector[int64_t] p7_c_pair_result "davinci::port::p7::pair_result"(
-        const int64_t*, const int64_t*, int64_t) except +
-    vector[int64_t] p7_c_near_boxes "davinci::port::p7::near_boxes"(
-        const int64_t*, int64_t, const int64_t*, int64_t, const int64_t*, int64_t) except +
-    int64_t p7_c_owned_count "davinci::port::p7::owned_box_count"(
-        const int64_t*, int64_t, const int64_t*) except +
-    vector[int64_t] p7_c_grown "davinci::port::p7::grown_boxes"(
-        const int64_t*, int64_t, int64_t) except +
-
-
-def p7_classified_boxes(x, y, sizes, bint sloped=False, int64_t vertices=0, int64_t hollow=0):
+def p7_classified_boxes(x, y, sizes, bint sloped=False, int64_t vertices=0, int64_t hollow=0, *, bint _native=False):
     """Stored-order boxes for sloped rings or the route's loose-ring rule."""
-    cdef const int64_t[::1] a = _p7_i64(x)
-    cdef const int64_t[::1] b = _p7_i64(y)
-    cdef const int64_t[::1] s = _p7_i64(sizes)
-    if a.shape[0] != b.shape[0]:
+    cdef list pending = []
+    cdef _HierColumn a = _p7_word(x, pending)
+    cdef _HierColumn b = _p7_word(y, pending)
+    cdef _HierColumn s = _p7_word(sizes, pending)
+    if a.count != b.count:
         raise ValueError("ring x/y counts differ")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_classify(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                            a.shape[0], &s[0] if s.shape[0] else NULL, s.shape[0], sloped, vertices, hollow)
-    return _p7_view(out).reshape(-1, 4)
+        out = p7_c_classify(a.native.words(), b.native.words(),
+                            a.count, s.native.words(), s.count, sloped, vertices, hollow)
+    return _p7_matrix(out, _native, 4)
 
 
 cdef class P7Zone:
     """Immutable native painted grid; queries and ring gathers release the GIL."""
-    cdef CP7Zone* _zone
 
     def __cinit__(self, boxes, int64_t grow, int64_t grid_side):
         self._zone = NULL
-        cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
+        cdef _HierColumn b = _p7_box_column(boxes)
         with nogil:
-            self._zone = new CP7Zone(&b[0, 0] if b.shape[0] else NULL, b.shape[0], grow, grid_side)
+            self._zone = new CP7Zone(b.native.words(), b.count // 4, grow, grid_side)
 
     def __dealloc__(self):
         if self._zone != NULL:
             del self._zone
 
-    def meets(self, boxes):
+    def meets(self, boxes, *, bint _native=False):
         """Whole-column conservative closed-box intersection queries."""
-        cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
+        cdef _HierColumn b = _p7_box_column(boxes)
         cdef vector[uint8_t] out
         with nogil:
-            out = self._zone.meets(&b[0, 0] if b.shape[0] else NULL, b.shape[0])
-        return _p7_mask(out)
+            out = self._zone.meets(b.native.words(), b.count // 4)
+        return _p7_mask(out, _native)
 
-    def select(self, x, y, sizes, P7Zone also=None):
+    def select(self, x, y, sizes, P7Zone also=None, *, bint _native=False):
         """Gather rings meeting either zone, preserving input coordinate widths."""
-        cdef const int64_t[::1] a = _p7_i64(x)
-        cdef const int64_t[::1] b = _p7_i64(y)
-        cdef const int64_t[::1] s = _p7_i64(sizes)
-        if a.shape[0] != b.shape[0]:
+        cdef list pending = []
+        cdef _HierColumn a = _p7_word(x, pending)
+        cdef _HierColumn b = _p7_word(y, pending)
+        cdef _HierColumn s = _p7_word(sizes, pending)
+        if a.count != b.count:
             raise ValueError("ring x/y counts differ")
         cdef const CP7Zone* other = NULL
         if also is not None:
             other = also._zone
         cdef P7Stream out
+        if pending:
+            _p7_finish(pending)
         with nogil:
-            out = self._zone.select(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                                     a.shape[0], &s[0] if s.shape[0] else NULL, s.shape[0], other)
-        return (_p7_coordinates(out.x, np.asarray(x).dtype != np.int32),
-                _p7_coordinates(out.y, np.asarray(y).dtype != np.int32), _p7_view(out.sizes))
+            out = self._zone.select(a.native.words(), b.native.words(),
+                                     a.count, s.native.words(), s.count, other)
+        return (_p7_coordinates(out.x, _p7_dtype(x) != np.int32, _native),
+                _p7_coordinates(out.y, _p7_dtype(y) != np.int32, _native), _p7_view(out.sizes, _native))
 
 
-def p7_unique_records(columns):
-    """First occurrence of each placement record, in original row order."""
-    owners = [_p7_i64(column) for column in columns]
+cdef object _p7_pending_field(value):
+    if isinstance(value, _PinnedColumn):
+        return _p7_admit(value, _h_int64)
+    if type(value) is not np.ndarray:
+        value = np.ascontiguousarray(value, dtype=np.int64)
+    if value.dtype == np.int64 and value.flags.c_contiguous:
+        if value.ndim > 1:
+            raise ValueError("hier column must be one-dimensional")
+        return value if value.ndim else value.reshape(1)
+    return _p7_admit(value, _h_int64)
+
+
+cdef _HierColumn _p7_finish_field(value, list pending):
+    cdef const int64_t[::1] checked
+    if isinstance(value, _HierColumn):
+        return value
+    if value.dtype != np.int64 or value.ndim != 1 or not value.flags.c_contiguous:
+        checked = value
+    return _p7_word(value, pending)
+
+
+cdef list _p7_record_columns(columns, vector[const int64_t*]& pointers, int64_t& n, bint pack):
+    cdef list pending = []
+    owners = [_p7_pending_field(column) for column in columns]
     if not owners:
-        raise ValueError("placement records need columns")
-    cdef int64_t n = len(owners[0])
-    cdef const int64_t[::1] col
+        raise ValueError("column packing needs columns" if pack else "placement records need columns")
+    first = owners[0]
+    n = (<_HierColumn>first).count if isinstance(first, _HierColumn) else len(first)
+    cdef _HierColumn col
+    for i, field in enumerate(owners):  # loop-ok: table fields
+        col = _p7_finish_field(field, pending)
+        owners[i] = col
+        if col.count != n:
+            raise ValueError("packed column counts differ" if pack else "placement record column counts differ")
+    if pending:
+        _p7_finish(pending)
+    for col in owners:
+        pointers.push_back(col.native.words())
+    return owners
+
+
+def p7_unique_records(columns, *, bint _native=False):
+    """First occurrence of each placement record, in original row order."""
     cdef vector[const int64_t*] pointers
-    for owner in owners:
-        col = owner
-        if col.shape[0] != n:
-            raise ValueError("placement record column counts differ")
-        pointers.push_back(&col[0] if n else NULL)
+    cdef int64_t n = 0
+    owners = _p7_record_columns(columns, pointers, n, False)
     cdef vector[int64_t] out
     with nogil:
         out = p7_c_unique(pointers, n)
-    return _p7_view(out)
+    return _p7_view(out, _native)
 
 
-def p7_pack_columns(columns):
+def p7_pack_columns(columns, *, bint _native=False):
     """Interleave complete coordinate columns into a native row-major table."""
-    owners = [_p7_i64(column) for column in columns]
-    if not owners:
-        raise ValueError("column packing needs columns")
-    cdef int64_t n = len(owners[0])
-    cdef const int64_t[::1] col
     cdef vector[const int64_t*] pointers
-    for owner in owners:
-        col = owner
-        if col.shape[0] != n:
-            raise ValueError("packed column counts differ")
-        pointers.push_back(&col[0] if n else NULL)
+    cdef int64_t n = 0
+    owners = _p7_record_columns(columns, pointers, n, True)
     cdef vector[int64_t] out
     with nogil:
         out = p7_c_pack(pointers, n)
-    return _p7_view(out).reshape(n, len(owners))
+    return _p7_matrix(out, _native, len(owners))
 
 
-def p7_concat(columns, int width=0, bint wide=True):
+def p7_concat(columns, int width=0, bint wide=True, *, bint _native=False):
     """Concatenate integer columns or fixed-width tables in compiled code."""
     if width < 0:
         raise ValueError("column width must be nonnegative")
-    owners = []
-    for column in columns:
-        arr = np.ascontiguousarray(column, dtype=np.int64)
-        if (width and (arr.ndim != 2 or arr.shape[1] != width)) or (not width and arr.ndim != 1):
-            raise ValueError("concatenated column dimensions differ")
-        owners.append(arr.reshape(-1))
-    cdef const int64_t[::1] col
+    cdef list pending = []
+    owners = [_p7_table_column(value, width, "concatenated column dimensions differ", pending)
+              for value in columns]
+    if pending:
+        _p7_finish(pending)
+    cdef _HierColumn col
     cdef vector[const int64_t*] pointers
     cdef vector[int64_t] sizes
-    for owner in owners:
-        col = owner
-        pointers.push_back(&col[0] if col.shape[0] else NULL)
-        sizes.push_back(col.shape[0])
+    for col in owners:  # loop-ok: variable number of input tables
+        pointers.push_back(col.native.words())
+        sizes.push_back(col.count)
     cdef vector[int64_t] out
     with nogil:
         out = p7_c_concat(pointers, sizes)
-    got = _p7_coordinates(out, wide)
-    return got.reshape(-1, width) if width else got
+    got = _p7_coordinates(out, wide, _native)
+    return got.reshape(-1, width) if width and not _native else got
 
 
-def p7_union_rows(first, second):
+def p7_union_rows(first, second, *, bint _native=False):
     """Sorted union of stored row identifiers."""
-    cdef const int64_t[::1] a = _p7_i64(first)
-    cdef const int64_t[::1] b = _p7_i64(second)
+    cdef list pending = []
+    cdef _HierColumn a = _p7_word(first, pending)
+    cdef _HierColumn b = _p7_word(second, pending)
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_union(&a[0] if a.shape[0] else NULL, a.shape[0],
-                         &b[0] if b.shape[0] else NULL, b.shape[0])
-    return _p7_view(out)
+        out = p7_c_union(a.native.words(), a.count,
+                         b.native.words(), b.count)
+    return _p7_view(out, _native)
 
 
-def p7_owned_pairs(first, second, tile):
+def p7_owned_pairs(first, second, tile, *, bint _native=False):
     """Keep both sides of pairs whose subject midpoint lies in a half-open tile."""
-    cdef const int64_t[:, ::1] a = _p7_boxes(first)
-    cdef const int64_t[:, ::1] b = _p7_boxes(second)
-    cdef const int64_t[::1] t = _p7_i64(tile)
-    if a.shape[0] != b.shape[0] or t.shape[0] != 4:
+    cdef list pending = []
+    cdef _HierColumn a = _p7_box_column(first, pending)
+    cdef _HierColumn b = _p7_box_column(second, pending)
+    cdef _HierColumn t = _p7_word(tile, pending)
+    if a.count != b.count or t.count != 4:
         raise ValueError("pair rows or tile dimensions differ")
     cdef P7PairTables out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_owned_pairs(&a[0, 0] if a.shape[0] else NULL, &b[0, 0] if b.shape[0] else NULL,
-                               a.shape[0], &t[0])
-    return _p7_view(out.first).reshape(-1, 4), _p7_view(out.second).reshape(-1, 4)
+        out = p7_c_owned_pairs(a.native.words(), b.native.words(),
+                               a.count // 4, t.native.words())
+    return _p7_matrix(out.first, _native, 4), _p7_matrix(out.second, _native, 4)
 
 
-def p7_pair_result(first, second, bint wide=True):
+def p7_pair_result(first, second, bint wide=True, *, bint _native=False):
     """Convert paired row tables to eight contiguous native coordinate columns."""
-    cdef const int64_t[:, ::1] a = _p7_boxes(first)
-    cdef const int64_t[:, ::1] b = _p7_boxes(second)
-    if a.shape[0] != b.shape[0]:
+    cdef list pending = []
+    cdef _HierColumn a = _p7_box_column(first, pending)
+    cdef _HierColumn b = _p7_box_column(second, pending)
+    if a.count != b.count:
         raise ValueError("pair row counts differ")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_pair_result(&a[0, 0] if a.shape[0] else NULL,
-                               &b[0, 0] if b.shape[0] else NULL, a.shape[0])
-    return _p7_coordinates(out, wide).reshape(8, a.shape[0])
+        out = p7_c_pair_result(a.native.words(),
+                               b.native.words(), a.count // 4)
+    got = _p7_coordinates(out, wide, _native)
+    return got if _native else got.reshape(8, a.count // 4)
 
 
-def p7_near_boxes(boxes, rows, tile, int64_t halo):
+def p7_near_boxes(boxes, rows, tile, int64_t halo, *, bint _native=False):
     """Stable row IDs of closed boxes touching a tile grown by a halo."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
-    cdef const int64_t[::1] r = _p7_i64(rows)
-    cdef const int64_t[::1] t = _p7_i64(tile)
-    if t.shape[0] != 4:
+    cdef list pending = []
+    cdef _HierColumn b = _p7_box_column(boxes, pending)
+    cdef _HierColumn r = _p7_word(rows, pending)
+    cdef _HierColumn t = _p7_word(tile, pending)
+    if t.count != 4:
         raise ValueError("tile must have four coordinates")
     cdef vector[int64_t] out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_near_boxes(&b[0, 0] if b.shape[0] else NULL, b.shape[0],
-                              &r[0] if r.shape[0] else NULL, r.shape[0], &t[0], halo)
-    return _p7_view(out)
+        out = p7_c_near_boxes(b.native.words(), b.count // 4,
+                              r.native.words(), r.count, t.native.words(), halo)
+    return _p7_view(out, _native)
 
 
 def p7_owned_box_count(boxes, tile):
     """Distinct boxes whose origins belong to the half-open tile."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
-    cdef const int64_t[::1] t = _p7_i64(tile)
-    if t.shape[0] != 4:
+    cdef list pending = []
+    cdef _HierColumn b = _p7_box_column(boxes, pending)
+    cdef _HierColumn t = _p7_word(tile, pending)
+    if t.count != 4:
         raise ValueError("tile must have four coordinates")
     cdef int64_t out
+    if pending:
+        _p7_finish(pending)
     with nogil:
-        out = p7_c_owned_count(&b[0, 0] if b.shape[0] else NULL, b.shape[0], &t[0])
+        out = p7_c_owned_count(b.native.words(), b.count // 4, t.native.words())
     return out
 
 
-def p7_grown_boxes(boxes, int64_t grow):
+def p7_grown_boxes(boxes, int64_t grow, *, bint _native=False):
     """Offset all closed-box bounds by an integer margin."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
+    cdef _HierColumn b = _p7_box_column(boxes)
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_grown(&b[0, 0] if b.shape[0] else NULL, b.shape[0], grow)
-    return _p7_view(out).reshape(-1, 4)
+        out = p7_c_grown(b.native.words(), b.count // 4, grow)
+    return _p7_matrix(out, _native, 4)
 
 
-cdef extern from "port/p7/cover.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7TableView "davinci::port::p7::TableView":
-        const int64_t* x
-        const int64_t* y
-        const int64_t* first
-        const int64_t* sizes
-        const int64_t* cell
-        const int64_t* owner
-        int64_t vertices
-        int64_t rows
-    cdef cppclass P7CellResolution "davinci::port::p7::CellResolution":
-        P7Rings pieces
-        vector[int64_t] flat
-        cppbool has_pieces
-    cdef cppclass CP7CellCuts "davinci::port::p7::CellCuts":
-        CP7CellCuts(uint32_t, const P7TableView&, const int64_t*, int64_t,
-                    const P7TableView&, bint) except +
-        P7Rings queries
-        vector[int64_t] of_row
-        vector[int64_t] covered() except +
-        P7CellResolution resolve(const uint8_t*, int64_t) except +
-        int64_t count()
-    vector[uint8_t] p7_c_relation_union "davinci::port::p7::relation_union"(
-        const vector[const uint8_t*]&, int64_t) except +
-    vector[uint8_t] p7_c_covered_bits "davinci::port::p7::covered_bits"(
-        const uint8_t*, int64_t, const int64_t*, int64_t) except +
-    bint p7_c_needs_wide "davinci::port::p7::stream_needs_wide"(
-        const int64_t*, const int64_t*, int64_t, bint) except +
-    bint p7_c_outside "davinci::port::p7::all_outside"(
-        const uint8_t*, int64_t, const int64_t*, int64_t) except +
-    vector[uint8_t] p7_c_bytes "davinci::port::p7::byte_column"(int64_t, uint8_t) except +
-    vector[int64_t] p7_c_bit_rows "davinci::port::p7::bit_rows"(const uint8_t*, int64_t, uint8_t) except +
-    bint p7_c_contained "davinci::port::p7::boxes_contained"(
-        const int64_t*, int64_t, const int64_t*, int64_t, const int64_t*) except +
-    vector[int64_t] p7_c_areas "davinci::port::p7::signed_areas"(const P7TableView&) except +
-    bint p7_c_has_area "davinci::port::p7::has_placed_area"(
-        const P7TableView&, const int64_t*, int64_t) except +
-    bint p7_c_flat_share "davinci::port::p7::flat_share_exceeded"(
-        const int64_t*, int64_t, const int64_t*, int64_t, const int64_t*, int64_t, double) except +
+cdef object _p7_stored_field(value):
+    cdef _HierColumn col
+    if isinstance(value, _PinnedColumn):
+        col = _p7_admit(value, _h_int64)
+        if col.acquired:
+            # An exceptional floating-point cast used the caller's NumPy policy.
+            col.freeze_words()
+        return col
+    if (type(value) in (list, tuple, range, bool, int, float) or isinstance(value, np.generic) or
+            (type(value) is np.ndarray and (value.dtype != np.int64 or not value.flags.c_contiguous))):
+        # A converting admission has no writable alias to preserve. Store its
+        # int64 snapshot directly in the retained table's native inputs.
+        col = _hier_column(value, _h_counts)
+        if col.ndim != 1:
+            raise ValueError("hier column must be one-dimensional")
+        return col
+    return _p7_pending_field(value)
+
+
+cdef void _p7_field_addresses(list fields, const void** pointers, int64_t* lengths) except *:
+    cdef _HierColumn col
+    cdef size_t i
+    for i, col in enumerate(fields):  # loop-ok: fixed table fields
+        # Defer alignment of borrowed external buffers until the worker reads them.
+        pointers[i] = col.native.data if col.native.data != NULL else col.buffer.buf
+        lengths[i] = col.count
 
 
 cdef class _P7Table:
-    """Keep all borrowed table columns alive through the native call."""
-    cdef object _owners
-    cdef P7TableView view
+    """Retain the checked table and its input leases across cover queries."""
 
     def __cinit__(self, dict table):
-        self._owners = tuple(_p7_i64(table[key]) for key in ("x", "y", "starts", "sizes", "cell", "owner"))
-        cdef const int64_t[::1] x = self._owners[0]
-        cdef const int64_t[::1] y = self._owners[1]
-        cdef const int64_t[::1] f = self._owners[2]
-        cdef const int64_t[::1] s = self._owners[3]
-        cdef const int64_t[::1] c = self._owners[4]
-        cdef const int64_t[::1] o = self._owners[5]
-        cdef int64_t n = s.shape[0]
-        if x.shape[0] != y.shape[0] or f.shape[0] != n or c.shape[0] != n or o.shape[0] != n:
-            raise ValueError("cover table column counts differ")
-        self.view.x = &x[0] if x.shape[0] else NULL
-        self.view.y = &y[0] if y.shape[0] else NULL
-        self.view.first = &f[0] if n else NULL
-        self.view.sizes = &s[0] if n else NULL
-        self.view.cell = &c[0] if n else NULL
-        self.view.owner = &o[0] if n else NULL
-        self.view.vertices = x.shape[0]
-        self.view.rows = n
+        keys = ("x", "y", "starts", "sizes", "cell", "owner")
+        cdef list pending = []
+        cdef list fields
+        cdef _PinnedColumn pin
+        cdef _HierColumn col
+        # Only coalesce native integer inputs. A foreign lookup or converter can
+        # change an earlier column between fields, and floating casts can warn.
+        pins = None
+        if type(table) is dict and len(table) == len(keys) and all(type(k) is str for k in table):
+            pins = tuple(table.get(key) for key in keys)
+        if pins is not None and all(type(v) in (_PinnedColumn, _FormattedColumn) and
+                                    (<_PinnedColumn>v).span.kind() != ColumnKind.Float64 for v in pins):
+            admitted = {}
+            fields = []
+            for pin in pins:  # loop-ok: six table fields
+                col = admitted.get(pin)
+                if col is None:
+                    col = admitted[pin] = _p7_stored_field(pin)
+                else:
+                    col.pin = pin.span.view(pin.span.kind(), pin.span.width(), 0, pin.span.length())
+                fields.append(col)
+            owners = list(admitted.values())
+        else:
+            raw = [_p7_stored_field(table[key]) for key in keys]
+            fields = [_p7_finish_field(field, pending) for field in raw]
+            owners = fields
+        cdef const void* pointers[6]
+        cdef int64_t lengths[6]
+        _p7_field_addresses(fields, pointers, lengths)
+        self._table.bind(pointers, lengths)
+        self._external = _retain_audit_inputs(self._inputs, owners)
 
 
-cdef object _p7_ring_table(P7Rings& out, bint wide):
-    sizes = _p7_view(out.sizes)
-    return {"x": _p7_coordinates(out.x, wide), "y": _p7_coordinates(out.y, wide),
-            "sizes": sizes, "starts": p7_starts(sizes), "cell": _p7_view(out.cell), "owner": _p7_view(out.owner)}
+cdef dict _p7_ring_table(const P7RingColumns& columns, bint native):
+    return {"x": _p7_result(columns.x, native), "y": _p7_result(columns.y, native),
+            "sizes": _p7_result(columns.sizes, native), "starts": _p7_result(columns.first, native),
+            "cell": _p7_result(columns.cell, native), "owner": _p7_result(columns.owner, native)}
 
 
 cdef class P7CellCuts:
     """Compiled per-cell booleans, followed by compiled verification and gathering."""
-    cdef CP7CellCuts* _cuts
-    cdef bint _wide
-    cdef readonly object queries
-    cdef readonly object of_row
 
-    def __cinit__(self, uint32_t key, dict table, cut, dict partner, str op):
-        self._cuts = NULL
+    def __cinit__(self, uint32_t key, dict table, cut, dict partner, str op, *, bint _native=False):
         if op not in ("and", "not"):
             raise ValueError("cell boolean must be and or not")
         cdef _P7Table mine = _P7Table(table)
         cdef _P7Table other = _P7Table(partner)
-        cdef const int64_t[::1] r = _p7_i64(cut)
+        cdef list pending = []
+        cdef _HierColumn r = _p7_word(cut, pending)
         cdef bint intersect = op == "and"
-        self._wide = np.asarray(table["x"]).dtype != np.int32
+        self._wide = _p7_dtype(table["x"]) != np.int32
+        self._native = _native
+        if pending:
+            _p7_finish(pending)
+        cdef vector[StreamBuffer] aligned
         with nogil:
-            self._cuts = new CP7CellCuts(key, mine.view, &r[0] if r.shape[0] else NULL,
-                                         r.shape[0], other.view, intersect)
-        self.queries = _p7_ring_table(self._cuts.queries, self._wide)
-        self.of_row = _p7_view(self._cuts.of_row)
+            self._cuts = new CP7CellCuts(key, mine._table.read(aligned), r.native.words(),
+                                         r.count, other._table.read(aligned), intersect)
+            self._queries = p7_take_ring_columns(self._cuts.queries, self._wide)
+            self._of_row = take_result(self._cuts.of_row)
 
     def __dealloc__(self):
-        if self._cuts != NULL:
-            del self._cuts
+        del self._cuts
 
     def __len__(self):
         return self._cuts.count()
 
-    def covered(self):
+    @property
+    def queries(self):
+        if self._query_export is None:
+            result = _p7_ring_table(self._queries, self._native)
+            if self._query_export is None:
+                self._query_export = result
+        return self._query_export
+
+    @property
+    def of_row(self):
+        if self._row_export is None:
+            result = _p7_result(self._of_row, self._native)
+            if self._row_export is None:
+                self._row_export = result
+        return self._row_export
+
+    def covered(self, *, bint _native=False):
         """Original rows covered entirely by their own cell's partner rows."""
         cdef vector[int64_t] out
         with nogil:
             out = self._cuts.covered()
-        return _p7_view(out)
+        return _p7_view(out, self._native or _native)
 
-    def resolve(self, bits):
+    def resolve(self, bits, *, bint _native=False):
         """Gather accepted answers and remaining cut rows after all image tests."""
-        cdef const uint8_t[::1] b = _p7_u8(bits)
+        cdef _HierColumn b = _p7_admit(bits, _h_byte)
         cdef P7CellResolution out
+        cdef P7RingColumns pieces
         with nogil:
-            out = self._cuts.resolve(&b[0] if b.shape[0] else NULL, b.shape[0])
-        return (_p7_ring_table(out.pieces, self._wide) if out.has_pieces else None, _p7_view(out.flat))
+            out = self._cuts.resolve(<const uint8_t*>b.native.data, b.count)
+            if out.has_pieces:
+                pieces = p7_take_ring_columns(out.pieces, self._wide)
+        _native = self._native or _native
+        return (_p7_ring_table(pieces, _native) if out.has_pieces else None, _p7_view(out.flat, _native))
 
 
-def p7_relation_union(columns):
+cdef object _p7_relation_field(value):
+    if isinstance(value, _PinnedColumn):
+        return _p7_admit(value, _h_byte)
+    if type(value) is not np.ndarray:
+        value = np.ascontiguousarray(value, dtype=np.uint8)
+    if value.dtype != np.uint8 or not value.flags.c_contiguous:
+        return _p7_admit(value, _h_byte)
+    if value.ndim > 1:
+        raise ValueError("hier mask must be one-dimensional")
+    return value if value.ndim else value.reshape(1)
+
+
+def p7_relation_union(columns, *, bint _native=False):
     """Reduce whole image-relation columns using the cover route's conservative union rule."""
-    owners = [_p7_u8(column) for column in columns]
+    owners = [_p7_relation_field(column) for column in columns]
     if not owners:
         raise ValueError("cover relation needs columns")
-    cdef int64_t n = len(owners[0])
-    cdef const uint8_t[::1] col
+    first = owners[0]
+    cdef int64_t n = (<_HierColumn>first).count if isinstance(first, _HierColumn) else len(first)
+    cdef _HierColumn col
+    cdef const uint8_t[::1] checked
     cdef vector[const uint8_t*] pointers
-    for owner in owners:
-        col = owner
-        if col.shape[0] != n:
+    for i, field in enumerate(owners):  # loop-ok: one relation column per operand
+        if isinstance(field, _HierColumn):
+            col = field
+        else:
+            if field.dtype != np.uint8 or field.ndim != 1 or not field.flags.c_contiguous:
+                checked = field
+            col = _p7_admit(field, _h_byte)
+            owners[i] = col
+        if col.count != n:
             raise ValueError("cover relation column counts differ")
-        pointers.push_back(&col[0] if n else NULL)
+        pointers.push_back(<const uint8_t*>col.native.data)
     cdef vector[uint8_t] out
     with nogil:
         out = p7_c_relation_union(pointers, n)
-    return _p7_mask(out).view(np.uint8)
+    return _p7_result(take_result(out), _native)
 
 
-def p7_byte_column(int64_t count, uint8_t value):
-    """A native uint8 constant column; relation bits retain all eight bits."""
+cdef extern from "port/p7/partner.hpp" namespace "davinci::port::p7":
+    vector[int64_t] p7_c_nonempty "davinci::port::p7::nonempty_positions"(const vector[CPolygonSet*]&) except +
+
+
+def p7_nonempty_regions(regions):
+    """A cover partner's emptiness phase: its regions that hold a path, in order.
+
+    Parameters
+    ----------
+    regions : sequence
+        The partner's merged regions, resolved in order.
+
+    Returns
+    -------
+    list
+        The regions holding a path, in their order, each asked once in one
+        native pass. Should an item be anything but a region, every item
+        answers through its own ``is_empty`` instead, in order, as the
+        cover route asked it before.
+    """
+    cdef list held = list(regions)
+    cdef vector[CPolygonSet*] sets
+    cdef vector[int64_t] keep
+    for region in held:  # loop-ok: one handle per partner leaf
+        if not isinstance(region, Region):
+            return [item for item in held if not item.is_empty()]  # loop-ok: foreign items
+        sets.push_back((<Region>region)._impl.get())
+    keep = p7_c_nonempty(sets)
+    return [held[i] for i in keep]  # loop-ok: the kept handles
+
+
+def p7_byte_column(int64_t count, uint8_t value, *, bint _native=False):
+    """A native uint8 constant column retaining all eight relation bits."""
     cdef vector[uint8_t] out
     with nogil:
         out = p7_c_bytes(count, value)
-    return _p7_mask(out).view(np.uint8)
+    return _p7_result(take_result(out), _native)
 
 
-def p7_bit_rows(bits, uint8_t value):
+def p7_bit_rows(bits, uint8_t value, *, bint _native=False):
     """Stable stored row positions whose relation byte equals the requested value."""
-    cdef const uint8_t[::1] b = _p7_u8(bits)
+    cdef _HierColumn b = _p7_admit(bits, _h_byte)
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_bit_rows(&b[0] if b.shape[0] else NULL, b.shape[0], value)
-    return _p7_view(out)
+        out = p7_c_bit_rows(<const uint8_t*>b.native.data, b.count, value)
+    return _p7_view(out, _native)
 
 
 def p7_boxes_contained(boxes, own, rows):
-    """Whether all query boxes fit their original row boxes, without gathering them in Python."""
-    cdef const int64_t[:, ::1] b = _p7_boxes(boxes)
-    cdef const int64_t[:, ::1] a = _p7_boxes(own)
-    cdef const int64_t[::1] r = _p7_i64(rows)
-    if r.shape[0] != b.shape[0]:
+    """Whether every query fits its original row box."""
+    cdef list pending = []
+    cdef _HierColumn b = _p7_box_column(boxes, pending)
+    cdef _HierColumn a = _p7_box_column(own, pending)
+    cdef _HierColumn r = _p7_word(rows, pending)
+    if r.count != b.count // 4:
         raise ValueError("query boxes and rows differ")
+    if pending:
+        _p7_finish(pending)
     cdef bint out
     with nogil:
-        out = p7_c_contained(&b[0, 0] if b.shape[0] else NULL, b.shape[0],
-                             &a[0, 0] if a.shape[0] else NULL, a.shape[0], &r[0] if r.shape[0] else NULL)
+        out = p7_c_contained(b.native.words(), r.count, a.native.words(), a.count // 4, r.native.words())
     return out
 
 
-def p7_signed_areas(dict table):
+def p7_signed_areas(table, *, bint _native=False):
     """Signed shoelace sums over entire stored ring columns, with int64 array semantics."""
-    cdef _P7Table t = _P7Table(table)
+    cdef _P7Table t = table if isinstance(table, _P7Table) else _P7Table(table)
+    cdef vector[StreamBuffer] aligned
     cdef vector[int64_t] out
     with nogil:
-        out = p7_c_areas(t.view)
-    return _p7_view(out)
+        out = p7_c_areas(t._table.read(aligned))
+    return _p7_view(out, _native)
 
 
-def p7_has_placed_area(dict table, multiplicity):
+def p7_has_placed_area(table, multiplicity):
     """Whether any stored row has nonzero signed area and a positive placed multiplicity."""
-    cdef _P7Table t = _P7Table(table)
-    cdef const int64_t[::1] m = _p7_i64(multiplicity)
+    cdef _P7Table t = table if isinstance(table, _P7Table) else _P7Table(table)
+    cdef vector[StreamBuffer] aligned
+    cdef _HierColumn m = _p7_word(multiplicity)
     cdef bint out
     with nogil:
-        out = p7_c_has_area(t.view, &m[0] if m.shape[0] else NULL, m.shape[0])
+        out = p7_c_has_area(t._table.read(aligned), m.native.words(), m.count)
     return out
 
 
 def p7_flat_share_exceeded(multiplicity, cells, flat, double share):
     """Compare projected and total image counts using the caller's route share setting."""
-    cdef const int64_t[::1] m = _p7_i64(multiplicity)
-    cdef const int64_t[::1] c = _p7_i64(cells)
-    cdef const int64_t[::1] f = _p7_i64(flat)
+    cdef list pending = []
+    cdef _HierColumn m = _p7_word(multiplicity, pending)
+    cdef _HierColumn c = _p7_word(cells, pending)
+    cdef _HierColumn f = _p7_word(flat, pending)
+    if pending:
+        _p7_finish(pending)
     cdef bint out
     with nogil:
-        out = p7_c_flat_share(&m[0] if m.shape[0] else NULL, m.shape[0],
-                              &c[0] if c.shape[0] else NULL, c.shape[0],
-                              &f[0] if f.shape[0] else NULL, f.shape[0], share)
+        out = p7_c_flat_share(m.native.words(), m.count, c.native.words(), c.count,
+                              f.native.words(), f.count, share)
     return out
 
 
-def p7_covered_bits(bits, rows):
+def p7_covered_bits(bits, rows, *, bint _native=False):
     """Native relation column with completely covered stored rows marked inside."""
-    cdef const uint8_t[::1] b = _p7_u8(bits)
-    cdef const int64_t[::1] r = _p7_i64(rows)
+    cdef _HierColumn b = _p7_admit(bits, _h_byte)
+    cdef _HierColumn r = _p7_word(rows)
     cdef vector[uint8_t] out
     with nogil:
-        out = p7_c_covered_bits(&b[0] if b.shape[0] else NULL, b.shape[0],
-                                &r[0] if r.shape[0] else NULL, r.shape[0])
-    return _p7_mask(out).view(np.uint8)
+        out = p7_c_covered_bits(<const uint8_t*>b.native.data, b.count, r.native.words(), r.count)
+    return _p7_result(take_result(out), _native)
 
 
 def p7_all_outside(bits, rows):
     """Whether every selected relation byte is outside or unplaced."""
-    cdef const uint8_t[::1] b = _p7_u8(bits)
-    cdef const int64_t[::1] r = _p7_i64(rows)
+    cdef _HierColumn b = _p7_admit(bits, _h_byte)
+    cdef _HierColumn r = _p7_word(rows)
     cdef bint out
     with nogil:
-        out = p7_c_outside(&b[0] if b.shape[0] else NULL, b.shape[0],
-                           &r[0] if r.shape[0] else NULL, r.shape[0])
+        out = p7_c_outside(<const uint8_t*>b.native.data, b.count, r.native.words(), r.count)
     return out
 
 
 def p7_stream_needs_wide(x, y, bint wide):
     """The cover net export's coordinate-width admission over the complete flat part."""
-    cdef const int64_t[::1] a = _p7_i64(x)
-    cdef const int64_t[::1] b = _p7_i64(y)
-    if a.shape[0] != b.shape[0]:
+    cdef _HierColumn a, b
+    a, b = _p7_inputs(x, y, _h_int64)
+    if a.count != b.count:
         raise ValueError("ring x/y counts differ")
     cdef bint out
     with nogil:
-        out = p7_c_needs_wide(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL, a.shape[0], wide)
+        out = p7_c_needs_wide(a.native.words(), b.native.words(), a.count, wide)
     return out
-
-
-cdef extern from "port/p7/tiles.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7TilePairs "davinci::port::p7::TilePairs":
-        P7PairTables pairs
-        int64_t tiles
-    cdef cppclass P7TileBatch "davinci::port::p7::TileBatch":
-        vector[int64_t] bounds
-        vector[int64_t] boxes
-        vector[int64_t] near
-    cdef cppclass CP7TileCursor "davinci::port::p7::TileCursor":
-        CP7TileCursor(CMergeAudit&, const uint8_t*, int64_t, int64_t,
-                      const int64_t*, int64_t, bint, int64_t, int64_t,
-                      bint, int64_t, int64_t, int64_t) except +
-        bint next(P7TileBatch&) except +
-        vector[int64_t] gather() except +
-        int64_t count() except +
-        P7TilePairs check(CPolygonSet&, uint32_t, const CCheckOptions&, bint,
-                          int64_t, int64_t, int64_t, bint, CPolygonSet*) except +
 
 
 cdef class P7TileCursor:
     """A native streaming planner retaining its audit and copying planning columns."""
-    cdef CP7TileCursor* _cursor
-    cdef object _owner
-    cdef bint _partnered
-    cdef bint _busy
 
     def __cinit__(self, HierMergeAudit audit not None, keep, int64_t images, int64_t halo,
                   partners=None, grow=None, int64_t cap=1000000,
-                  int64_t cell_halos=8, int64_t grid_side=1024):
-        cdef const uint8_t[::1] k = _p7_u8(keep)
-        cdef const int64_t[:, ::1] p = _p7_boxes(np.empty((0, 4), dtype=np.int64) if partners is None else partners)
+                  int64_t cell_halos=8, int64_t grid_side=1024, *, bint _native=False):
+        cdef _HierColumn k = _p7_admit(keep, _h_byte)
+        cdef list pending = []
+        cdef _HierColumn p
+        cdef const int64_t* boxes = NULL
+        cdef int64_t count = 0
+        if partners is not None:
+            p = _p7_box_column(partners, pending)
+            count = p.count // 4
         cdef bint cells = grow is not None
         cdef int64_t g = 0 if grow is None else grow
+        if pending:
+            _p7_finish(pending)
+        if count:
+            boxes = p.native.words()
         self._owner = audit
         self._partnered = partners is not None
+        self._native = _native
         with nogil:
-            self._cursor = new CP7TileCursor(deref(audit._impl), &k[0] if k.shape[0] else NULL,
-                                            k.shape[0], images, &p[0, 0] if p.shape[0] else NULL,
-                                            p.shape[0], self._partnered, halo, cap, cells, g,
-                                            cell_halos, grid_side)
+            self._cursor = new CP7TileCursor(deref(audit._impl), <const uint8_t*>k.native.data,
+                                            k.count, images, boxes, count, self._partnered, halo,
+                                            cap, cells, g, cell_halos, grid_side)
 
     def __dealloc__(self):
         del self._cursor
@@ -1087,9 +1386,9 @@ cdef class P7TileCursor:
         if not found:
             raise StopIteration
         return ((out.bounds[0], out.bounds[1], out.bounds[2], out.bounds[3]),
-                _p7_view(out.boxes).reshape(-1, 4), _p7_view(out.near) if self._partnered else None)
+                _p7_matrix(out.boxes, self._native, 4), _p7_view(out.near, self._native) if self._partnered else None)
 
-    def gather(self):
+    def gather(self, *, bint _native=False):
         """Consume the remaining tiles and return distinct sorted image boxes."""
         cdef vector[int64_t] out
         if self._busy:
@@ -1100,7 +1399,7 @@ cdef class P7TileCursor:
                 out = self._cursor.gather()
         finally:
             self._busy = False
-        return _p7_view(out).reshape(-1, 4)
+        return _p7_matrix(out, self._native or _native, 4)
 
     def count(self):
         """Consume the remaining tiles and count each distinct owned image once."""
@@ -1116,7 +1415,8 @@ cdef class P7TileCursor:
         return out
 
     def check(self, Region partner not None, uint32_t key, plan, bint by_rows,
-              int64_t reach, int64_t sloped_reach, int64_t few_partners, bint wide, Region negative_part=None):
+              int64_t reach, int64_t sloped_reach, int64_t few_partners, bint wide, Region negative_part=None,
+              *, bint _native=False):
         """Consume the tiles, run the checks and retain both owned marker edges in C++."""
         cdef CCheckOptions options
         options.subject_faces = <CFacingSide><int>_FACING[plan.subject_faces]
@@ -1147,142 +1447,118 @@ cdef class P7TileCursor:
                                          reach, sloped_reach, few_partners, wide, part)
         finally:
             self._busy = False
-        return (_p7_view(out.pairs.first).reshape(-1, 4),
-                _p7_view(out.pairs.second).reshape(-1, 4), out.tiles)
+        _native = self._native or _native
+        return (_p7_matrix(out.pairs.first, _native, 4), _p7_matrix(out.pairs.second, _native, 4), out.tiles)
 
 
-cdef extern from "port/p7/frames.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7FrameView "davinci::port::p7::FrameView":
-        const void* x
-        const void* y
-        const int64_t* first
-        const int64_t* sizes
-        const int64_t* owner
-        int64_t vertices
-        int64_t rows
-        bint wide
-    cdef cppclass P7FrameResult "davinci::port::p7::FrameResult":
-        vector[int64_t] x
-        vector[int64_t] y
-        vector[int64_t] first
-        vector[int64_t] sizes
-        vector[int64_t] owner
-        vector[uint8_t] hole
-        bint changed
-    P7FrameResult p7_c_merge_frames "davinci::port::p7::merge_frames"(
-        const P7FrameView&, const int64_t*, const int64_t*, int64_t, int64_t, int64_t) except +
-    P7FrameResult p7_c_resolve_frames "davinci::port::p7::resolve_frames"(
-        const P7FrameView&, const uint8_t*, int64_t, const int64_t*, int64_t, int64_t, int64_t) except +
-    vector[uint8_t] p7_c_ccw "davinci::port::p7::counter_clockwise"(const P7FrameView&) except +
+cdef _HierColumn _p7_frame_coordinate(value):
+    if isinstance(value, _HierColumn):
+        return value
+    cdef _HierColumn col = _HierColumn.__new__(_HierColumn)
+    PyObject_GetBuffer(value, &col.buffer, PyBUF_C_CONTIGUOUS)
+    col.acquired = True
+    col.count = value.size
+    return col
 
 
 cdef class _P7FrameInput:
-    cdef P7FrameView view
-    cdef const int32_t[::1] x32, y32
-    cdef const int64_t[::1] x64, y64, first, sizes, owner
-
-    def __cinit__(self, x, y, first, sizes, owner=None):
-        ax, ay = np.ascontiguousarray(x), np.ascontiguousarray(y)
-        if ax.ndim != 1 or ay.ndim != 1 or ax.shape != ay.shape or ax.dtype != ay.dtype:
+    def __cinit__(self, x, y, first, sizes, owner=None, *, bint _orientation=False):
+        ax, ay = _hier_pending_coordinate(x), _hier_pending_coordinate(y)
+        cx, cy = isinstance(ax, _HierColumn), isinstance(ay, _HierColumn)
+        dx = (<_HierColumn>ax).dtype if cx else ax.dtype
+        dy = (<_HierColumn>ay).dtype if cy else ay.dtype
+        if ((not cx and ax.ndim != 1) or (not cy and ay.ndim != 1) or
+                _hier_rows_of(ax) != _hier_rows_of(ay) or dx != dy):
             raise ValueError("frame coordinate dimensions or widths differ")
-        self.view.vertices = ax.shape[0]
-        self.view.wide = ax.dtype == np.int64
-        if self.view.wide:
-            self.x64, self.y64 = ax, ay
-            self.view.x = &self.x64[0] if self.view.vertices else NULL
-            self.view.y = &self.y64[0] if self.view.vertices else NULL
-        elif ax.dtype == np.int32:
-            self.x32, self.y32 = ax, ay
-            self.view.x = &self.x32[0] if self.view.vertices else NULL
-            self.view.y = &self.y32[0] if self.view.vertices else NULL
-        else:
+        if dx not in (np.int32, np.int64):
             raise ValueError("frame coordinates require int32 or int64")
-        self.first, self.sizes = _p7_i64(first), _p7_i64(sizes)
-        self.view.rows = self.sizes.shape[0]
-        self.owner = _p7_i64(np.empty(self.view.rows, dtype=np.int64) if owner is None else owner)
-        if self.first.shape[0] != self.view.rows or self.owner.shape[0] != self.view.rows:
-            raise ValueError("frame ring column counts differ")
-        self.view.first = &self.first[0] if self.view.rows else NULL
-        self.view.sizes = &self.sizes[0] if self.view.rows else NULL
-        self.view.owner = &self.owner[0] if self.view.rows else NULL
+        cdef list fields = [_p7_frame_coordinate(ax), _p7_frame_coordinate(ay)]
+        cdef list pending = []
+        fields.append(_p7_finish_field(_p7_stored_field(first), pending))
+        fields.append(_p7_finish_field(_p7_stored_field(sizes), pending))
+        if owner is None and not _orientation:
+            # Explicit None historically supplies an unspecified external owner column.
+            owner = np.empty((<_HierColumn>fields[3]).count, dtype=np.int64)
+        if owner is not None:
+            fields.append(_p7_finish_field(_p7_stored_field(owner), pending))
+        cdef const void* pointers[5]
+        cdef int64_t lengths[5]
+        pointers[4], lengths[4] = NULL, 0
+        _p7_field_addresses(fields, pointers, lengths)
+        self.view.bind(pointers, lengths, dx == np.int64, owner is not None)
+        self._external = _retain_audit_inputs(self._inputs, fields)
 
 
-cdef object _p7_frame_result(P7FrameResult& out, bint wide, bint resolved):
+cdef object _p7_frame_result(P7FrameResult& out, bint wide, bint resolved, bint native=False):
     if not out.changed:
         return None
-    x, y = _p7_coordinates(out.x, wide), _p7_coordinates(out.y, wide)
-    sizes, owner = _p7_view(out.sizes), _p7_view(out.owner).astype(np.uint32)
-    holes = _p7_mask(out.hole).view(np.uint8)
+    x, y = _p7_coordinates(out.x, wide, native), _p7_coordinates(out.y, wide, native)
+    sizes = _p7_view(out.sizes, native)
+    cdef TypedSpan owners
+    cdef uint32_t[::1] exported
+    if native:
+        with nogil:
+            owners = p7_frame_owners(out.owner)
+        owner = pinned_column_v1(None, owners)
+    else:
+        owner = np.empty(out.owner.size(), dtype=np.uint32)
+        exported = owner
+        if exported.shape[0]:
+            with nogil:
+                p7_export_frame_owners(out.owner, &exported[0])
+    holes = _p7_result(take_result(out.hole), native)
     if resolved:
-        return x, y, _p7_view(out.first), sizes, owner, holes
+        return x, y, _p7_view(out.first, native), sizes, owner, holes
     return x, y, sizes, owner, holes
 
 
-def p7_merge_frames(x, y, first, sizes, owner, picked, cells, int64_t gap, int64_t limit):
+def p7_merge_frames(x, y, first, sizes, owner, picked, cells, int64_t gap, int64_t limit, *, bint _native=False):
     """Merge whole selected ring columns in separate cell bands and restore their frames."""
     cdef _P7FrameInput inp = _P7FrameInput(x, y, first, sizes, owner)
-    cdef const int64_t[::1] p = _p7_i64(picked)
-    cdef const int64_t[::1] c = _p7_i64(cells)
-    if p.shape[0] != c.shape[0]:
+    cdef _HierColumn p, c
+    p, c = _p7_inputs(picked, cells, _h_int64)
+    if p.count != c.count:
         raise ValueError("one cell per picked frame ring required")
     cdef P7FrameResult out
     with nogil:
-        out = p7_c_merge_frames(inp.view, &p[0] if p.shape[0] else NULL,
-                                &c[0] if c.shape[0] else NULL, p.shape[0], gap, limit)
-    return _p7_frame_result(out, True, False)
+        out = p7_c_merge_frames(inp.view, p.native.words(), c.native.words(), p.count, gap, limit)
+    return _p7_frame_result(out, True, False, _native)
 
 
-def p7_resolve_frames(x, y, first, sizes, owner, chosen, cell_of, int64_t gap, int64_t limit):
+def p7_resolve_frames(x, y, first, sizes, owner, chosen, cell_of, int64_t gap, int64_t limit, *, bint _native=False):
     """Resolve selected cells and assemble their kept and merged ring columns natively."""
     cdef _P7FrameInput inp = _P7FrameInput(x, y, first, sizes, owner)
-    cdef const uint8_t[::1] c = _p7_u8(chosen)
-    cdef const int64_t[::1] v = _p7_i64(cell_of)
+    cdef _HierColumn c = _p7_admit(chosen, _h_byte)
+    cdef _HierColumn v = _p7_word(cell_of)
     cdef P7FrameResult out
     with nogil:
-        out = p7_c_resolve_frames(inp.view, &c[0] if c.shape[0] else NULL, c.shape[0],
-                                  &v[0] if v.shape[0] else NULL, v.shape[0], gap, limit)
-    return _p7_frame_result(out, inp.view.wide, True)
+        out = p7_c_resolve_frames(inp.view, <const uint8_t*>c.native.data, c.count,
+                                  v.native.words(), v.count, gap, limit)
+    return _p7_frame_result(out, inp.view.wide, True, _native)
 
 
-def p7_counter_clockwise(x, y, first, sizes):
+def p7_counter_clockwise(x, y, first, sizes, *, bint _native=False):
     """Reduce translated shoelace orientations over complete ragged ring columns."""
-    cdef _P7FrameInput inp = _P7FrameInput(x, y, first, sizes)
+    cdef _P7FrameInput inp = _P7FrameInput(x, y, first, sizes, _orientation=True)
     cdef vector[uint8_t] out
     with nogil:
         out = p7_c_ccw(inp.view)
-    return _p7_mask(out).view(np.uint8)
-
-
-cdef extern from "port/p7/join.hpp" namespace "davinci::port::p7" nogil:
-    cdef cppclass P7JoinCarrier "davinci::port::p7::JoinCarrier":
-        unique_ptr[CPolygonSet] rows
-        unique_ptr[CPolygonSet] merged
-        int64_t images
-        int64_t operands
-    cdef cppclass CP7NearJoin "davinci::port::p7::NearJoin":
-        CP7NearJoin(CMergeAudit&, const uint8_t*, int64_t, int64_t, CPolygonSet&, uint32_t,
-                     int64_t, int64_t, int64_t, bint, int64_t, int64_t, int64_t) except +
-        void add(const int64_t*, const int64_t*, int64_t, const int64_t*, int64_t) except +
-        int prepare() except +
-        P7JoinCarrier finish() except +
+    return _p7_result(take_result(out), _native)
 
 
 cdef class P7NearJoin:
     """Native deferred-join assembly; the caller streams whole operand columns."""
-    cdef CP7NearJoin* _join
-    cdef object _owners
-    cdef uint32_t _key
-    cdef bint _busy
 
     def __cinit__(self, HierMergeAudit audit not None, keep, int64_t images,
                   Region partner not None, uint32_t key, int64_t reach, int64_t sloped_reach,
                   int64_t cap, bint cells, int64_t cell_halos, int64_t cell_grid, int64_t zone_grid):
-        cdef const uint8_t[::1] k = _p7_u8(keep)
-        self._owners = audit, partner
+        cdef _HierColumn k = _p7_admit(keep, _h_byte)
+        self._audit = audit
+        self._partner = partner._impl
         self._key = key
         with nogil:
-            self._join = new CP7NearJoin(deref(audit._impl), &k[0] if k.shape[0] else NULL,
-                                         k.shape[0], images, deref(partner._impl), key, reach,
+            self._join = new CP7NearJoin(deref(audit._impl), <const uint8_t*>k.native.data,
+                                         k.count, images, deref(self._partner), key, reach,
                                          sloped_reach, cap, cells, cell_halos, cell_grid, zone_grid)
 
     def __dealloc__(self):
@@ -1290,18 +1566,20 @@ cdef class P7NearJoin:
 
     def add(self, x, y, sizes):
         """Select and retain an operand's complete columns, without retaining its export."""
-        cdef const int64_t[::1] a = _p7_i64(x)
-        cdef const int64_t[::1] b = _p7_i64(y)
-        cdef const int64_t[::1] s = _p7_i64(sizes)
-        if a.shape[0] != b.shape[0]:
+        cdef list pending = []
+        cdef _HierColumn a = _p7_word(x, pending)
+        cdef _HierColumn b = _p7_word(y, pending)
+        cdef _HierColumn s = _p7_word(sizes, pending)
+        if a.count != b.count:
             raise ValueError("join coordinate columns differ")
+        if pending:
+            _p7_finish(pending)
         if self._busy:
             raise ValueError("join is already executing")
         self._busy = True
         try:
             with nogil:
-                self._join.add(&a[0] if a.shape[0] else NULL, &b[0] if b.shape[0] else NULL,
-                                a.shape[0], &s[0] if s.shape[0] else NULL, s.shape[0])
+                self._join.add(a.native.words(), b.native.words(), a.count, s.native.words(), s.count)
         finally:
             self._busy = False
 
@@ -1333,59 +1611,47 @@ cdef class P7NearJoin:
                 out.images, out.operands)
 
 
-cdef extern from "port/p7/cover.hpp" namespace "davinci::port::p7" nogil:
-    bint p7_c_coordinates_fit "davinci::port::p7::coordinates_fit"(
-        const int64_t*, const int64_t*, int64_t, int64_t, int64_t) except +
-
-
 def p7_coordinates_fit(x, y, int64_t lo, int64_t hi):
     """Check the closed output-width range over both complete coordinate columns."""
-    cdef const int64_t[::1] a = _p7_i64(x)
-    cdef const int64_t[::1] b = _p7_i64(y)
-    if a.shape[0] != b.shape[0]:
+    cdef _HierColumn a, b
+    a, b = _p7_inputs(x, y, _h_int64)
+    if a.count != b.count:
         raise ValueError("coordinate columns differ")
     cdef bint out
     with nogil:
-        out = p7_c_coordinates_fit(&a[0] if a.shape[0] else NULL,
-                                   &b[0] if b.shape[0] else NULL, a.shape[0], lo, hi)
+        out = p7_c_coordinates_fit(a.native.words(), b.native.words(), a.count, lo, hi)
     return bool(out)
 
 
-cdef extern from "port/p7/measures.hpp" namespace "davinci::port::p7" nogil:
-    string p7_c_signed_area "davinci::port::p7::signed_area"(
-        const vector[CPolygonSet*]&, const vector[int64_t]&) except +
-    bint p7_c_signed_windows "davinci::port::p7::signed_windows"(
-        const vector[CPolygonSet*]&, const vector[int64_t]&, const CWindowGrid&, vector[int64_t]&) except +
-
-
 cdef class _P7SignedRegions:
-    cdef object owners
-    cdef vector[CPolygonSet*] regions
-    cdef vector[int64_t] signs
-
     def __cinit__(self, terms):
-        self.owners = tuple(terms)
-        cdef Region region
-        for item, sign in self.owners:
+        # Exhaust the external iterable before checking its handles and coefficients.
+        items = tuple(terms)
+        cdef vector[CRegionHandle] owners
+        cdef vector[int64_t] signs
+        owners.reserve(len(items))
+        signs.reserve(len(items))
+        for item, sign in items:  # loop-ok: external region-handle arguments
             if not isinstance(item, Region):
                 raise TypeError("signed parts require region handles")
-            region = item
-            self.regions.push_back(region._impl.get())
-            self.signs.push_back(sign)
+            owners.push_back((<Region>item)._impl)
+            signs.push_back(sign)
+        with nogil:
+            self._parts.bind(move(owners), move(signs))
 
 
 def p7_signed_area(terms):
     """Reduce signed exact part areas in C++, returning a small arbitrary-width scalar."""
-    cdef _P7SignedRegions parts = _P7SignedRegions(terms)
+    cdef _P7SignedRegions parts = terms if isinstance(terms, _P7SignedRegions) else _P7SignedRegions(terms)
     cdef string out
     with nogil:
-        out = p7_c_signed_area(parts.regions, parts.signs)
+        out = parts._parts.area()
     return None if out.empty() else int(<bytes>out)
 
 
-def p7_signed_windows(terms, origin, count, size, step):
+def p7_signed_windows(terms, origin, count, size, step, *, bint _native=False):
     """Measure and accumulate signed part windows in one released-GIL native call."""
-    cdef _P7SignedRegions parts = _P7SignedRegions(terms)
+    cdef _P7SignedRegions parts = terms if isinstance(terms, _P7SignedRegions) else _P7SignedRegions(terms)
     cdef CWindowGrid grid
     cdef vector[int64_t] out
     cdef bint answered
@@ -1394,5 +1660,8 @@ def p7_signed_windows(terms, origin, count, size, step):
     grid.sw, grid.sh = int(size[0]), int(size[1])
     grid.px, grid.py = int(step[0]), int(step[1])
     with nogil:
-        answered = p7_c_signed_windows(parts.regions, parts.signs, grid, out)
-    return _p7_view(out).reshape(grid.nx, grid.ny) if answered else None
+        answered = parts._parts.windows(grid, out)
+    if not answered:
+        return None
+    values = _p7_view(out, _native)
+    return values if _native else values.reshape(grid.nx, grid.ny)

@@ -59,6 +59,16 @@ extern const char kLaneKernelSource[];
 
 // Integer counters, grid coordinates and scans shared by both operation programs.
 const char kSharedKernelSource[] = R"SHARED(
+// THE OPENCL SPELLING of the constructs the CUDA routes spell otherwise (their prelude,
+// lane/cuda_prelude.cuh, defines these first): a local-memory kernel argument, its binding at
+// the top of the kernel, and the int4 and uint2 values.
+#ifndef LANE_LOCAL_ARG
+#define LANE_LOCAL_ARG(T, name) __local T* name
+#define LANE_LOCAL_BIND(T, name)
+#define LANE_INT4(a, b, c, d) ((int4)((a), (b), (c), (d)))
+#define LANE_UINT2(a, b) ((uint2)((a), (b)))
+#endif
+
 #if LANE_COUNTER64
 #pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
 typedef ulong counter_t;
@@ -93,7 +103,9 @@ int cell_of(long v, long origin, int cs, int cells) {
 
 // The inclusive scan of a work-group's share of `values` (n of them) in local memory, in
 // place; the group's total goes to block_sums[group].
-__kernel void lane_scan_blocks(__global int* values, __global int* block_sums, const long n, __local int* scratch) {
+__kernel void lane_scan_blocks(__global int* values, __global int* block_sums, const long n,
+                               LANE_LOCAL_ARG(int, scratch)) {
+    LANE_LOCAL_BIND(int, scratch);
     const long g = get_global_id(0);
     const int lid = (int)get_local_id(0);
     const int size = (int)get_local_size(0);
@@ -115,7 +127,8 @@ __kernel void lane_scan_blocks(__global int* values, __global int* block_sums, c
 
 // ONE work-group: the block sums turned into their exclusive prefix (each block's offset),
 // a chunk of the group's size at a time with a running carry.
-__kernel void lane_scan_sums(__global int* block_sums, const long blocks, __local int* scratch) {
+__kernel void lane_scan_sums(__global int* block_sums, const long blocks, LANE_LOCAL_ARG(int, scratch)) {
+    LANE_LOCAL_BIND(int, scratch);
     const int lid = (int)get_local_id(0);
     const int size = (int)get_local_size(0);
     int carry = 0;
@@ -162,6 +175,16 @@ typedef struct {
     long min_projection, max_projection, whole_edges, different_polygons, with_shielding;
     long rule_reach;    // the rule value in whole dbu: the reach of a subject's scan set
     double cosine_limit;
+    // A TWO-LAYER check (pool two-layer): the subject's edges and polygons come first, then the
+    // intruder's; a self-pool check has every edge and polygon a subject's
+    long n_subject_edges, n_subject_polys;
+    // an OWN-POLYGON check (width, notch: pool intra): a subject's partners, shields and scan set
+    // are its own polygon's edges alone
+    long own_polygon;
+    // a NET CONSTRAINT (lane.hpp, SelfCheck::net_match): 0 none, 1 same net, 2 different nets;
+    // the kernels read `nets` (one int per polygon, the subject's then the intruder's) only
+    // under one
+    long net_match;
 } LaneParams;
 
 typedef struct { long x, y; } Point;
@@ -1295,9 +1318,25 @@ void marker_connectors(Segment f, Segment s, Segment* c1, Segment* c2) {
     c2->end = f.start;
 }
 
-// Whether segments q and c share a point, and one such point (into `at`, rounded to the
-// grid where the crossing is not a grid point): their crossing, or for collinear segments
-// the first shared point along q.
+// Endpoint containment used by the host's connector/edge intersection.
+bool connector_contains(Segment c, Point p) {
+    const Vec dir = direction_of(c);
+    const Vec offset = vector_between(c.start, p);
+    const long along = dot(offset, dir);
+    const long length2 = dot(dir, dir);
+    const long twice_across = 2 * cross(offset, dir);
+    return along >= 0 && along <= length2 &&
+           compare_products(twice_across, twice_across, 1, length2) < 0;
+}
+
+long meeting_coord(long start, long end, Parameter t, bool* unsure) {
+    const long hi = max(start, end);
+    const long span = hi - min(start, end);
+    const long n = start == hi ? t.numerator : t.denominator - t.numerator;
+    return hi - rounded_ratio(wide_product(n, span), t.denominator, unsure);
+}
+
+// The grid point where the shield meets the connector, as in the host's meeting_point.
 bool meeting_point(Segment q, Segment c, Point* at, bool* u) {
     const int o1 = orientation(q.start, q.end, c.start);
     const int o2 = orientation(q.start, q.end, c.end);
@@ -1310,7 +1349,18 @@ bool meeting_point(Segment q, Segment c, Point* at, bool* u) {
     const Vec cd = direction_of(c);
     const long denominator = cross(qd, cd);
     if (denominator != 0) {
-        *at = point_at(q, exact_parameter(cross(vector_between(q.start, c.start), cd), denominator), u);
+        if (o1 == 0 || o2 == 0) {
+            if (connector_contains(c, q.start)) {
+                *at = q.start;
+                return true;
+            }
+            if (connector_contains(c, q.end)) {
+                *at = q.end;
+                return true;
+            }
+        }
+        const Parameter t = exact_parameter(cross(vector_between(q.start, c.start), cd), denominator);
+        *at = point_xy(meeting_coord(q.start.x, q.end.x, t, u), meeting_coord(q.start.y, q.end.y, t, u));
         return true;
     }
     if (o1 != 0 || o2 != 0 || o3 != 0 || o4 != 0) {
@@ -1337,6 +1387,12 @@ bool meeting_point(Segment q, Segment c, Point* at, bool* u) {
     const long hi = min(max(t_start, t_end), length_squared);
     if (lo > hi) {
         return false;
+    }
+    // Collinear, axis-parallel edges meet at the lower-left end of their overlap.
+    if (qd.x == 0 || qd.y == 0) {
+        at->x = max(min(q.start.x, q.end.x), min(c.start.x, c.end.x));
+        at->y = max(min(q.start.y, q.end.y), min(c.start.y, c.end.y));
+        return true;
     }
     *at = lo == 0 ? q.start : (lo == t_start ? c.start : c.end);
     return true;
@@ -1367,6 +1423,30 @@ bool on_line_of(Point p, Segment c) {
     return orientation(c.start, c.end, p) == 0;
 }
 
+// runs_behind of pair_rules.cpp (spec s.6.2, amendment A2): q runs along the marker part
+// `part` in the part's own direction, sharing length, while `other` lies on the part's
+// empty side (left; no end strictly right, one strictly left) -- the material q bounds is
+// behind the part, not between the two, and q hides nothing.
+bool runs_behind(Segment q, Segment part, Segment other) {
+    if (same_point(q.start, q.end) || same_point(part.start, part.end) ||
+        orientation(part.start, part.end, q.start) != 0 || orientation(part.start, part.end, q.end) != 0) {
+        return false;
+    }
+    const Vec pd = direction_of(part);
+    if (dot(direction_of(q), pd) <= 0) {
+        return false;
+    }
+    const long length_squared = dot(pd, pd);
+    const long t_start = dot(vector_between(part.start, q.start), pd);
+    const long t_end = dot(vector_between(part.start, q.end), pd);
+    if (min(max(t_start, t_end), length_squared) <= max(min(t_start, t_end), 0L)) {
+        return false;
+    }
+    const int o_start = orientation(part.start, part.end, other.start);
+    const int o_end = orientation(part.start, part.end, other.end);
+    return o_start >= 0 && o_end >= 0 && (o_start > 0 || o_end > 0);
+}
+
 // shields_marker of pair_rules.hpp.
 bool shields_marker(const Marker* marker, Edge shield, bool* u) {
     const Segment f = segment_of(marker->first);
@@ -1376,6 +1456,9 @@ bool shields_marker(const Marker* marker, Edge shield, bool* u) {
     const Segment q = segment_of(shield);
     Point meets_c1, meets_c2;
     if (!meeting_point(q, c1, &meets_c1, u) || !meeting_point(q, c2, &meets_c2, u)) {
+        return false;
+    }
+    if (runs_behind(q, f, s) || runs_behind(q, s, f)) {
         return false;
     }
     if (!same_point(meets_c1, meets_c2) || extends_along(q, f) || extends_along(q, s)) {
@@ -1398,6 +1481,9 @@ int shielding_of(const Marker* marker, Edge shield, bool* u) {
     const Segment q = segment_of(shield);
     Point meets_c1, meets_c2;
     if (!meeting_point(q, c1, &meets_c1, u) || !meeting_point(q, c2, &meets_c2, u)) {
+        return SHIELD_NONE;
+    }
+    if (runs_behind(q, f, s) || runs_behind(q, s, f)) {
         return SHIELD_NONE;
     }
     if (!same_point(meets_c1, meets_c2) || extends_along(q, f) || extends_along(q, s)) {
@@ -1435,6 +1521,13 @@ Query query_of(const LaneParams* P) {
     return q;
 }
 
+// Whether polygon q may meet subject polygon p under the check's net constraint (pipeline.hpp,
+// nets_match): every polygon without one, a polygon of p's net under "same", of another net
+// under "different".
+bool nets_admit(__global const int* nets, int p, int q, const LaneParams* P) {
+    return P->net_match == 0 || ((nets[p] == nets[q]) == (P->net_match == 1));
+}
+
 // ------------------------------------------------------------------ the kernels
 
 // The polygon of every edge: the last polygon whose first edge is at or before it.
@@ -1460,19 +1553,23 @@ __kernel void lane_owners(__global const int* offsets, __global int* owner, cons
 // CPU pipeline counts a self-pool pair (an intra pair through its lower edge, a pair of
 // two polygons through the lower polygon), boxes closer than d, then the pair rules. A
 // marker goes to `records` (8 marker coordinates, subject edge, partner edge, two retained edge indices); an unsure
-// pair sends the subject polygon to the CPU.
+// pair sends the subject polygon to the CPU. Under a net constraint a partner polygon is one the
+// constraint admits, and under "different" never the subject's own polygon (one polygon, one net).
 __kernel void lane_pairs(__global const int4* edges, __global const int* owner, __global const int* cell_counts,
                          __global const int* cell_items, __global uchar* host_subjects, __global int* records,
-                         __global counter_t* record_count, const LaneParams P) {
+                         __global counter_t* record_count, __global const int* nets, const LaneParams P) {
     const long gi = get_global_id(0);
     if (gi >= P.n_edges) {
         return;
     }
     const int i = (int)gi;
+    const int pa = owner[i];
+    if (host_subjects[pa] != 0) {
+        return;  // the CPU pipeline answers this subject (the tandem's half, or already unsure)
+    }
     const Query q = query_of(&P);
     const int4 ra = edges[i];
     const Edge a = edge_of(ra);
-    const int pa = owner[i];
     const int d = (int)P.distance;
     const int cs = (int)P.cs, nx = (int)P.nx, ny = (int)P.ny;
     const int axlo = min(ra.x, ra.z), axhi = max(ra.x, ra.z);
@@ -1490,8 +1587,11 @@ __kernel void lane_pairs(__global const int4* edges, __global const int* owner, 
                     continue;
                 }
                 const int pb = owner[j];
-                if (pb < pa || (pb == pa && (j < i || different_polygons))) {
+                if (pb < pa || (pb == pa && (j < i || different_polygons)) || (pb != pa && P.own_polygon != 0)) {
                     continue;
+                }
+                if (P.net_match != 0 && (pb == pa ? P.net_match == 2 : !nets_admit(nets, pa, pb, &P))) {
+                    continue;  // outside the net constraint
                 }
                 const int4 rb = edges[j];
                 const int bxlo = min(rb.x, rb.z), bylo = min(rb.y, rb.w);
@@ -1584,8 +1684,8 @@ int scan_set_size(int p, __global const int4* edges, __global const int* owner, 
         const int4 e = edges[k];
         count += (e.x != e.z || e.y != e.w) ? 1 : 0;
     }
-    if (count >= cap) {
-        return count;
+    if (count >= cap || P->own_polygon != 0) {
+        return count;  // (an own-polygon check's scan set is the subject's own edges)
     }
     const int4 s = boxes[p];
     const long r = P->rule_reach;
@@ -1706,10 +1806,18 @@ bool subject_edge_leads(__global const int4* edges, int base, int n, int i, int 
 // both orders, or in the one order whose part leads (above). An unsure verdict sends the
 // subject to the CPU. The record leaves with its subject and partner POLYGONS in place of
 // the two edges; columns 10 and 11 retain the original edge indices.
+// UNDER A NET CONSTRAINT: "same" -- P's pool holds the polygons of P's net alone, and a
+// one-polygon marker whose verdict depends on which part leads goes to the CPU (P's scan set is
+// the net's there); "different" -- the pair (always of two polygons) is seen from both: the
+// subject's view holds P and every polygon of another net than P's, the partner's view Q and
+// every polygon of another net than Q's, and the marker is dropped only when some shield of the
+// subject's view hides it with the subject's part first AND some shield of the partner's view
+// hides it with the partner's part first (pipeline.cpp, pair_is_shielded).
 __kernel void lane_shields(__global const int4* edges, __global const int* owner, __global const int* offsets,
                            __global const int4* boxes, __global const int* cell_counts,
                            __global const int* cell_items, __global uchar* host_subjects, __global int* records,
-                           __global uchar* keep, __global uint* ordered, const LaneParams P) {
+                           __global uchar* keep, __global uint* ordered, __global const int* nets,
+                           const LaneParams P) {
     const long r = get_global_id(0);
     if (r >= P.n_records) {
         return;
@@ -1736,6 +1844,9 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
     const int4 sb = boxes[pa];
     const int cx1 = cell_of(bxlo, P.gx0, cs, nx), cx2 = cell_of(bxhi, P.gx0, cs, nx);
     const int cy1 = cell_of(bylo, P.gy0, cs, ny), cy2 = cell_of(byhi, P.gy0, cs, ny);
+    // the nets of the pair's two polygons, read under a constraint only; "different": two views
+    const bool two_views = P.net_match == 2;
+    const int net_a = P.net_match != 0 ? nets[pa] : 0, net_b = P.net_match != 0 ? nets[pb] : 0;
     bool always = false, as_given = false, swapped = false, unsure = false;
     for (int cy = cy1; cy <= cy2 && !always; ++cy) {
         for (int cx = cx1; cx <= cx2 && !always; ++cx) {
@@ -1757,6 +1868,9 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
                 }
                 const int pq = owner[j];
                 if (pq != pa) {
+                    if (P.own_polygon != 0) {
+                        continue;  // an own-polygon check: the subject's own edges shield alone
+                    }
                     // in the subject's pool only when the edge meets the subject's box grown by d
                     // and its polygon's box lies closer than d to the subject's
                     if (exlo > sb.z + d || exhi < sb.x - d || eylo > sb.w + d || eyhi < sb.y - d) {
@@ -1768,8 +1882,27 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
                     if (max(dx, dy) >= d) {
                         continue;
                     }
+                    if (P.net_match == 1 && nets[pq] != net_a) {
+                        continue;  // another net: not in a same-net subject's pool
+                    }
                 }
                 const int verdict = shielding_of(&m, edge_of(re), &unsure);
+                if (two_views) {
+                    // a shield counts in the views that hold its polygon (P's own edges in the
+                    // subject's, Q's in the partner's, a third net's in both)
+                    const int net_q = nets[pq];
+                    if ((verdict == SHIELD_ALWAYS || verdict == SHIELD_AS_GIVEN) && (pq == pa || net_q != net_a)) {
+                        as_given = true;
+                    }
+                    if ((verdict == SHIELD_ALWAYS || verdict == SHIELD_SWAPPED) && (pq == pb || net_q != net_b)) {
+                        swapped = true;
+                    }
+                    if (as_given && swapped) {
+                        always = true;
+                        break;
+                    }
+                    continue;
+                }
                 if (verdict == SHIELD_ALWAYS) {
                     always = true;
                     break;
@@ -1792,6 +1925,13 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
         keep[r] = (as_given && swapped) ? 0 : 1;
         return;
     }
+    if ((as_given || swapped) && P.net_match != 0) {
+        // one polygon under a net constraint, an order-dependent verdict: the CPU's scan set
+        // holds only the net's neighbours there, so the CPU settles it
+        host_subjects[pa] = 1;
+        keep[r] = 0;
+        return;
+    }
     if (as_given || swapped) {
         // one polygon, an order-dependent verdict: dropped when a shield hides the marker in
         // the order whose part leads
@@ -1806,6 +1946,405 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
     keep[r] = 1;
 }
 
+// ------------------------------------------------------------------ two layers
+//
+// A TWO-LAYER CHECK (separation, enclosing, overlap: pool two-layer) pairs the subject layer's
+// edges with the intruder layer's, as the CPU pipeline does per subject polygon over its local
+// pool (pipeline.cpp, run_pairs_on_edge_grid): the intruder edges whose boxes meet the
+// subject's box grown by d. The edge array holds the subject's edges first (P.n_subject_edges
+// of them, polygons [0, P.n_subject_polys)), then the intruder's; one grid holds both. A
+// subject whose pool the CPU gathers near its edges only (a hollow one) is the CPU's from the
+// start (the host flags it): its pool, and so its order, is the CPU grid's to say.
+
+// The pool of subject polygon p and the grid the CPU scans it through (one work-item per
+// subject polygon): its intruder edges counted, each met once (in the first cell it shares
+// with p's box grown by d), and the box of their end points. A pool of more than 64 edges is
+// scanned through a grid of its own (grid.hpp, edge_grid_params: cells d wide, doubled until
+// there are at most 4 per pool edge + 64), whose cells order the subject's pairs:
+// pool_grid[p] = (x0, y0, cell size, columns) of that grid, a cell size 0 for a pool the CPU
+// scans directly. Under a net constraint the pool holds only the intruder polygons it admits.
+__kernel void lane_pool2(__global const int4* edges, __global const int4* boxes, __global const int* cell_counts,
+                         __global const int* cell_items, __global const uchar* host_subjects,
+                         __global int4* pool_grid, __global const int* owner, __global const int* nets,
+                         __global const int* twins, const LaneParams P) {
+    const long gp = get_global_id(0);
+    if (gp >= P.n_subject_polys) {
+        return;
+    }
+    const int p = (int)gp;
+    if (host_subjects[p] != 0) {
+        pool_grid[p] = LANE_INT4(0, 0, 0, 0);
+        return;
+    }
+    const int4 s = boxes[p];
+    const long d = P.distance;
+    const long lox = s.x - d, loy = s.y - d, hix = s.z + d, hiy = s.w + d;
+    const int cs = (int)P.cs, nx = (int)P.nx, ny = (int)P.ny;
+    const int cx1 = cell_of(lox, P.gx0, cs, nx), cx2 = cell_of(hix, P.gx0, cs, nx);
+    const int cy1 = cell_of(loy, P.gy0, cs, ny), cy2 = cell_of(hiy, P.gy0, cs, ny);
+    const int first = (int)P.n_subject_edges;
+    long count = 0;
+    int xlo = 0, ylo = 0, xhi = 0, yhi = 0;
+    for (int cy = cy1; cy <= cy2; ++cy) {
+        for (int cx = cx1; cx <= cx2; ++cx) {
+            const int cell = cy * nx + cx;
+            const int end = cell_counts[cell + 1];
+            for (int k = cell_counts[cell]; k < end; ++k) {
+                const int j = cell_items[k];
+                if (j < first) {
+                    continue;  // a subject edge: never in a subject's pool
+                }
+                if (P.net_match != 0 && !nets_admit(nets, p, owner[j], &P)) {
+                    continue;  // an intruder polygon outside the net constraint
+                }
+                if (twins[j - first] == p) {
+                    continue;  // the subject's own boundary on the other layer: not in its pool
+                }
+                const int4 e = edges[j];
+                const int exlo = min(e.x, e.z), eylo = min(e.y, e.w);
+                const int exhi = max(e.x, e.z), eyhi = max(e.y, e.w);
+                if (exlo > hix || exhi < lox || eylo > hiy || eyhi < loy) {
+                    continue;  // outside the grown box
+                }
+                if (cx != max(cx1, cell_of(exlo, P.gx0, cs, nx)) || cy != max(cy1, cell_of(eylo, P.gy0, cs, ny))) {
+                    continue;
+                }
+                if (count == 0) {
+                    xlo = exlo;
+                    ylo = eylo;
+                    xhi = exhi;
+                    yhi = eyhi;
+                } else {
+                    xlo = min(xlo, exlo);
+                    ylo = min(ylo, eylo);
+                    xhi = max(xhi, exhi);
+                    yhi = max(yhi, eyhi);
+                }
+                ++count;
+            }
+        }
+    }
+    int4 grid = LANE_INT4(0, 0, 0, 0);
+    if (count > 64) {
+        long size = max(d, 1L);
+        const long max_cells = min(4 * count + 64, 4194304L);
+        long columns = ((long)xhi - xlo) / size + 1;
+        while (columns * (((long)yhi - ylo) / size + 1) > max_cells) {
+            size *= 2;
+            columns = ((long)xhi - xlo) / size + 1;
+        }
+        grid = LANE_INT4(xlo, ylo, (int)size, (int)columns);
+    }
+    pool_grid[p] = grid;
+}
+
+// THE ORDER OF A SUBJECT EDGE'S RECORDS, as the CPU pipeline meets them: by the pool grid's
+// cell, then by partner edge (columns 11 and 9; no two records of one edge share both).
+bool record_before(__global const int* a, __global const int* b) {
+    return a[11] < b[11] || (a[11] == b[11] && a[9] < b[9]);
+}
+
+// Exchanges two records of 12 int32.
+void swap_records(__global int* a, __global int* b) {
+    for (int k = 0; k < 12; ++k) {
+        const int t = a[k];
+        a[k] = b[k];
+        b[k] = t;
+    }
+}
+
+// Moves record `root` of the heap of `n` records at `r` down until neither child comes after it.
+void sift_down(__global int* r, int root, int n) {
+    while (true) {
+        int child = 2 * root + 1;
+        if (child >= n) {
+            return;
+        }
+        if (child + 1 < n && record_before(r + 12 * child, r + 12 * (child + 1))) {
+            ++child;
+        }
+        if (!record_before(r + 12 * root, r + 12 * child)) {
+            return;
+        }
+        swap_records(r + 12 * root, r + 12 * child);
+        root = child;
+    }
+}
+
+// Sorts the n records at `r` by record_before, in place: by insertion for a few (the usual
+// edge), by a heap for more (an edge facing a row of thousands of partners). O(n log n).
+void sort_records(__global int* r, int n) {
+    if (n <= 16) {
+        for (int k = 1; k < n; ++k) {
+            for (int m = k; m > 0 && record_before(r + 12 * m, r + 12 * (m - 1)); --m) {
+                swap_records(r + 12 * m, r + 12 * (m - 1));
+            }
+        }
+        return;
+    }
+    for (int start = n / 2 - 1; start >= 0; --start) {
+        sift_down(r, start, n);
+    }
+    for (int end = n - 1; end > 0; --end) {
+        swap_records(r, r + 12 * end);
+        sift_down(r, 0, end);
+    }
+}
+
+// THE PAIRS OF SUBJECT EDGE i of a two-layer check: every intruder edge j whose grid cells meet
+// i's box grown by d, met once (in the first cell the two share), boxes closer than d, then the
+// pair rules. Counted, and where `out` is not null written there (8 marker coordinates, i, j, i,
+// and the cell of the subject's pool grid where the CPU meets j first -- the lower left cell
+// the grown box of i and the box of j share; 0 for a pool scanned directly). An unsure pair is
+// neither counted nor written: it sends the subject polygon to the CPU. Every decision is the
+// pair's own, so a second call counts and writes exactly what the first counted. Under a net
+// constraint j's polygon is one the constraint admits.
+int pairs2_of(int i, __global const int4* edges, __global const int* owner, __global const int* cell_counts,
+              __global const int* cell_items, __global const int4* pool_grid, __global uchar* host_subjects,
+              __global int* out, __global const int* nets, __global const int* twins, const LaneParams* P) {
+    const int pa = owner[i];
+    const Query q = query_of(P);
+    const int4 ra = edges[i];
+    const Edge a = edge_of(ra);
+    const int d = (int)P->distance;
+    const int cs = (int)P->cs, nx = (int)P->nx, ny = (int)P->ny;
+    const int axlo = min(ra.x, ra.z), axhi = max(ra.x, ra.z);
+    const int aylo = min(ra.y, ra.w), ayhi = max(ra.y, ra.w);
+    const int cx1 = cell_of((long)axlo - d, P->gx0, cs, nx), cx2 = cell_of((long)axhi + d, P->gx0, cs, nx);
+    const int cy1 = cell_of((long)aylo - d, P->gy0, cs, ny), cy2 = cell_of((long)ayhi + d, P->gy0, cs, ny);
+    const int first = (int)P->n_subject_edges;
+    const int4 pool = pool_grid[pa];
+    int found = 0;
+    for (int cy = cy1; cy <= cy2; ++cy) {
+        for (int cx = cx1; cx <= cx2; ++cx) {
+            const int cell = cy * nx + cx;
+            const int end = cell_counts[cell + 1];
+            for (int k = cell_counts[cell]; k < end; ++k) {
+                const int j = cell_items[k];
+                if (j < first) {
+                    continue;  // a subject edge: a shield only
+                }
+                if (P->net_match != 0 && !nets_admit(nets, pa, owner[j], P)) {
+                    continue;  // an intruder polygon outside the net constraint
+                }
+                if (twins[j - first] == pa) {
+                    continue;  // the subject's own boundary on the other layer: never its partner
+                }
+                const int4 rb = edges[j];
+                const int bxlo = min(rb.x, rb.z), bylo = min(rb.y, rb.w);
+                if (cx != max(cx1, cell_of(bxlo, P->gx0, cs, nx)) || cy != max(cy1, cell_of(bylo, P->gy0, cs, ny))) {
+                    continue;  // met again in another shared cell
+                }
+                const int dx = max(max(bxlo - axhi, axlo - max(rb.x, rb.z)), 0);
+                const int dy = max(max(bylo - ayhi, aylo - max(rb.y, rb.w)), 0);
+                if (max(dx, dy) >= d) {
+                    continue;
+                }
+                Marker m;
+                bool unsure = false;
+                const bool hit = find_marker(&q, a, edge_of(rb), &m, &unsure);
+                if (unsure) {
+                    host_subjects[pa] = 1;
+                    continue;
+                }
+                if (!hit) {
+                    continue;
+                }
+                if (out != 0) {
+                    // the pool grid's cell: x and y lie inside the pool's box (j is in the pool,
+                    // and closer than d to i), so the cell needs no clamp
+                    int pool_cell = 0;
+                    if (pool.z != 0) {
+                        const int px = (max(axlo - d, bxlo) - pool.x) / pool.z;
+                        const int py = (max(aylo - d, bylo) - pool.y) / pool.z;
+                        pool_cell = py * pool.w + px;
+                    }
+                    __global int* r = out + 12 * found;
+                    r[0] = (int)m.first.x1; r[1] = (int)m.first.y1; r[2] = (int)m.first.x2; r[3] = (int)m.first.y2;
+                    r[4] = (int)m.second.x1; r[5] = (int)m.second.y1; r[6] = (int)m.second.x2; r[7] = (int)m.second.y2;
+                    r[8] = i;
+                    r[9] = j;
+                    r[10] = i;
+                    r[11] = pool_cell;
+                }
+                ++found;
+            }
+        }
+    }
+    return found;
+}
+
+// Adds n to a counter: 64-bit where the device has the atomics, else 32-bit, stopping at its
+// largest value (counter_next32's rule).
+void counter_add(__global counter_t* counter, uint n) {
+#if LANE_COUNTER64
+    atom_add((volatile __global ulong*)counter, (ulong)n);
+#else
+    volatile __global uint* c = (volatile __global uint*)counter;
+    uint seen = *c;
+    while (true) {
+        const uint next = seen > 0xFFFFFFFFu - n ? 0xFFFFFFFFu : seen + n;
+        const uint before = atomic_cmpxchg(c, seen, next);
+        if (before == seen) {
+            return;
+        }
+        seen = before;
+    }
+#endif
+}
+
+// Pass 0 of a two-layer check, its count: one work-item per subject edge i, its pairs counted
+// into slots[i + 1] (slots[0] = 0) -- a scan then gives each edge its first record -- and into
+// `total`, which the host holds the 32-bit scan's last value to.
+__kernel void lane_count2(__global const int4* edges, __global const int* owner, __global const int* cell_counts,
+                          __global const int* cell_items, __global const int4* pool_grid,
+                          __global uchar* host_subjects, __global int* slots, __global counter_t* total,
+                          __global const int* nets, __global const int* twins, const LaneParams P) {
+    const long gi = get_global_id(0);
+    if (gi == 0) {
+        slots[0] = 0;
+    }
+    if (gi >= P.n_subject_edges) {
+        return;
+    }
+    const int found = pairs2_of((int)gi, edges, owner, cell_counts, cell_items, pool_grid, host_subjects,
+                                (__global int*)0, nets, twins, &P);
+    slots[gi + 1] = found;
+    if (found > 0) {
+        counter_add(total, (uint)found);
+    }
+}
+
+// Pass 0 of a two-layer check, its records: one work-item per subject edge i, its pairs written
+// from record slots[i] on and sorted as the CPU meets them. The records then lie in the CPU
+// pipeline's order: by subject edge (so by subject), pool grid cell, partner edge.
+__kernel void lane_pairs2(__global const int4* edges, __global const int* owner, __global const int* cell_counts,
+                          __global const int* cell_items, __global const int4* pool_grid,
+                          __global uchar* host_subjects, __global const int* slots, __global int* records,
+                          __global const int* nets, __global const int* twins, const LaneParams P) {
+    const long gi = get_global_id(0);
+    if (gi >= P.n_subject_edges) {
+        return;
+    }
+    __global int* out = records + 12 * (long)slots[gi];
+    const int found = pairs2_of((int)gi, edges, owner, cell_counts, cell_items, pool_grid, host_subjects, out,
+                                nets, twins, &P);
+    sort_records(out, found);
+}
+
+// The kept records' places, in record order: one work-item per record, ranks[r + 1] = 1 when
+// the shields kept it and its subject is not handed back (ranks[0] = 0); a scan then gives each
+// kept record its row (lane_place2).
+__kernel void lane_keep2(__global const int* records, __global const uchar* keep, __global const uchar* host_subjects,
+                         __global int* ranks, const LaneParams P) {
+    const long r = get_global_id(0);
+    if (r == 0) {
+        ranks[0] = 0;
+    }
+    if (r >= P.n_records) {
+        return;
+    }
+    ranks[r + 1] = (keep[r] != 0 && host_subjects[records[12 * r + 8]] == 0) ? 1 : 0;
+}
+
+// The kept records copied to their rows (ranks scanned), so the rows keep the records' order.
+__kernel void lane_place2(__global const int* records, __global const int* ranks, __global int* rows,
+                          const LaneParams P) {
+    const long r = get_global_id(0);
+    if (r >= P.n_records || ranks[r + 1] == ranks[r]) {
+        return;
+    }
+    __global const int* rec = records + 12 * r;
+    __global int* out = rows + 12 * (long)ranks[r];
+    for (int k = 0; k < 12; ++k) {
+        out[k] = rec[k];
+    }
+}
+
+// Shielding of a two-layer check, one work-item per record: the shields the CPU pipeline
+// offers a marker of subject polygon P -- P's own edges and its pool (the intruder edges whose
+// boxes meet P's box grown by d) -- whose boxes meet the marker's box, the pair's own two edges
+// apart, each met once (in the first grid cell it shares with the marker's box). The subject
+// layer's part leads (pipeline.cpp, order_dependent_hides): a marker is dropped when a shield
+// hides it in both orders or in the order given. An unsure verdict sends the subject to the
+// CPU. The record leaves with its subject POLYGON in place of the subject edge; the partner
+// edge, the subject edge and the pool grid's cell stay, for the host's order. Under a net
+// constraint an intruder polygon the constraint does not admit is not in the pool: no shield.
+__kernel void lane_shields2(__global const int4* edges, __global const int* owner, __global const int4* boxes,
+                            __global const int* cell_counts, __global const int* cell_items,
+                            __global uchar* host_subjects, __global int* records, __global uchar* keep,
+                            __global const int* nets, __global const int* twins, const LaneParams P) {
+    const long r = get_global_id(0);
+    if (r >= P.n_records) {
+        return;
+    }
+    __global int* rec = records + 12 * r;
+    const int ei = rec[8], lj = rec[9];
+    const int pa = owner[ei];
+    rec[8] = pa;
+    if (P.with_shielding == 0) {
+        keep[r] = 1;
+        return;
+    }
+    Marker m;
+    m.first.x1 = rec[0]; m.first.y1 = rec[1]; m.first.x2 = rec[2]; m.first.y2 = rec[3];
+    m.second.x1 = rec[4]; m.second.y1 = rec[5]; m.second.x2 = rec[6]; m.second.y2 = rec[7];
+    const int d = (int)P.distance;
+    const int cs = (int)P.cs, nx = (int)P.nx, ny = (int)P.ny;
+    const int bxlo = min(min(rec[0], rec[2]), min(rec[4], rec[6]));
+    const int bylo = min(min(rec[1], rec[3]), min(rec[5], rec[7]));
+    const int bxhi = max(max(rec[0], rec[2]), max(rec[4], rec[6]));
+    const int byhi = max(max(rec[1], rec[3]), max(rec[5], rec[7]));
+    const int4 sb = boxes[pa];
+    const int first = (int)P.n_subject_edges;
+    const int cx1 = cell_of(bxlo, P.gx0, cs, nx), cx2 = cell_of(bxhi, P.gx0, cs, nx);
+    const int cy1 = cell_of(bylo, P.gy0, cs, ny), cy2 = cell_of(byhi, P.gy0, cs, ny);
+    bool hidden = false, unsure = false;
+    for (int cy = cy1; cy <= cy2 && !hidden; ++cy) {
+        for (int cx = cx1; cx <= cx2 && !hidden; ++cx) {
+            const int cell = cy * nx + cx;
+            const int end = cell_counts[cell + 1];
+            for (int k = cell_counts[cell]; k < end; ++k) {
+                const int j = cell_items[k];
+                if (j == ei || j == lj) {
+                    continue;
+                }
+                const int4 re = edges[j];
+                const int exlo = min(re.x, re.z), eylo = min(re.y, re.w);
+                const int exhi = max(re.x, re.z), eyhi = max(re.y, re.w);
+                if (exlo > bxhi || exhi < bxlo || eylo > byhi || eyhi < bylo) {
+                    continue;  // misses the marker's box: no shield
+                }
+                if (cx != max(cx1, cell_of(exlo, P.gx0, cs, nx)) || cy != max(cy1, cell_of(eylo, P.gy0, cs, ny))) {
+                    continue;
+                }
+                if (j < first) {
+                    if (owner[j] != pa) {
+                        continue;  // another subject polygon: not in this subject's view
+                    }
+                } else if (exlo > sb.z + d || exhi < sb.x - d || eylo > sb.w + d || eyhi < sb.y - d) {
+                    continue;  // an intruder edge outside the subject's pool
+                } else if (P.net_match != 0 && !nets_admit(nets, pa, owner[j], &P)) {
+                    continue;  // an intruder polygon outside the net constraint
+                } else if (twins[j - first] == pa) {
+                    continue;  // the subject's own boundary on the other layer: no shield
+                }
+                const int verdict = shielding_of(&m, edge_of(re), &unsure);
+                if (verdict == SHIELD_ALWAYS || verdict == SHIELD_AS_GIVEN) {
+                    hidden = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (unsure) {
+        host_subjects[pa] = 1;
+        keep[r] = 0;
+        return;
+    }
+    keep[r] = hidden ? 0 : 1;
+}
+
 // The rows the host takes, packed: one work-item per record, a record kept by the shields
 // and whose subject polygon is not handed back is copied to `rows` (12 int32, the polygons
 // in place of the edges). The work-group counts its kept records with a scan in local
@@ -1813,7 +2352,8 @@ __kernel void lane_shields(__global const int4* edges, __global const int* owner
 // the rows of a group stay in record order, the groups land in the order they finish.
 __kernel void lane_compact(__global const int* records, __global const uchar* keep,
                            __global const uchar* host_subjects, __global int* rows, __global counter_t* row_count,
-                           __local int* ranks, const LaneParams P) {
+                           LANE_LOCAL_ARG(int, ranks), const LaneParams P) {
+    LANE_LOCAL_BIND(int, ranks);
     const long r = get_global_id(0);
     const int lid = (int)get_local_id(0);
     const int size = (int)get_local_size(0);

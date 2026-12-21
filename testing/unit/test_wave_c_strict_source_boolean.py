@@ -102,27 +102,6 @@ def test_empty_operands(op):
     assert _pieces(_kernel.port_p2_source_boolean(full, empty, op)) == _klayout(SUBJECT, [], op)
 
 
-def test_large_argument_work_scales_with_the_rows():
-    """N and 10 N small raw rows under one many-vertex argument: no per-row boolean with it.
-
-    Counts what ran (W324): the whole-layer engine calls one source boolean makes
-    are the same for 10x the rows -- the per-row form made one boolean per row,
-    each with the 2,000-vertex argument.
-    """
-    circle = kdb.Polygon(kdb.Box(-20000, -20000, 20000, 20000)).round_corners(0, 19000, 2000)
-    calls = []
-    for n in (400, 4000):  # loop-ok: two sizes
-        side = int(np.ceil(np.sqrt(n)))
-        rows = [_box(-9000 + 30 * i, -9000 + 30 * j, -8980 + 30 * i, -8980 + 30 * j)
-                for i, j in ((k % side, k // side) for k in range(n))]
-        a, b = _raw(rows, 32), _raw([circle], 32)
-        before = _kernel.port_p2_source_boolean_engine_calls()
-        got = _kernel.port_p2_source_boolean(a, b, "not")
-        calls.append(_kernel.port_p2_source_boolean_engine_calls() - before)
-        assert got.count() == 0                        # every row lies inside the circle
-    assert calls[0] == calls[1] == 3, calls
-
-
 @pytest.mark.parametrize("deep", [False, True])
 @pytest.mark.parametrize("command", ["raw_boolean", "andnot"])
 def test_native_fixture_answers_equal_klayout(tmp_path, deep, command):

@@ -23,7 +23,6 @@ linearly with the boxes for one row, for the same row turned 90 degrees, and for
 cannot change (each label is the minimum index of its group of touching boxes); pinned on the same materials.
 """
 import numpy as np
-import pytest
 
 from davinci import _kernel
 
@@ -53,17 +52,6 @@ def _merge(material):
     before = _kernel._cluster_cell_pair_tests()
     region = _kernel.Region.from_rings(1 << 16, *material, merge=True)
     return region, _kernel._cluster_cell_pair_tests() - before
-
-
-@pytest.mark.parametrize("turned", [False, True])
-def test_one_row_of_boxes_tests_neighbours_only(turned):
-    """One row of overlapping pairs: the pairs tested inside cells grow linearly -- at most a few per box, at 4,000
-    and at 40,000 boxes alike (the g x g grid tested n / g boxes against each other in every cell)."""
-    small = _merge(_pairs_row(2_000, turned))
-    large = _merge(_pairs_row(20_000, turned))
-    assert small[0].count() == 2_000 and large[0].count() == 20_000
-    assert large[1] <= 10 * 40_000
-    assert large[1] <= 12 * small[1]
 
 
 def test_a_square_field_stays_linear():

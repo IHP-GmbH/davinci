@@ -17,15 +17,19 @@
  */
 
 #include "filtering/polygon_relation.hpp"
+#include "checks/lane/lane.hpp"
+#include "connectivity/net_components.hpp"
 #include "geometry/boolean_engine.hpp"
 #include "geometry/property_sidecar.hpp"
 #include "geometry/topology.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <omp.h>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -2634,13 +2638,17 @@ namespace {
                               const Clipper2Lib::Paths64& receiver_paths,
                               const Clipper2Lib::Paths64& arg_paths,
                               const std::vector<int32_t>& arg_rings, const ClosedBox& arg_box,
-                              const std::vector<int32_t>& near_edges, std::vector<int32_t>& scratch,
+                              std::span<const int32_t>& remaining_edges, std::vector<int32_t>& scratch,
                               int64_t& work) {
-        // 1. the boundaries meet
-        work += static_cast<int64_t>(near_edges.size());
-        for (int32_t e : near_edges) {
+        // Both queries return sorted IDs and receiver edges are numbered in group order.
+        // Consume this group's slice before a boundary hit can return early.
+        const auto end = std::find_if(remaining_edges.begin(), remaining_edges.end(),
+                                      [&](int32_t e) { return index.edge(e).group != g; });
+        const auto edges = remaining_edges.first(end - remaining_edges.begin());
+        remaining_edges = remaining_edges.subspan(edges.size());
+        work += static_cast<int64_t>(edges.size());
+        for (int32_t e : edges) {
             const ReceiverEdge& ed = index.edge(e);
-            if (ed.group != g) continue;
             for (int32_t r : arg_rings) {
                 const auto& ring = arg_paths[static_cast<size_t>(r)];
                 const size_t n = ring.size();
@@ -2750,9 +2758,10 @@ namespace davinci::filtering {
                     index.groups_meeting(box, candidates, work);
                     if (candidates.empty()) continue;
                     index.edges_meeting(box, near_edges, work);
+                    std::span<const int32_t> remaining(near_edges);
                     for (int32_t g : candidates) {
                         if (group_meets_argument(index, g, primary.paths, secondary.paths, rings, box,
-                                                 near_edges, scratch, work)) {
+                                                 remaining, scratch, work)) {
 #pragma omp atomic
                             ++counts[static_cast<size_t>(g)];
                         }
@@ -2776,6 +2785,255 @@ namespace davinci::filtering {
         if (kept == 0) return true;
         out = materialize_selected_groups(primary, index.groups(), keep_group);
         return true;
+    }
+
+    namespace {
+    // THE POLYGON PAIRS SHARING A POINT, from the device's ring pairs and their classes
+    // (connectivity::device_meeting_pairs). Merged both sides, a polygon is an outer ring and its
+    // holes, so two polygons share a point iff an outline of one meets an outline of the other,
+    // or -- outlines apart -- a ring of one has its first vertex INSIDE the other polygon: inside
+    // an odd number of its rings (its outer, and not one of its holes; a polygon lying in a hole
+    // has its vertices inside two). The device's pairs are every ring pair whose outlines meet or
+    // where one ring holds the other's first vertex, so each parity below counts every holder.
+    // `keys` = (receiver polygon << 32 | argument polygon), each once, ascending. False when a
+    // pair names a ring in no polygon (one the join cannot produce: the caller answers on the
+    // CPU). O(pairs log pairs).
+    bool meeting_polygon_pairs(const std::vector<std::pair<uint32_t, uint32_t>>& ring_pairs,
+                               const std::vector<uint8_t>& classes,
+                               const std::vector<int32_t>& primary_ring_to_group,
+                               const std::vector<int32_t>& secondary_ring_to_group,
+                               std::vector<uint64_t>& keys) {
+        // every pair names a ring of a polygon on each side (checked whole before anything is kept)
+        bool named = classes.size() == ring_pairs.size();
+#pragma omp parallel for schedule(static) reduction(&& : named) if (ring_pairs.size() > 65536)
+        for (int64_t k = 0; k < static_cast<int64_t>(ring_pairs.size()); ++k) {
+            const auto [pr, sr] = ring_pairs[static_cast<size_t>(k)];
+            named = named && pr < primary_ring_to_group.size() && sr < secondary_ring_to_group.size() &&
+                    primary_ring_to_group[pr] >= 0 && secondary_ring_to_group[sr] >= 0;
+        }
+        if (!named) return false;
+        // outline meetings decide at once; a held first vertex is counted per (polygon pair, ring); the
+        // polygon pair's key is formed as each pair is read, no array of keys beside the pairs
+        struct Held { uint64_t key; uint32_t ring; };
+        std::vector<Held> of_primary, of_secondary;  // the ring held is the receiver's / the argument's
+        keys.clear();
+        for (size_t k = 0; k < ring_pairs.size(); ++k) {
+            const auto [pr, sr] = ring_pairs[k];
+            const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(primary_ring_to_group[pr])) << 32) |
+                                 static_cast<uint32_t>(secondary_ring_to_group[sr]);
+            const uint8_t kind = classes[k];
+            if (kind & connectivity::kOutlinesMeet) keys.push_back(key);
+            if (kind & connectivity::kSecondHoldsFirst) of_primary.push_back({key, pr});
+            if (kind & connectivity::kFirstHoldsSecond) of_secondary.push_back({key, sr});
+        }
+        const auto odd_runs = [&](std::vector<Held>& held) {
+            std::sort(held.begin(), held.end(), [](const Held& x, const Held& y) {
+                return x.key != y.key ? x.key < y.key : x.ring < y.ring;
+            });
+            for (size_t i = 0; i < held.size();) {
+                size_t j = i + 1;
+                while (j < held.size() && held[j].key == held[i].key && held[j].ring == held[i].ring) ++j;
+                if ((j - i) % 2 == 1) keys.push_back(held[i].key);
+                i = j;
+            }
+        };
+        odd_runs(of_primary);
+        odd_runs(of_secondary);
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        return true;
+    }
+    }  // namespace
+
+    bool device_polygon_pairs(
+        const geometry::LayerPolygons& primary,
+        const geometry::LayerPolygons& secondary,
+        int threads,
+        const connectivity::NetLaneOptions& lane,
+        std::vector<std::vector<int32_t>>& groups_out,
+        std::vector<uint64_t>& keys,
+        double* device_startup_seconds) {
+        if (lane.min_rings <= 0) return false;
+        // MERGED BOTH SIDES: no polygon of a layer overlaps another of it, so the prepared
+        // relation's count -- argument polygons sharing area with the receiver polygon, then
+        // those whose outline touches or crosses its outline -- is the number of argument
+        // polygons whose closed region shares a point with the receiver polygon's
+        const auto merged = [](const geometry::LayerPolygons& layer) {
+            return layer.merge_normalized && !layer.merge_sticky_raw && layer.has_valid_topology();
+        };
+        if (primary.paths.empty() || secondary.paths.empty() || !merged(primary) || !merged(secondary)) return false;
+        const uint64_t rings = static_cast<uint64_t>(primary.paths.size()) + secondary.paths.size();
+        if (rings < static_cast<uint64_t>(std::max<int64_t>(lane.min_rings, lane.min_join_rings))) return false;
+        if (!checks::lane::relations_taken()) return false;
+        // a lane that refuses every call now (another table worker holds the card, or a measured
+        // loss stopped the nets): none of the O(vertices) work below, which only the device uses
+        std::string refused;
+        if (checks::lane::nets_lane_refuses_now(refused)) return false;
+        auto groups = build_primary_groups(primary);
+        std::vector<std::vector<int32_t>> secondary_groups;
+        std::vector<int32_t> secondary_ring_to_group;
+        build_group_index(secondary, secondary_groups, secondary_ring_to_group);
+        // A POLYGON IS AN OUTER RING AND ITS HOLES (merged: no deeper nesting; an island in a hole
+        // is a polygon of its own), so the ring pairs the device finds decide the polygon pairs
+        // exactly (meeting_polygon_pairs); a layer with holes runs here where the lane takes
+        // such relations (checks::lane::relations_with_holes_taken: by default, where named, or
+        // in an explicit device configuration)
+        if (groups.empty() || secondary_groups.empty()) {
+            return false;
+        }
+        const auto one_ring_each = [](const std::vector<std::vector<int32_t>>& g) {
+            return std::all_of(g.begin(), g.end(), [](const std::vector<int32_t>& rings) { return rings.size() == 1; });
+        };
+        if ((!one_ring_each(groups) || !one_ring_each(secondary_groups)) && !checks::lane::relations_with_holes_taken()) {
+            return false;
+        }
+        const std::vector<int32_t> primary_ring_to_group = build_ring_to_group(primary.paths, groups);
+        // THE COLUMNS the device stack reads: int32 x, y and per ring its size (0 for a ring in no
+        // polygon, fewer than 3 vertices: it meets nothing, as here); 8 B a vertex and a ring,
+        // within the lane's host budget; a coordinate outside the device's +-2^29 window keeps the
+        // call here
+        struct Columns {
+            std::vector<int32_t> x, y;
+            std::vector<int64_t> sizes;
+        };
+        constexpr int64_t kWindow = int64_t{1} << 29;
+        const auto vertex_count = [](const geometry::LayerPolygons& layer, const std::vector<int32_t>& ring_to_group) {
+            uint64_t n = 0;
+            for (size_t i = 0; i < layer.paths.size(); ++i) {
+                if (ring_to_group[i] >= 0) n += layer.paths[i].size();
+            }
+            return n;
+        };
+        const uint64_t primary_vertices = vertex_count(primary, primary_ring_to_group);
+        const uint64_t secondary_vertices = vertex_count(secondary, secondary_ring_to_group);
+        const uint64_t column_bytes =
+            8 * (primary_vertices + secondary_vertices + primary.paths.size() + secondary.paths.size());
+        if (column_bytes > static_cast<uint64_t>(std::max<int64_t>(lane.budget_bytes, 0))) return false;
+        const auto fill = [&](const geometry::LayerPolygons& layer, const std::vector<int32_t>& ring_to_group,
+                              uint64_t vertices, Columns& c) {
+            const size_t n = layer.paths.size();
+            c.sizes.assign(n, 0);
+            std::vector<uint64_t> start(n + 1, 0);
+            for (size_t i = 0; i < n; ++i) {
+                c.sizes[i] = ring_to_group[i] >= 0 ? static_cast<int64_t>(layer.paths[i].size()) : 0;
+                start[i + 1] = start[i] + static_cast<uint64_t>(c.sizes[i]);
+            }
+            c.x.resize(vertices);
+            c.y.resize(vertices);
+            bool inside = true;
+#pragma omp parallel for schedule(static) reduction(&& : inside) if (n > 65536)
+            for (int64_t i = 0; i < static_cast<int64_t>(n); ++i) {
+                if (c.sizes[static_cast<size_t>(i)] == 0) continue;
+                uint64_t at = start[static_cast<size_t>(i)];
+                for (const auto& p : layer.paths[static_cast<size_t>(i)]) {
+                    inside = inside && p.x > -kWindow && p.x < kWindow && p.y > -kWindow && p.y < kWindow;
+                    c.x[at] = static_cast<int32_t>(p.x);
+                    c.y[at] = static_cast<int32_t>(p.y);
+                    ++at;
+                }
+            }
+            return inside;
+        };
+        Columns a, b;
+        if (!fill(primary, primary_ring_to_group, primary_vertices, a) ||
+            !fill(secondary, secondary_ring_to_group, secondary_vertices, b)) {
+            return false;
+        }
+        const connectivity::RingSpan first{a.x.data(), a.y.data(), false, a.sizes.data(), a.sizes.size(), primary_vertices};
+        const connectivity::RingSpan second{b.x.data(), b.y.data(), false, b.sizes.data(), b.sizes.size(),
+                                            secondary_vertices};
+        // THE MEMORY COMPARISON an automatic run's admission makes (the optimization curve: at
+        // the same speed no more memory). Both paths build the polygon groups above; beyond them
+        // the CPU relation holds, per ring of both layers, its box (40 B) and at least one tile
+        // list entry (8 B), and copies every vertex once into the tiles it clips (16 B); the
+        // device path holds the columns here (8 B a vertex and a ring) beside the stack. A caller
+        // with another CPU path (the area test) gives that path's bytes in lane.host_path_bytes.
+        connectivity::NetLaneOptions options = lane;
+        if (options.host_path_bytes < 0) {
+            options.host_path_bytes =
+                static_cast<int64_t>(48 * (primary.paths.size() + secondary.paths.size()) +
+                                     16 * (primary_vertices + secondary_vertices));
+        }
+        options.caller_device_bytes =
+            std::max<int64_t>(lane.caller_device_bytes, 0) + static_cast<int64_t>(column_bytes);
+        std::vector<std::pair<uint32_t, uint32_t>> ring_pairs;
+        std::vector<uint8_t> classes;
+        connectivity::NetComponentStats stats;
+        if (!connectivity::device_meeting_pairs(first, second, threads, options, ring_pairs, stats, &classes)) {
+            return false;
+        }
+        a = Columns{};
+        b = Columns{};
+        if (!meeting_polygon_pairs(ring_pairs, classes, primary_ring_to_group, secondary_ring_to_group, keys)) {
+            return false;
+        }
+        checks::lane::count_relation_call(static_cast<int64_t>(keys.size()));
+        if (device_startup_seconds != nullptr) *device_startup_seconds = stats.device_startup_seconds;
+        groups_out = std::move(groups);
+        return true;
+    }
+
+    bool select_interacting_on_device(
+        const geometry::LayerPolygons& primary,
+        const geometry::LayerPolygons& secondary,
+        bool positive_mode,
+        int64_t min_count,
+        int64_t max_count,
+        int threads,
+        const connectivity::NetLaneOptions& lane,
+        geometry::LayerPolygons& out) {
+        if (min_count < 0 || max_count < min_count || lane.min_rings <= 0) return false;
+        // the relation's own memory estimate (device_polygon_pairs: host_path_bytes -1)
+        connectivity::NetLaneOptions options = lane;
+        options.host_path_bytes = -1;
+        std::vector<std::vector<int32_t>> groups;
+        std::vector<uint64_t> keys;
+        // THE CALL'S TIME for the run feedback (checks::lane::finish_relation_call), from here to
+        // the answer, the lane's start-up excluded; a declined call teaches nothing
+        const auto began = std::chrono::steady_clock::now();
+        double startup_seconds = 0.0;
+        if (!device_polygon_pairs(primary, secondary, threads, options, groups, keys, &startup_seconds)) return false;
+        const auto answered = [&](double edges) {
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            checks::lane::finish_relation_call(edges, seconds, true, startup_seconds);
+            return true;
+        };
+        std::vector<int64_t> counts(groups.size(), 0);
+        for (const uint64_t key : keys) ++counts[static_cast<size_t>(key >> 32)];
+        keys = {};
+
+        // the selection, as the prepared relation's (select_by_prepared_polygon_relation_mode)
+        out = geometry::LayerPolygons{};
+        out.layer_key = primary.layer_key;
+        std::vector<uint8_t> keep_group(groups.size(), 0);
+        size_t kept = 0;
+        double edges = 0;  // both layers' vertices: the columns the device read
+        for (const auto* layer : {&primary, &secondary}) {
+            for (const auto& path : layer->paths) edges += static_cast<double>(path.size());
+        }
+        for (size_t g = 0; g < groups.size(); ++g) {
+            const bool in_window = relation_count_in_range(counts[g], min_count, max_count);
+            keep_group[g] = static_cast<uint8_t>(positive_mode ? in_window : !in_window);
+            kept += keep_group[g];
+        }
+        if (kept == 0) return answered(edges);
+        out = materialize_selected_groups(primary, groups, keep_group);
+        return answered(edges);
+    }
+
+    void note_host_relation(const geometry::LayerPolygons& primary, const geometry::LayerPolygons& secondary,
+                            std::chrono::steady_clock::time_point began) noexcept {
+        try {
+            if (!checks::lane::run_learning_active()) return;
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            double edges = 0;
+            for (const auto* layer : {&primary, &secondary}) {
+                for (const auto& path : layer->paths) edges += static_cast<double>(path.size());
+            }
+            checks::lane::finish_relation_call(edges, seconds, false);
+        } catch (...) {
+            // the feedback is advice for admission; losing one observation changes no answer
+        }
     }
 
     PreparedPolygonRelation prepare_polygon_relation(
@@ -2906,9 +3164,10 @@ namespace davinci::filtering {
                     continue;
                 }
                 index.edges_meeting(box, near_edges, work);
+                std::span<const int32_t> remaining(near_edges);
                 for (int32_t g : candidates)
                     if (group_meets_argument(index, g, primary.paths, secondary.paths,
-                                             rings, box, near_edges, scratch, work))
+                                             rings, box, remaining, scratch, work))
                         reverse[row].push_back(g);
                 polygon_relation_work.fetch_add(work, std::memory_order_relaxed);
                 work = 0;

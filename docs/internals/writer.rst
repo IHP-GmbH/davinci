@@ -52,7 +52,10 @@ is written in the selected top cell's frame (:doc:`cpp_route`).
 first has to be a shape. ``notes=`` on an output writes text values after it
 -- what a density window measured, an antenna ratio -- and KLayout's marker
 browser shows them stacked under the marker. ``python/davinci/writer/notes.py``
-resolves the argument on the host, once, at output; ``density_notes.py``
+resolves the argument on the host, once, at output (a callable is refused:
+no note is made by Python code per row); ``notes_format=``, a printf-style line
+naming the row's values, is parsed and filled in C++
+(``src/kernel/port/report/note_format.cpp``); ``density_notes.py``
 writes the reference deck's eight lines from the exact integers a density
 scan attached to its rows; the C++ side takes the notes flattened into three
 arrays (the bytes, the note offsets, the item offsets) plus one kind byte per
@@ -167,8 +170,10 @@ The files
      - the declared report: ``report()`` and ``current()``; why the factory is reached through ``_core``
    * - ``python/davinci/writer/notes.py``, ``density_notes.py``
      - the ``notes=`` argument and the density block's eight lines
+   * - ``src/kernel/port/report/note_format.cpp``
+     - ``notes_format=``: the line's parse, the row measures and the fill
    * - ``python/davinci/writer/lyrdb_calibration.py``
-     - the formatter and storage probes and the width selection
+     - the Python face of the formatter and storage probes, the width selection and the cache; since 1.4.0 each step runs in ``davinci._kernel``
    * - ``python/davinci/writer/oasis.py``, ``src/core/io/oasis_writer.cpp``
      - the OASIS writer and its Python face
    * - ``src/core/io/gds_writer.cpp``, ``src/core/io/lyrdb_probe.cpp``, ``src/tools/lyrdb_to_layout_main.cpp``

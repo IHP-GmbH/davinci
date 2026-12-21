@@ -23,16 +23,36 @@
 #include "checks/lane/payback.hpp"
 
 namespace davinci::checks::lane {
+// An automatic run's reason when no device was ever measured for this engine build (the
+// interface, python/davinci/_cppgpu.py, measures then, once, in a child process).
+inline constexpr const char* kNoDeviceEvidence = "no device evidence for this engine build";
+
 // Child atfork hook: abandon inherited CPU-cache container without touching its nodes. O(1).
 void reset_cpu_cache_after_fork();
 
 struct DeviceIdentity {
     int platform_index = 0, device_index = 0;
+    // the compute route that reaches the device: 1 OpenCL GPU, 2 CUDA, 3 CUDA with unified
+    // memory, 5 OpenCL CPU device (0: unknown)
+    int route = 0;
     std::string platform, name, driver, pci, platform_version, build_options;
     bool gpu = false, cpu = false, fp64 = false, int64 = false;
     // Stable cache identity; indices disambiguate devices that publish no PCI address. O(text).
     std::string key() const;
 };
+
+// THE ROUTE FILTER: whether DAVINCI_GPU_ROUTE offers compute route `route` to the lane. Unset,
+// empty or "auto" offers every route the machine has (the lane then measures them and takes,
+// per operation, the fastest exact one); otherwise a comma-separated list of route names or
+// numbers: opencl (1), cuda (2), cuda-uvm (3), tandem (4), opencl-cpu (5), cpu (6). "cpu" alone
+// offers no device route. A route of 0 (an identity not made by the lane's enumeration) is
+// always offered. Read at each call. O(text).
+bool route_allowed(int route);
+
+// Whether DAVINCI_GPU_ROUTE NAMES route `route` (by name or number); "auto" and an unset or
+// empty filter name none. A route no measurement chooses (the tandem) runs only when named.
+// O(text).
+bool route_named(int route);
 struct OperationChoice {
     int chosen = -1;
     std::string report;

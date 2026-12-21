@@ -116,11 +116,24 @@ Text beside the geometry
 a list of values and only the first has to be a shape; KLayout's marker browser
 shows the text values stacked under the marker. ``notes`` takes, per row of the
 layer: ``None`` (no text -- also how a deck suppresses the block a density
-result carries by default), the name of a **string** property column, a
-callable ``row -> sequence of str``, one sequence of str per row, or -- for a
-one-row output such as a global density marker -- the row's lines themselves.
-``rows=`` subsets the notes as it subsets the geometry, and a count that
-matches neither raises. The text is escaped exactly as KLayout's own writer
+result carries by default), the name of a **string** property column, one
+sequence of str per row, or -- for a one-row output such as a global density
+marker -- the row's lines themselves. A callable is refused. ``rows=`` subsets
+the notes as it subsets the geometry, and a count that matches neither raises.
+
+**``notes_format=`` writes a line per marker from the row's own values**,
+instead of ``notes=``, filled in C++. It is a printf-style line whose every
+placeholder names its value, ``%(name)<flags><width>.<precision><conversion>``:
+flags ``-+ #0``; ``d`` and ``i`` write a number's integer part, ``f F e E g G``
+a number, ``s`` text; ``%%`` is a percent sign. A name is a property column of
+the layer, else ``row`` (the row's position in the layer), else a measure of
+the row in microns: ``left``, ``bottom``, ``right``, ``top`` on every kind,
+``area`` (um^2) on polygons, ``length`` on edges, ``distance`` on edge pairs
+(the shortest distance between the two edges, 0 where they touch). A row whose
+named property is absent gets no line. An unknown name, or a conversion that
+does not fit its value, raises before anything is written and names the
+placeholder:
+``width.output("M1.1", "min width", notes_format="width %(distance).3f um at (%(left).3f, %(bottom).3f)")``. The text is escaped exactly as KLayout's own writer
 escapes it (``text: '...'``, backslash and quote escaped, control and
 non-ASCII bytes as octal), so the file reads back whole.
 

@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p5/antenna.hpp"
+#include "port/p5/graph_columns.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -24,6 +25,12 @@
 #include <omp.h>
 
 namespace davinci::port::p5 {
+void NetGroups::append(ColumnView values) {
+    Column& group = groups_.back();
+    group.insert(group.end(), values.begin(), values.end());
+    count_input_bytes(values.size() * sizeof(int64_t));
+}
+
 namespace {
 // Only signed addition, multiplication and comparison are needed after
 // clearing the rule's rational denominators. Base 10^9 keeps every digit

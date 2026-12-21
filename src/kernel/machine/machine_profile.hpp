@@ -137,6 +137,23 @@ struct AcceleratorRecord {
     bool unified_memory = false;  // shares the host's memory
     std::string pci_address;      // "dddd:bb:dd.f" where the API gives it, else ""
     std::string physical;         // the physical device this view belongs to (see PhysicalDevice)
+    // THE LAUNCH FACTS an OpenCL view reports (0 or "" where it reports none), which the device
+    // lane shapes its launches by: the largest work-group, the local memory of one work-group,
+    // the preferred and native vector widths of int and long (1: scalar kernels are the native
+    // form), and on NVIDIA (cl_nv_device_attribute_query) the compute capability and warp size.
+    std::int64_t max_work_group = 0;
+    std::int64_t local_memory_bytes = 0;
+    int preferred_int_width = 0, native_int_width = 0;
+    int preferred_long_width = 0, native_long_width = 0;
+    std::string compute_capability;  // "9.0"
+    int warp_size = 0;
+    // THE UNIFIED MEMORY of a CUDA view (0 where the driver reports none): whether its kernels
+    // read pageable host memory directly (HMM; the driver API's pageable-memory-access
+    // attribute), and managed memory with concurrent access. Pageable access decides between
+    // the CUDA route with UVM (kernels on host memory, no copies) and the one without.
+    int pageable_memory_access = 0;
+    int managed_memory = 0;
+    int concurrent_managed_access = 0;
 };
 
 // What became of one API's enumeration.

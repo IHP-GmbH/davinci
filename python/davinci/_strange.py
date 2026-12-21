@@ -49,9 +49,9 @@ def check(layer):
     if layer._layout is None:
         from davinci.layer import Layer
 
+        # The markers' int64 coordinates at the layer's width (narrowed natively, checked).
         return Layer.from_vertices(layer.layer, layer.datatype,
-                                   ox.astype(layer.coord_dtype, copy=False),
-                                   oy.astype(layer.coord_dtype, copy=False), os)
+                                   *_kernel.frame_run_width((ox, oy, os), layer.coord_dtype))
     return _polygon_layer(layer, ox, oy, os, clean=False)
 
 
@@ -81,7 +81,7 @@ def _deep(layer):
             f"hierarchy; rows that cannot be placed have no answer in this "
             f"engine -- flatten the design")
     ox, oy, os, variants = _kernel.strange_polygon_check(*rows)
-    stream = (ox.astype(layer.coord_dtype, copy=False),
-              oy.astype(layer.coord_dtype, copy=False), os)
+    # The markers' int64 coordinates at the layer's width (narrowed natively, checked).
+    stream = _kernel.frame_run_width((ox, oy, os), layer.coord_dtype)
     return deep_owner(layer, variants, stream, compress=False,
                       orient=False, in_cells=True)

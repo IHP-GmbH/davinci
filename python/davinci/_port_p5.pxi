@@ -13,139 +13,68 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-cdef extern from "connectivity/net_components.hpp" namespace "davinci::connectivity":
-    int64_t p5_edge_components "davinci::connectivity::edge_components"(
-        size_t, const int64_t*, const int64_t*, size_t, int64_t,
-        cppbool, cppbool, int, int64_t*) except + nogil
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5GraphResult "davinci::port::p5::GraphResult":
-        vector[int64_t] indptr, indices, labels, ptr, members, top_cell, top_level
-        int64_t groups
-    cdef cppclass P5Rings "davinci::port::p5::Rings":
-        vector[int64_t] x, y, sizes, ids
-    cdef cppclass P5SparseGraph "davinci::port::p5::SparseGraph":
-        vector[int64_t] ptr, indices, data
-    vector[int64_t] p5_pairs_ptr "davinci::port::p5::pairs_ptr"(
-        P5View, P5View, int64_t) except + nogil
-    void p5_group_csr "davinci::port::p5::group_csr"(
-        P5View, int64_t, vector[int64_t]&, vector[int64_t]&) except + nogil
-    vector[int64_t] p5_segment "davinci::port::p5::segment"(
-        P5View, P5View, cppbool, int64_t) except + nogil
-    void p5_dominators "davinci::port::p5::dominators"(
-        P5View, P5View, P5View,
-        int64_t, vector[int64_t]&, vector[int64_t]&) except + nogil
-    vector[int64_t] p5_lca "davinci::port::p5::lca"(
-        P5View, P5View, P5View,
-        P5View) except + nogil
-    vector[int64_t] p5_group_dominators "davinci::port::p5::group_dominators"(
-        P5View, P5View, P5View,
-        P5View) except + nogil
-    vector[int64_t] p5_combine_dominators "davinci::port::p5::combine_dominators"(
-        P5View, P5View, int64_t,
-        P5View, P5View) except + nogil
-    P5GraphResult p5_interaction_groups "davinci::port::p5::interaction_groups"(
-        P5View, P5View, int64_t,
-        P5View, P5View, int64_t,
-        P5View, P5View, P5View,
-        cppbool, cppbool, cppbool, int) except + nogil
-    P5SparseGraph p5_sparse_graph "davinci::port::p5::sparse_graph"(
-        P5View, P5View, int64_t) except + nogil
-    vector[int64_t] p5_graph_depth "davinci::port::p5::graph_depth"(
-        P5View, P5View, int64_t,
-        P5View) except + nogil
-    vector[int64_t] p5_ring_starts "davinci::port::p5::ring_starts"(
-        P5View) except + nogil
-    P5Rings p5_take_rings "davinci::port::p5::take_rings"(
-        P5View, P5View, P5View,
-        P5View, int) except + nogil
-    vector[int64_t] p5_ring_areas "davinci::port::p5::ring_areas"(
-        P5View, P5View, P5View, int) except + nogil
-    vector[int64_t] p5_rows_and_forks "davinci::port::p5::rows_and_forks"(
-        P5View, P5View, int64_t,
-        cppbool, vector[uint8_t]&) except + nogil
-    vector[int64_t] p5_first_ring_order "davinci::port::p5::first_ring_order"(
-        P5View, P5View, int64_t) except + nogil
-
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5View "davinci::port::p5::ColumnView":
-        P5View()
-        P5View(const int64_t*, size_t)
-        P5View(const int32_t*, size_t)
-        P5View(const uint8_t*, size_t)
-        size_t size() nogil
-        int64_t operator[](size_t) nogil
-    uint64_t p5_bytes_widened "davinci::port::p5::column_bytes_widened_read"(cppbool) nogil
-
-
-#: Bytes the binding copied: into native storage (an input that was neither
-#: int32 nor int64, or not contiguous; a struct member the kernels own) and
-#: out of it (an answer copied back). W324: ~0 for int32 / int64 input.
-cdef uint64_t _p5_bytes_in = 0
-cdef uint64_t _p5_bytes_out = 0
 
 
 def port_p5_bytes_copied(bint reset=False):
-    """Bytes the p5 binding copied in and out, and the kernels widened.
-
-    Returns
-    -------
-    dict
-        ``into``, ``out_of`` and ``widened`` byte counts since the last reset.
-    """
-    global _p5_bytes_in, _p5_bytes_out
-    got = {"into": _p5_bytes_in, "out_of": _p5_bytes_out, "widened": p5_bytes_widened(reset)}
-    if reset:
-        _p5_bytes_in = 0
-        _p5_bytes_out = 0
-    return got
+    """Return input, output and widening byte counts since the last reset."""
+    cdef CopyCounts counts = copy_counts(reset)
+    return {"into": counts.into, "out_of": counts.out_of, "widened": counts.widened}
 
 
-cdef object _p5_array(values):
-    """One input column as a contiguous int64, int32 or uint8 (bool) array, copied only when it is none (counted)."""
-    global _p5_bytes_in
+cdef class _P5Input:
+    def __dealloc__(self):
+        if self.acquired:
+            PyBuffer_Release(&self.buffer)
+
+
+cdef _P5Input _p5_array(values, str name="graph column", bint endpoint=False):
+    """Admit an F0 span or borrow the caller's array for one graph command."""
+    cdef _P5Input arg = _P5Input.__new__(_P5Input)
+    cdef _PinnedColumn token
+    cdef StreamColumn source
+    cdef bint boolean
+    values = _p5_column_argument(values)
+    if isinstance(values, _PinnedColumn):
+        token = values
+        arg.pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        if arg.pin.length and (arg.pin.kind == ColumnKind.Float64 or
+                               (endpoint and arg.pin.kind == ColumnKind.Bool)):
+            dtype = "bool" if arg.pin.kind == ColumnKind.Bool else "float64"
+            raise TypeError(f"ring stream: {name} must hold integers, not {dtype}")
+        arg.column.bind(arg.pin, endpoint)
+        return arg
+
     arr = np.asarray(values)
-    if arr.dtype == np.bool_ and arr.ndim == 1:
-        if not arr.flags.c_contiguous:
-            arr = np.ascontiguousarray(arr)
-            _p5_bytes_in += arr.nbytes
-        return arr.view(np.uint8)
-    arr = _integers("graph column", arr, 1)
-    if arr.dtype in _P5_IN_PLACE and arr.flags.c_contiguous:
-        return arr
-    out = np.ascontiguousarray(arr, dtype=np.int64)
-    _p5_bytes_in += out.nbytes
-    return out
-
-
-_P5_IN_PLACE = (np.dtype(np.int64), np.dtype(np.int32), np.dtype(np.uint8))
+    boolean = arr.dtype == np.bool_
+    if arr.ndim != 1 or (arr.size and arr.dtype.kind not in "iu" and (endpoint or not boolean)):
+        _integers(name, arr, 1)
+    if not arr.size:
+        # Empty foreign dtypes can still refuse the historical unsafe cast.
+        if arr.dtype.kind not in "iub":
+            np.ascontiguousarray(arr, dtype=np.int64)
+        return arg
+    PyObject_GetBuffer(arr, &arg.buffer, PyBUF_STRIDES)
+    arg.acquired = True
+    source.data = <const unsigned char*>arg.buffer.buf
+    source.count = arg.buffer.shape[0]
+    source.stride = arg.buffer.strides[0]
+    source.width = arr.itemsize
+    source.is_unsigned = arr.dtype.kind == "u"
+    source.swapped = not arr.dtype.isnative
+    arg.column.bind(source, boolean, endpoint)
+    if arg.column.contiguous.data != source.data:
+        PyBuffer_Release(&arg.buffer)
+        arg.acquired = False
+    return arg
 
 
 cdef P5View _p5_column(values, list hold) except *:
-    """A read-only view of one input column IN PLACE, at its own width (int32 stays int32).
-
-    ``hold`` keeps the array alive for the compiled call. 1.2.0's numpy bodies
-    read their arrays in place; this binding had copied each into a vector
-    (int32 widened to int64) and copied every answer back.
-    """
-    cdef const int64_t[::1] wide
-    cdef const int32_t[::1] narrow
-    cdef const uint8_t[::1] bits
+    """Keep the admitted storage alive until the compiled call returns."""
     if values is None:
         return P5View()
-    arr = _p5_array(values)
-    if arr.shape[0] == 0:
-        return P5View()
-    hold.append(arr)
-    if arr.dtype == np.int32:
-        narrow = arr
-        return P5View(&narrow[0], <size_t>narrow.shape[0])
-    if arr.dtype == np.uint8:
-        bits = arr
-        return P5View(&bits[0], <size_t>bits.shape[0])
-    wide = arr
-    return P5View(&wide[0], <size_t>wide.shape[0])
+    cdef _P5Input arg = _p5_array(values)
+    hold.append(arg)
+    return arg.column.view
 
 
 cdef P5View _p5_of(vector[int64_t]& values):
@@ -154,57 +83,73 @@ cdef P5View _p5_of(vector[int64_t]& values):
 
 
 cdef vector[int64_t] _p5_copy(values) except *:
-    """One column COPIED into a native vector, for a struct member the kernels own (counted)."""
-    global _p5_bytes_in
-    cdef vector[int64_t] out
-    cdef P5View view
+    """Copy the admitted column into independently owned kernel storage."""
     cdef list hold = []
-    cdef size_t i
-    view = _p5_column(values, hold)
-    out.resize(view.size())
-    for i in range(view.size()):
-        out[i] = view[i]
-    _p5_bytes_in += view.size() * sizeof(int64_t)
+    cdef P5View view = _p5_column(values, hold)
+    return copy_column(view)
+
+
+cdef object _p5_result(const TypedSpan& span, bint retain):
+    cdef _PinnedColumn result = pinned_column_v1(None, span)
+    return result if retain else result.export()
+
+
+cdef object _p5_take(vector[int64_t]& values, bint retain=False):
+    """Move a result into its native owner and export at the array boundary."""
+    if values.empty():
+        return numpy_column_v1(None, take_column(values)) if retain else np.empty(0, dtype=np.int64)
+    return _p5_result(take_column(values), retain)
+
+
+cdef object _p5_take_as(vector[int64_t]& values, dtype, bint retain=False):
+    """Cast coordinates or flags in one pass into the requested output."""
+    dtype = np.dtype(dtype)
+    if dtype == np.int64:
+        return _p5_take(values, retain)
+    cdef TypedSpan narrow
+    if retain and dtype == np.int32:
+        narrow = take_as(values, ColumnKind.Int32)
+        count_output_bytes(narrow.length() * narrow.width())
+        return _p5_result(narrow, True)
+    if values.empty() or dtype.kind not in "iub":
+        # Empty streams may request any NumPy export dtype.
+        out = _p5_take(values).astype(dtype)
+        count_output_bytes(out.nbytes)
+        return out
+    out = np.ndarray((values.size(),), dtype=dtype)
+    cdef Py_buffer target
+    cdef bint boolean = dtype.kind == "b", swapped = not dtype.isnative
+    cdef size_t width = dtype.itemsize
+    PyObject_GetBuffer(out, &target, PyBUF_WRITABLE)
+    try:
+        if <size_t>target.len // width < values.size():
+            raise IndexError("Out of bounds on buffer access (axis 0)")
+        with nogil:
+            if boolean:
+                export_mask(values, <uint8_t*>target.buf)
+            else:
+                export_integer(values, target.buf, width, swapped)
+    finally:
+        PyBuffer_Release(&target)
+    stream_release64(values)
     return out
 
 
-cdef class _P5Owned:
-    """A native answer column, owned; numpy views it in place."""
-    cdef vector[int64_t] values
-    cdef vector[uint8_t] flags
+cdef object _p5_take_mask(vector[int64_t]& values, bint retain):
+    if retain:
+        return _p5_result(take_mask(values), True)
+    return _p5_take_as(values, bool)
 
 
-cdef object _p5_take(vector[int64_t]& values):
-    """One native answer as a numpy array over its own buffer: no copy back (the vector moves into the owner)."""
-    if values.size() == 0:
-        return np.empty(0, dtype=np.int64)
-    cdef _P5Owned owner = _P5Owned.__new__(_P5Owned)
-    owner.values.swap(values)
-    return _p5_buffer_view(owner, owner.values.data(), owner.values.size(), 8, b"q")
-
-
-cdef object _p5_take_as(vector[int64_t]& values, dtype):
-    """One native answer narrowed to ``dtype`` (bool flags, int32 coordinates): a copy back, counted."""
-    global _p5_bytes_out
-    arr = _p5_take(values)
-    if arr.dtype == np.dtype(dtype):
-        return arr
-    out = arr.astype(dtype)
-    _p5_bytes_out += out.nbytes
-    return out
-
-
-cdef object _p5_take_flags(vector[uint8_t]& flags):
-    """One native flag column as a numpy bool array over its own buffer (no copy back)."""
-    if flags.size() == 0:
+cdef object _p5_take_flags(vector[uint8_t]& flags, bint retain=False):
+    """Move a byte mask and expose it with the boolean column kind."""
+    if not retain and flags.empty():
         return np.empty(0, dtype=bool)
-    cdef _P5Owned owner = _P5Owned.__new__(_P5Owned)
-    owner.flags.swap(flags)
-    return _p5_buffer_view(owner, owner.flags.data(), owner.flags.size(), 1, b"?")
+    return _p5_result(take_flags(flags), retain)
 
 
 def port_p5_components(a, b, int64_t nodes, int64_t offset_b=0,
-                       bint active_only=False, bint dense=True, int threads=0):
+                       bint active_only=False, bint dense=True, int threads=0, *, bint _retain=False):
     """Label an edge list with the net join's union-find.
 
     Returns
@@ -214,21 +159,29 @@ def port_p5_components(a, b, int64_t nodes, int64_t offset_b=0,
     """
     if nodes < 0:
         raise ValueError("components: negative node count")
-    cdef const int64_t[::1] av = np.ascontiguousarray(_integers("a", a, 1), dtype=np.int64)
-    cdef const int64_t[::1] bv = np.ascontiguousarray(_integers("b", b, 1), dtype=np.int64)
-    if av.shape[0] != bv.shape[0]:
+    cdef _P5Input av = _p5_array(a, "a", True), bv = _p5_array(b, "b", True)
+    if av.column.view.size() != bv.column.view.size():
         raise ValueError("components: endpoint column lengths differ")
-    out = np.empty(nodes, dtype=np.int64)
-    cdef int64_t[::1] dest = out
+    cdef int64_t[::1] dest
+    cdef int64_t* data = NULL
+    cdef TypedSpan labels
+    if _retain:
+        labels = component_labels(nodes, data)
+    else:
+        out = np.empty(nodes, dtype=np.int64)
+        dest = out
+        if dest.shape[0] < nodes:
+            raise IndexError("Out of bounds on buffer access (axis 0)")
+        if nodes:
+            data = &dest[0]
     cdef int64_t count
     with nogil:
-        count = p5_edge_components(nodes, &av[0] if av.shape[0] else NULL,
-            &bv[0] if bv.shape[0] else NULL, av.shape[0], offset_b,
-            active_only, dense, threads, &dest[0] if nodes else NULL)
-    return out, count
+        count = p5_components(av.column.view, bv.column.view, nodes, offset_b,
+                              active_only, dense, threads, data)
+    return (numpy_column_v1(None, labels) if _retain else out), count
 
 
-def port_p5_pairs_ptr(a, b, int64_t nodes):
+def port_p5_pairs_ptr(a, b, int64_t nodes, *, bint _retain=False):
     """Validate and cast sorted pairs to CSR offsets.
 
     Returns
@@ -241,10 +194,10 @@ def port_p5_pairs_ptr(a, b, int64_t nodes):
     cdef vector[int64_t] out
     with nogil:
         out = p5_pairs_ptr(av, bv, nodes)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_group_csr(labels, int64_t groups):
+def port_p5_group_csr(labels, int64_t groups, *, bint _retain=False):
     """Stable counting sort of nodes by label.
 
     Returns
@@ -257,10 +210,10 @@ def port_p5_group_csr(labels, int64_t groups):
     cdef vector[int64_t] ptr, members
     with nogil:
         p5_group_csr(lv, groups, ptr, members)
-    return _p5_take(ptr), _p5_take(members)
+    return _p5_take(ptr, _retain), _p5_take(members, _retain)
 
 
-def port_p5_segment(ptr, values, bint maximum=False, int64_t fill=9223372036854775807):
+def port_p5_segment(ptr, values, bint maximum=False, int64_t fill=9223372036854775807, *, bint _retain=False):
     """Reduce a whole column by CSR segments.
 
     Returns
@@ -273,10 +226,10 @@ def port_p5_segment(ptr, values, bint maximum=False, int64_t fill=92233720368547
     cdef vector[int64_t] out
     with nogil:
         out = p5_segment(pv, vv, maximum, fill)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_dominators(parent, child, level, int64_t root):
+def port_p5_dominators(parent, child, level, int64_t root, *, bint _retain=False):
     """Build the immediate dominator tree of a placement DAG.
 
     Returns
@@ -290,10 +243,10 @@ def port_p5_dominators(parent, child, level, int64_t root):
     cdef vector[int64_t] idom, depth
     with nogil:
         p5_dominators(pv, cv, lv, root, idom, depth)
-    return _p5_take(idom), _p5_take(depth)
+    return _p5_take(idom, _retain), _p5_take(depth, _retain)
 
 
-def port_p5_lca(a, b, idom, depth):
+def port_p5_lca(a, b, idom, depth, *, bint _retain=False):
     """Find common dominators for entire columns of cell pairs.
 
     Returns
@@ -307,10 +260,10 @@ def port_p5_lca(a, b, idom, depth):
     cdef vector[int64_t] out
     with nogil:
         out = p5_lca(av, bv, iv, dv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_group_dominators(ptr, cells, idom, depth):
+def port_p5_group_dominators(ptr, cells, idom, depth, *, bint _retain=False):
     """Reduce each member group to its common dominator.
 
     Returns
@@ -324,10 +277,10 @@ def port_p5_group_dominators(ptr, cells, idom, depth):
     cdef vector[int64_t] out
     with nogil:
         out = p5_group_dominators(pv, cv, iv, dv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_combine_dominators(gid, cells, int64_t groups, idom, depth):
+def port_p5_combine_dominators(gid, cells, int64_t groups, idom, depth, *, bint _retain=False):
     """Fold additional cell constraints into group dominators.
 
     Returns
@@ -341,12 +294,12 @@ def port_p5_combine_dominators(gid, cells, int64_t groups, idom, depth):
     cdef vector[int64_t] out
     with nogil:
         out = p5_combine_dominators(gv, cv, groups, iv, dv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
 def port_p5_interaction_groups(a, b, int64_t nodes, level=None, cell=None,
                                top=None, cell_level=None, idom=None, depth=None,
-                               int threads=0):
+                               int threads=0, *, bint _retain=False):
     """Build the complete interaction partition in one compiled call.
 
     Returns
@@ -365,14 +318,15 @@ def port_p5_interaction_groups(a, b, int64_t nodes, level=None, cell=None,
     with nogil:
         out = p5_interaction_groups(av, bv, nodes, lv, cv, top_id, clv, iv, dv,
                                      hl, hc, hcl, threads)
-    return {"indptr": _p5_take(out.indptr), "indices": b,
-            "group_ptr": _p5_take(out.ptr), "members": _p5_take(out.members),
-            "group_of": _p5_take(out.labels),
-            "top_cell": _p5_take(out.top_cell) if hc else None,
-            "top_level": _p5_take(out.top_level) if hl or (hc and hcl) else None}
+    return {"indptr": _p5_take(out.indptr, _retain),
+            "indices": _p5_take(out.indices, True) if _retain else b,
+            "group_ptr": _p5_take(out.ptr, _retain), "members": _p5_take(out.members, _retain),
+            "group_of": _p5_take(out.labels, _retain),
+            "top_cell": _p5_take(out.top_cell, _retain) if hc else None,
+            "top_level": _p5_take(out.top_level, _retain) if hl or (hc and hcl) else None}
 
 
-def port_p5_sparse_graph(row, col, int64_t nodes):
+def port_p5_sparse_graph(row, col, int64_t nodes, *, bint _retain=False):
     """Build a duplicate-counting CSR in C++.
 
     Returns
@@ -385,10 +339,10 @@ def port_p5_sparse_graph(row, col, int64_t nodes):
     cdef P5SparseGraph out
     with nogil:
         out = p5_sparse_graph(rv, cv, nodes)
-    return _p5_take(out.ptr), _p5_take(out.indices), _p5_take(out.data)
+    return _p5_take(out.ptr, _retain), _p5_take(out.indices, _retain), _p5_take(out.data, _retain)
 
 
-def port_p5_graph_depth(child, parent, int64_t nodes, roots):
+def port_p5_graph_depth(child, parent, int64_t nodes, roots, *, bint _retain=False):
     """Breadth-first hierarchy depths from selected tops.
 
     Returns
@@ -402,10 +356,10 @@ def port_p5_graph_depth(child, parent, int64_t nodes, roots):
     cdef vector[int64_t] out
     with nogil:
         out = p5_graph_depth(cv, pv, nodes, rv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_ring_starts(sizes):
+def port_p5_ring_starts(sizes, *, bint _retain=False):
     """Compute checked ring offsets in C++.
 
     Returns
@@ -418,10 +372,10 @@ def port_p5_ring_starts(sizes):
     cdef vector[int64_t] out
     with nogil:
         out = p5_ring_starts(sv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_take_rings(x, y, sizes, ids, int threads=0):
+def port_p5_take_rings(x, y, sizes, ids, int threads=0, *, bint _retain=False):
     """Gather whole rings in the supplied row order.
 
     Returns
@@ -435,10 +389,10 @@ def port_p5_take_rings(x, y, sizes, ids, int threads=0):
     cdef P5Rings out
     with nogil:
         out = p5_take_rings(xv, yv, sv, iv, threads)
-    return _p5_take(out.x), _p5_take(out.y), _p5_take(out.sizes)
+    return _p5_take(out.x, _retain), _p5_take(out.y, _retain), _p5_take(out.sizes, _retain)
 
 
-def port_p5_ring_areas(x, y, sizes, int threads=0):
+def port_p5_ring_areas(x, y, sizes, int threads=0, *, bint _retain=False):
     """Measure ring areas with exact wide integer products.
 
     Returns
@@ -452,10 +406,10 @@ def port_p5_ring_areas(x, y, sizes, int threads=0):
     cdef vector[int64_t] out
     with nogil:
         out = p5_ring_areas(xv, yv, sv, threads)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_rows_and_forks(labels, source, int64_t rows, bint force=False):
+def port_p5_rows_and_forks(labels, source, int64_t rows, bint force=False, *, bint _retain=False):
     """Map copy labels to stored rows and detect torn rows.
 
     Returns
@@ -469,10 +423,10 @@ def port_p5_rows_and_forks(labels, source, int64_t rows, bint force=False):
     cdef vector[uint8_t] split
     with nogil:
         out = p5_rows_and_forks(lv, sv, rows, force, split)
-    return _p5_take(out), _p5_take_flags(split)
+    return _p5_take(out, _retain), _p5_take_flags(split, _retain)
 
 
-def port_p5_first_ring_order(roots, new_roots, int64_t groups):
+def port_p5_first_ring_order(roots, new_roots, int64_t groups, *, bint _retain=False):
     """Number merged components by first global ring.
 
     Returns
@@ -485,31 +439,7 @@ def port_p5_first_ring_order(roots, new_roots, int64_t groups):
     cdef vector[int64_t] out
     with nogil:
         out = p5_first_ring_order(rv, nv, groups)
-    return _p5_take(out)
-
-
-cdef extern from "port/p5/antenna.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5Fraction "davinci::port::p5::Fraction":
-        string numerator, denominator
-        double value
-    cdef cppclass P5Operand "davinci::port::p5::Operand":
-        vector[int64_t] area, perimeter
-        P5Fraction af, pf
-    cdef cppclass P5Diode "davinci::port::p5::Diode":
-        vector[int64_t] area
-        P5Fraction factor
-    cdef cppclass P5ValueColumn "davinci::port::p5::ValueColumn":
-        string name
-        vector[double] values
-        vector[string] text
-        vector[int64_t] present
-        cppbool textual
-    vector[int64_t] p5_antenna_verdict "davinci::port::p5::antenna_verdict"(
-        const P5Fraction&, const P5Operand&, const P5Operand&,
-        const vector[P5Diode]&, int64_t, int) except + nogil
-    vector[P5ValueColumn] p5_antenna_values "davinci::port::p5::antenna_values"(
-        const P5Fraction&, const P5Operand&, const P5Operand&,
-        const vector[P5Diode]&, int64_t, P5View, cppbool) except + nogil
+    return _p5_take(out, _retain)
 
 
 cdef P5Fraction _p5_fraction(value):
@@ -538,11 +468,11 @@ cdef vector[P5Diode] _p5_diodes(specs):
     for area, factor in specs:  # loop-ok: argument specs
         diode.area = _p5_copy(area)
         diode.factor = _p5_fraction(factor)
-        out.push_back(diode)
+        out.push_back(move(diode))
     return out
 
 
-def port_p5_antenna_verdict(ratio, gate, metal, diodes, int64_t dbu, int threads=0):
+def port_p5_antenna_verdict(ratio, gate, metal, diodes, int64_t dbu, int threads=0, *, bint _retain=False):
     """Decide a whole antenna column using exact rational integers in C++.
 
     Returns
@@ -556,7 +486,61 @@ def port_p5_antenna_verdict(ratio, gate, metal, diodes, int64_t dbu, int threads
     cdef vector[int64_t] out
     with nogil:
         out = p5_antenna_verdict(r, g, m, d, dbu, threads)
-    return _p5_take_as(out, bool)
+    return _p5_take_mask(out, _retain)
+
+
+cdef vector[P5ValueColumn] _p5_antenna_columns(ratio, gate, metal, diodes, int64_t dbu, selected) except *:
+    cdef P5Fraction r = _p5_fraction(ratio)
+    cdef P5Operand g = _p5_operand(gate), m = _p5_operand(metal)
+    cdef vector[P5Diode] d = _p5_diodes(diodes)
+    cdef list hold = []
+    cdef P5View ids = _p5_column(selected, hold)
+    cdef bint has_selected = selected is not None
+    cdef vector[P5ValueColumn] out
+    with nogil:
+        out = p5_antenna_values(r, g, m, d, dbu, ids, has_selected)
+    return out
+
+
+cdef class _P5AntennaTable:
+    def properties(self, net, keys=None):
+        """Write the final per-ring columns directly into the result's native store."""
+        from davinci._port_p5_cmds import host
+        cdef NumericProps out = P2Props(len(net))
+        cdef list hold
+        cdef P5View rows, mask, lookup
+        cdef vector[int64_t] positions
+        cdef size_t i, slot
+        for i in range(self.columns.size()):  # loop-ok: property columns
+            hold = []
+            rows = _p5_column(host(net), hold)
+            lookup = _p5_column(host(keys), hold)
+            mask = _p5_column(self.masks[i], hold)
+            if keys is not None:
+                positions = p5_lookup_keys(lookup, rows)
+            else:
+                positions = rows.widened()
+            rows = _p5_of(positions)
+            check_property_rows(rows, mask.size())
+            if rows.size() != <size_t>out.size:
+                raise ValueError("a property column has one value per row")
+            name = self.columns[i].name.decode("utf-8")
+            slot = out._allocate_slot(name, self.columns[i].textual)
+            if self.columns[i].textual:
+                property_text(self.columns[i].text, mask, rows,
+                              out._store.text[slot], out._store.present[slot])
+            else:
+                out._store.numbers[slot].resize(rows.size())
+                property_numbers(self.columns[i].values.data(), mask, rows, out._store.numbers[slot].data())
+        return out
+
+
+def _p5_antenna_table(ratio, gate, metal, diodes, int64_t dbu):
+    """Hold generated numbers and UTF-8 until the result's ring IDs are available."""
+    cdef _P5AntennaTable table = _P5AntennaTable.__new__(_P5AntennaTable)
+    table.columns = _p5_antenna_columns(ratio, gate, metal, diodes, dbu, None)
+    table.masks = [_p5_take_mask(table.columns[i].present, True) for i in range(table.columns.size())]
+    return table
 
 
 def port_p5_antenna_values(ratio, gate, metal, diodes, int64_t dbu, selected=None):
@@ -567,48 +551,23 @@ def port_p5_antenna_values(ratio, gate, metal, diodes, int64_t dbu, selected=Non
     dict
         Property names to value and presence columns.
     """
-    cdef P5Fraction r = _p5_fraction(ratio)
-    cdef P5Operand g = _p5_operand(gate), m = _p5_operand(metal)
-    cdef vector[P5Diode] d = _p5_diodes(diodes)
-    cdef list hold = []  # the input arrays, alive for the compiled call
-    cdef P5View ids = _p5_column(selected, hold)
-    cdef bint has_selected = selected is not None
-    cdef vector[P5ValueColumn] out
-    cdef size_t i, j
-    cdef double[::1] numeric
-    with nogil:
-        out = p5_antenna_values(r, g, m, d, dbu, ids, has_selected)
+    cdef vector[P5ValueColumn] out = _p5_antenna_columns(ratio, gate, metal, diodes, dbu, selected)
+    cdef size_t i
+    cdef P5Value text
     result = {}
     for i in range(out.size()):  # loop-ok: property columns
         if out[i].textual:
-            column = np.empty(out[i].text.size(), dtype=object)
-            for j in range(out[i].text.size()):
-                column[j] = out[i].text[j].decode("utf-8")
+            text.textual = True
+            text.strings.swap(out[i].text)
+            column = _p5_value_array(text)
         else:
-            column = np.empty(out[i].values.size(), dtype=np.float64)
-            numeric = column
-            for j in range(out[i].values.size()):
-                numeric[j] = out[i].values[j]
+            column = _copy_double(out[i].values)
         result[out[i].name.decode("utf-8")] = (column, _p5_take_as(out[i].present, bool))
     return result
 
 
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5ExtensionResult "davinci::port::p5::ExtensionResult":
-        vector[int64_t] labels, remap
-        int64_t groups
-    P5ExtensionResult p5_extend_components "davinci::port::p5::extend_components"(
-        P5View, P5View, int64_t,
-        P5View, P5View, P5View,
-        P5View, int) except + nogil
-    vector[int64_t] p5_sparse_rows "davinci::port::p5::sparse_rows"(const P5SparseGraph&) except + nogil
-    vector[int64_t] p5_sparse_dense "davinci::port::p5::sparse_dense"(const P5SparseGraph&, int64_t) except + nogil
-    P5SparseGraph p5_sparse_compare "davinci::port::p5::sparse_compare"(
-        const P5SparseGraph&, const P5SparseGraph&) except + nogil
-
-
 def port_p5_extend_components(old_dense, old_bounds, int64_t old_nets, sub,
-                               sub_layers, sub_starts, new_counts, int threads=0):
+                               sub_layers, sub_starts, new_counts, int threads=0, *, bint _retain=False):
     """Extend a stack's component labels without Python graph operations.
 
     Returns
@@ -623,7 +582,17 @@ def port_p5_extend_components(old_dense, old_bounds, int64_t old_nets, sub,
     cdef P5ExtensionResult out
     with nogil:
         out = p5_extend_components(od, ob, old_nets, sv, sl, ss, nc, threads)
-    return _p5_take(out.labels), _p5_take(out.remap), out.groups
+    return _p5_take(out.labels, _retain), _p5_take(out.remap, _retain), out.groups
+
+
+cdef P5View _p5_graph_endpoint(object value, list hold, CheckedView* pin) except *:
+    if not isinstance(value, _PinnedColumn):
+        return _p5_column(value, hold)
+    cdef _PinnedColumn endpoint = value
+    pin[0] = endpoint.span.view(ColumnKind.Int64, sizeof(int64_t), 0, endpoint.span.length())
+    if pin[0].stride != 1:
+        raise ValueError("Buffer not C contiguous.")
+    return P5View(<const int64_t*>pin[0].data, pin[0].length)
 
 
 cdef class PortP5CellGraph:
@@ -636,15 +605,24 @@ cdef class PortP5CellGraph:
     nodes : int
         Cell count.
     """
-    cdef P5SparseGraph _graph
-    cdef int64_t _nodes
+
+    def __cinit__(self):
+        self._graph = make_shared[P5SparseGraph]()
 
     def __init__(self, row, col, int64_t nodes):
         cdef list hold = []  # the input arrays, alive for the compiled call
-        cdef P5View rv = _p5_column(row, hold), cv = _p5_column(col, hold)
+        cdef CheckedView row_pin, col_pin
+        cdef P5View rv = _p5_graph_endpoint(row, hold, &row_pin)
+        cdef P5View cv = _p5_graph_endpoint(col, hold, &col_pin)
+        cdef shared_ptr[P5SparseGraph] graph
+        try:
+            with nogil:
+                graph = hold_graph(p5_sparse_graph(rv, cv, nodes))
+        except:
+            self._nodes = nodes
+            raise
         self._nodes = nodes
-        with nogil:
-            self._graph = p5_sparse_graph(rv, cv, nodes)
+        self._graph = move(graph)
 
     @property
     def shape(self):
@@ -656,63 +634,55 @@ cdef class PortP5CellGraph:
 
     @property
     def nnz(self):
-        return self._graph.indices.size()
+        return self._graph.get().indices.size()
 
     @property
     def indptr(self):
-        return _p5_buffer_view(self, self._graph.ptr.data(), self._graph.ptr.size(), 8, b"q")
+        return _p5_result(graph_span(self._graph, self._graph.get().ptr), False)
 
     @property
     def indices(self):
-        return _p5_buffer_view(self, self._graph.indices.data(), self._graph.indices.size(), 8, b"q")
+        return _p5_result(graph_span(self._graph, self._graph.get().indices), False)
 
     @property
     def data(self):
-        return _p5_buffer_view(self, self._graph.data.data(), self._graph.data.size(), 8, b"q")
+        return _p5_result(graph_span(self._graph, self._graph.get().data), False)
 
     def toarray(self):
+        cdef shared_ptr[P5SparseGraph] graph = self._graph
+        cdef int64_t nodes = self._nodes
         cdef vector[int64_t] values
         with nogil:
-            values = p5_sparse_dense(self._graph, self._nodes)
-        return _p5_take(values).reshape(self._nodes, self._nodes)
+            values = p5_sparse_dense(graph.get()[0], nodes)
+        return _p5_take(values).reshape(nodes, nodes)
 
     def tocsr(self):
         return self
 
     def tocoo(self):
         from types import SimpleNamespace
+        cdef shared_ptr[P5SparseGraph] graph = self._graph
+        cdef int64_t nodes = self._nodes
         cdef vector[int64_t] rows
         with nogil:
-            rows = p5_sparse_rows(self._graph)
-        return SimpleNamespace(row=_p5_take(rows), col=self.indices, data=self.data,
-                               nnz=self.nnz, shape=self.shape, dtype=self.dtype)
+            rows = p5_sparse_rows(graph.get()[0])
+        if type(self) is not PortP5CellGraph:
+            return SimpleNamespace(row=_p5_take(rows), col=self.indices, data=self.data,
+                                   nnz=self.nnz, shape=self.shape, dtype=self.dtype)
+        return SimpleNamespace(row=_p5_take(rows),
+                               col=_p5_result(graph_span(graph, graph.get().indices), False),
+                               data=_p5_result(graph_span(graph, graph.get().data), False),
+                               nnz=graph.get().indices.size(), shape=(nodes, nodes), dtype=self.dtype)
 
     def __ne__(self, PortP5CellGraph other):
         cdef PortP5CellGraph out = PortP5CellGraph.__new__(PortP5CellGraph)
+        if other is None:
+            return NotImplemented
+        cdef shared_ptr[P5SparseGraph] left = self._graph, right = other._graph
         out._nodes = self._nodes
         with nogil:
-            out._graph = p5_sparse_compare(self._graph, other._graph)
+            out._graph = hold_graph(p5_sparse_compare(left.get()[0], right.get()[0]))
         return out
-
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5NetGeometry "davinci::port::p5::NetGeometry":
-        P5Rings rings
-        vector[int64_t] net, area, boundary
-    P5NetGeometry p5_net_geometry "davinci::port::p5::net_geometry"(
-        P5View, P5View, P5View,
-        P5View, int64_t, cppbool, cppbool, int) except + nogil
-    P5NetGeometry p5_net_geometry_of "davinci::port::p5::net_geometry_of"(
-        P5View, P5View, P5View,
-        P5View, int64_t, P5View, cppbool, cppbool, int) except + nogil
-    vector[int64_t] p5_gather "davinci::port::p5::gather"(
-        P5View, P5View) except + nogil
-    vector[int64_t] p5_net_remap "davinci::port::p5::net_remap"(
-        int64_t, const vector[vector[int64_t]]&, int) except + nogil
-    vector[int64_t] p5_nonzero "davinci::port::p5::nonzero"(P5View) except + nogil
-    vector[int64_t] p5_ring_order "davinci::port::p5::ring_order"(
-        P5View, P5View, P5View,
-        P5View) except + nogil
 
 
 def port_p5_net_geometry(x, y, sizes, net, int64_t nets, bint perimeter=True,
@@ -748,7 +718,7 @@ def port_p5_net_geometry(x, y, sizes, net, int64_t nets, bint perimeter=True,
             _p5_take(out.net), _p5_take(out.area), _p5_take(out.boundary))
 
 
-def port_p5_gather(values, indices):
+def port_p5_gather(values, indices, *, bint _retain=False):
     """Gather an integer column in C++.
 
     Returns
@@ -761,10 +731,10 @@ def port_p5_gather(values, indices):
     cdef vector[int64_t] out
     with nogil:
         out = p5_gather(vv, iv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_net_remap(int64_t nets, groups, int threads=0):
+def port_p5_net_remap(int64_t nets, groups, int threads=0, *, bint _retain=False):
     """Join declared net-id groups to their smallest roots.
 
     Returns
@@ -772,16 +742,19 @@ def port_p5_net_remap(int64_t nets, groups, int threads=0):
     array
         Root per original net id.
     """
-    cdef vector[vector[int64_t]] gv
+    cdef NetGroups admitted
+    cdef list hold = []
     cdef vector[int64_t] out
     for group in groups:  # loop-ok: declarations
-        gv.push_back(_p5_copy(group))
+        admitted.begin_group()
+        admitted.append(_p5_column(group, hold))
+        hold.clear()
     with nogil:
-        out = p5_net_remap(nets, gv, threads)
-    return _p5_take(out)
+        out = admitted.remap(nets, threads)
+    return _p5_take(out, _retain)
 
 
-def port_p5_nonzero(values):
+def port_p5_nonzero(values, *, bint _retain=False):
     """Select nonzero rows of a compiled result column.
 
     Returns
@@ -794,10 +767,10 @@ def port_p5_nonzero(values):
     cdef vector[int64_t] out
     with nogil:
         out = p5_nonzero(vv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_ring_order(x, y, sizes, frame):
+def port_p5_ring_order(x, y, sizes, frame, *, bint _retain=False):
     """Sort ring rows by frame and bounding box in C++.
 
     Returns
@@ -811,15 +784,10 @@ def port_p5_ring_order(x, y, sizes, frame):
     cdef vector[int64_t] out
     with nogil:
         out = p5_ring_order(xv, yv, sv, fv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    vector[int64_t] p5_net_remap_columns "davinci::port::p5::net_remap_columns"(
-        int64_t, const vector[vector[vector[int64_t]]]&, int) except + nogil
-
-
-def port_p5_join_columns(int64_t nets, groups, int threads=0):
+def port_p5_join_columns(int64_t nets, groups, int threads=0, *, bint _retain=False):
     """Join global declarations over whole layer columns.
 
     Returns
@@ -827,50 +795,23 @@ def port_p5_join_columns(int64_t nets, groups, int threads=0):
     array
         Root per original net id.
     """
-    cdef vector[vector[vector[int64_t]]] gv
-    cdef vector[vector[int64_t]] columns
+    cdef NetGroups admitted
+    cdef list hold = []
     cdef vector[int64_t] out
     for group in groups:  # loop-ok: declarations
-        columns.clear()
-        for column in group:  # loop-ok: layers
-            columns.push_back(_p5_copy(column))
-        gv.push_back(columns)
+        admitted.begin_group()
+        for column in group:  # loop-ok: layer columns
+            admitted.append(_p5_column(column, hold))
+            hold.clear()
     with nogil:
-        out = p5_net_remap_columns(nets, gv, threads)
-    return _p5_take(out)
+        out = admitted.remap(nets, threads)
+    return _p5_take(out, _retain)
 
 
 from libcpp.map cimport map as cppmap
 
-cdef extern from "port/p5/expression.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5Expr "davinci::port::p5::Expr":
-        string kind, text
-        double number
-        vector[P5Expr] children
-    cdef cppclass P5Value "davinci::port::p5::Value":
-        vector[double] numbers
-        vector[string] strings
-        cppbool textual, object_kind
-        vector[int64_t] string_mask
-    cdef cppclass P5NetMeasure "davinci::port::p5::NetMeasure":
-        string name
-        vector[int64_t] area, boundary
-    cdef cppclass P5ExpressionResult "davinci::port::p5::ExpressionResult":
-        cppmap[string, P5Value] written
-        vector[int64_t] skipped
-    P5ExpressionResult p5_evaluate_nets "davinci::port::p5::evaluate_nets"(
-        const P5Expr&, P5View, P5View,
-        P5View, const vector[P5NetMeasure]&, int64_t,
-        const cppmap[string, P5Value]&) except + nogil
-    vector[int64_t] p5_lookup_keys "davinci::port::p5::lookup_keys"(
-        P5View, P5View) except + nogil
-    cppbool p5_same_rings "davinci::port::p5::same_rings"(
-        P5View, P5View, P5View,
-        P5View, P5View, P5View) except + nogil
 
-
-cdef P5Expr _p5_expr(node):
-    cdef P5Expr out
+cdef void _p5_expr(node, P5Expr& out) except *:
     kind = node[0]
     out.kind = kind.encode("utf-8")
     children = ()
@@ -891,50 +832,92 @@ cdef P5Expr _p5_expr(node):
     else:
         raise ValueError("expression: unsupported syntax node")
     for child in children:  # loop-ok: syntax nodes
-        out.children.push_back(_p5_expr(child))
-    return out
+        _p5_expr(child, out.append())
+
+
+cdef void _p5_real_pin(_PinnedColumn token, CheckedView& pin, P8Column& source) except *:
+    pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+    source.data = pin.data
+    source.size = pin.length
+    source.stride = pin.stride * <ptrdiff_t>pin.width
+    source.type = _pin_buffer_types[<int>pin.kind]
 
 
 cdef P5Value _p5_value(value):
     cdef P5Value out
+    cdef CheckedView pin
+    cdef P8Column source
     cdef const double[::1] numeric
-    cdef size_t i
+    cdef list hold = []
     if isinstance(value, str):
         out.textual = True
         out.strings.push_back(value.encode("utf-8"))
+        return out
+    if isinstance(value, _PinnedColumn):
+        _p5_real_pin(value, pin, source)
     else:
         arr = np.asarray(value)
         if arr.ndim > 1:
             raise ValueError("expression variable must be scalar or one-dimensional")
-        numeric = np.ascontiguousarray(arr, dtype=np.float64).reshape(-1)
-        out.numbers.resize(numeric.shape[0])
-        for i in range(out.numbers.size()):
-            out.numbers[i] = numeric[i]
+        if arr.ndim == 1 and arr.dtype.isnative and arr.dtype.name in _P8_TYPES:
+            source = _p8_column(arr, hold)
+        else:
+            numeric = np.ascontiguousarray(arr, dtype=np.float64).reshape(-1)
+            prepare_numbers(&numeric[0] if numeric.shape[0] else NULL, NULL, numeric.shape[0], out.numbers)
+            return out
+    # Snapshot borrowed inputs before admitting the next variable.
+    import_variable(source, out)
     return out
 
 
 cdef object _p5_value_array(const P5Value& value):
-    cdef size_t i
-    cdef double[::1] numeric
-    if value.object_kind:
-        out = np.empty(value.numbers.size(), dtype=object)
-        for i in range(value.numbers.size()):
-            out[i] = (value.strings[i].decode("utf-8") if value.string_mask[i] else value.numbers[i])
-        return out
-    if value.textual:
-        out = np.empty(value.strings.size(), dtype=object)
-        for i in range(value.strings.size()):
-            out[i] = value.strings[i].decode("utf-8")
-    else:
+    cdef double[::1] dest
+    if not (value.object_kind or value.textual):
         out = np.empty(value.numbers.size(), dtype=np.float64)
-        numeric = out
-        for i in range(value.numbers.size()):
-            numeric[i] = value.numbers[i]
+        dest = out
+        if <size_t>dest.shape[0] < value.numbers.size():
+            raise IndexError("Out of bounds on buffer access (axis 0)")
+        if not value.numbers.empty():
+            memcpy(&dest[0], value.numbers.data(), value.numbers.size() * sizeof(double))
+        return out
+    out = np.empty(value.strings.size(), dtype=object)
+    export_expression_objects(value, out, type(out) is np.ndarray)
     return out
 
 
+cdef class _P5WrittenColumn:
+    pass
+
+
+def _p5_put_written(store, name, column):
+    """Publish in program order, allowing foreign stores to inspect each array."""
+    cdef NumericProps target
+    cdef _P5WrittenColumn held
+    cdef size_t size
+    if type(column) is not _P5WrittenColumn:
+        return store.put(name, column)
+    held = column
+    if type(store) is not NumericProps and type(store) is not P2Props:
+        return store.put(name, _p5_value_array(held.value))
+    target = store
+    if held.value.object_kind and (target._foreign is not None or type(name) is not str):
+        return store.put(name, _p5_value_array(held.value))
+    size = held.value.strings.size() if held.value.textual else held.value.numbers.size()
+    if size != <size_t>target.size:
+        raise ValueError("a property column has one value per row")
+    cdef vector[double] numbers
+    cdef vector[string] texts
+    cdef vector[uint8_t] valid
+    if not prepare_written(held.value, numbers, texts, valid):
+        raise AttributeError("'float' object has no attribute 'encode'")
+    target._replace_column(name, numbers, texts, valid, held.value.textual or held.value.object_kind)
+
+
+from cython.operator cimport preincrement
+
+
 def port_p5_evaluate_nets(tree, net, area, boundary, secondary, int64_t dbu,
-                          variables=None):
+                          variables=None, *, bint _retain=False, bint _retain_skip=False):
     """Execute a parsed net program over whole compiled columns.
 
     Returns
@@ -942,27 +925,39 @@ def port_p5_evaluate_nets(tree, net, area, boundary, secondary, int64_t dbu,
     tuple
         Written property columns and the skip mask.
     """
-    cdef P5Expr program = _p5_expr(tree)
+    cdef P5Expr program
+    _p5_expr(tree, program)
     cdef list hold = []  # the input arrays, alive for the compiled call
     cdef P5View nv = _p5_column(net, hold), av = _p5_column(area, hold), bv = _p5_column(boundary, hold)
     cdef vector[P5NetMeasure] measures
     cdef P5NetMeasure measure
     cdef cppmap[string, P5Value] params
     cdef P5ExpressionResult out
-    cdef pair[string, P5Value] entry
+    cdef cppmap[string, P5Value].iterator entry
+    cdef P5Value* result
+    cdef _P5WrittenColumn held
     for name, totals in secondary.items():  # loop-ok: secondary layers
         measure.name = str(name).encode("utf-8")
         measure.area = _p5_copy(totals[0])
         measure.boundary = _p5_copy(totals[1])
-        measures.push_back(measure)
+        measures.push_back(move(measure))
     for name, value in (variables or {}).items():  # loop-ok: arguments
         params[str(name).encode("utf-8")] = _p5_value(value)
     with nogil:
         out = p5_evaluate_nets(program, nv, av, bv, measures, dbu, params)
     written = {}
-    for entry in out.written:  # loop-ok: property columns
-        written[entry.first.decode("utf-8")] = _p5_value_array(entry.second)
-    return written, _p5_take_as(out.skipped, bool)
+    entry = out.written.begin()
+    while entry != out.written.end():  # loop-ok: property columns
+        result = &deref(entry).second
+        if _retain and (not (result.textual or result.object_kind) or valid_text(result.strings)):
+            held = _P5WrittenColumn.__new__(_P5WrittenColumn)
+            held.value = move(result[0])
+            value = held
+        else:
+            value = _p5_value_array(result[0])
+        written[deref(entry).first.decode("utf-8")] = value
+        preincrement(entry)
+    return written, _p5_take_mask(out.skipped, _retain_skip)
 
 
 def port_p5_property_rows(column, present, net, keys=None):
@@ -973,41 +968,68 @@ def port_p5_property_rows(column, present, net, keys=None):
     array
         Per-ring numeric or text values, with absent entries blanked.
     """
-    arr = np.asarray(column)
-    cdef list hold = []  # the input arrays, alive for the compiled call
-    cdef P5View ids = _p5_column(net, hold), kv = _p5_column(keys, hold)
+    cdef CheckedView pin
+    cdef P8Column source
+    cdef bint pinned = isinstance(column, _PinnedColumn)
+    if pinned:
+        _p5_real_pin(column, pin, source)
+    else:
+        arr = np.asarray(column)
+    cdef list hold = []
+    cdef _P5Input selection
+    cdef P5View ids
+    if net is not None:
+        selection = _p5_array(net)
+        ids = selection.column.view
+    cdef P5View kv = _p5_column(keys, hold)
     cdef P5View mask = _p5_column(present, hold)
-    cdef size_t i
-    cdef int64_t j
     cdef const double[::1] numeric
+    cdef const double* numbers = NULL
+    cdef P5Value snapshot
     cdef double[::1] dest
-    cdef double absent = float("nan")
     cdef object[:] texts, target
     cdef vector[int64_t] looked
     if keys is not None:
         with nogil:
             looked = p5_lookup_keys(kv, ids)
         ids = _p5_of(looked)
-    if arr.ndim != 1 or arr.shape[0] != mask.size():
+    elif net is not None:
+        selection.column.snapshot()
+        ids = selection.column.view
+    if pinned:
+        if <size_t>source.size != mask.size():
+            raise ValueError("property: value and presence column lengths differ")
+    elif arr.ndim != 1 or arr.shape[0] != mask.size():
         raise ValueError("property: value and presence column lengths differ")
-    for i in range(ids.size()):
-        if ids[i] < 0 or ids[i] >= arr.shape[0]:
-            raise ValueError("property: row index outside value column")
-    if arr.dtype == object or arr.dtype.kind in ("U", "S"):
+    check_property_rows(ids, mask.size())
+    if not pinned and arr.dtype.kind in ("O", "U", "S"):
         texts = np.ascontiguousarray(arr, dtype=object)
         out = np.empty(ids.size(), dtype=object)
         target = out
-        for i in range(ids.size()):
-            j = ids[i]
-            target[i] = texts[j] if mask[j] else None
+        gather_property_objects(texts, mask, ids, target)
     else:
-        numeric = np.ascontiguousarray(arr, dtype=np.float64)
+        if not pinned:
+            if arr.dtype == np.float64 and arr.flags.c_contiguous:
+                # The public conversion borrowed this array across output allocation.
+                numeric = arr
+                numbers = &numeric[0] if numeric.shape[0] else NULL
+            elif arr.dtype.isnative and arr.dtype.name in _P8_TYPES:
+                # Snapshot before the output allocator can run caller code.
+                import_variable(_p8_column(arr, hold), snapshot)
+                numbers = snapshot.numbers.data()
+            else:
+                numeric = np.ascontiguousarray(arr, dtype=np.float64)
+                numbers = &numeric[0] if numeric.shape[0] else NULL
         out = np.empty(ids.size(), dtype=np.float64)
         dest = out
-        with nogil:
-            for i in range(ids.size()):
-                j = ids[i]
-                dest[i] = numeric[j] if mask[j] else absent
+        if <size_t>dest.shape[0] < ids.size():
+            raise IndexError("Out of bounds on buffer access (axis 0)")
+        if ids.size():
+            with nogil:
+                if pinned:
+                    gather_property_numbers(source, mask, ids, &dest[0])
+                else:
+                    property_numbers(numbers, mask, ids, &dest[0])
     return out
 
 
@@ -1028,38 +1050,27 @@ def port_p5_same_rings(a, b):
     return result
 
 
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5NamedColumn "davinci::port::p5::NamedColumn":
-        vector[string] names
-        vector[int64_t] labels
-    cdef cppclass P5NameRule "davinci::port::p5::NameRule":
-        string cell
-        cppbool has_cell
-        vector[string] names
-    vector[int64_t] p5_name_remap "davinci::port::p5::name_remap"(
-        int64_t, const vector[P5NamedColumn]&, const vector[P5NameRule]&,
-        const vector[P5NameRule]&, const string&, int) except + nogil
-    P5Rings p5_text_markers "davinci::port::p5::text_markers"(
-        P5View, P5View) except + nogil
-    vector[string] p5_take_texts "davinci::port::p5::take_texts"(
-        const vector[string]&, P5View) except + nogil
-    vector[int64_t] p5_keep_rows "davinci::port::p5::keep_rows"(P5View) except + nogil
-    vector[int64_t] p5_carry_totals "davinci::port::p5::carry_totals"(
-        P5View, P5View, int64_t) except + nogil
+cdef vector[string] _p5_names(values) except *:
+    cdef const vector[string]* native = _retained_text(values)
+    if native != NULL:
+        return native[0]
+    return import_names(values or ())
 
 
 cdef vector[P5NameRule] _p5_name_rules(rules, bint implicit):
+    if type(rules) is _ConnectRules:
+        return (<_ConnectRules>rules).snapshot()
     cdef vector[P5NameRule] out
     cdef P5NameRule rule
     for cell, names in rules:  # loop-ok: declarations
         rule.has_cell = cell is not None
         rule.cell = str(cell).encode("utf-8") if cell is not None else b""
-        rule.names = _text_list([names] if implicit else names)
-        out.push_back(rule)
+        rule.names = _p5_names([names] if implicit else names)
+        out.push_back(move(rule))
     return out
 
 
-def port_p5_name_remap(int64_t nets, columns, implicit, explicit, top, int threads=0):
+def port_p5_name_remap(int64_t nets, columns, implicit, explicit, top, int threads=0, *, bint _retain=False):
     """Apply implicit and explicit joins over complete label columns.
 
     Returns
@@ -1069,19 +1080,26 @@ def port_p5_name_remap(int64_t nets, columns, implicit, explicit, top, int threa
     """
     cdef vector[P5NamedColumn] names
     cdef P5NamedColumn column
+    cdef PortP5TextColumn owner
+    cdef list owners = []
     cdef vector[P5NameRule] ir = _p5_name_rules(implicit, True), er = _p5_name_rules(explicit, False)
     cdef string top_name = str(top).encode("utf-8")
     cdef vector[int64_t] out
     for strings, labels in columns:  # loop-ok: text layers
-        column.names = (<PortP5TextColumn>strings)._data if isinstance(strings, PortP5TextColumn) else _text_list(strings)
+        if isinstance(strings, PortP5TextColumn):
+            owner = strings
+        else:
+            owner = PortP5TextColumn.wrap(_p5_names(strings))
+        owners.append(owner)
+        column.borrow_names(owner._data)
         column.labels = _p5_copy(labels)
-        names.push_back(column)
+        names.push_back(move(column))
     with nogil:
         out = p5_name_remap(nets, names, ir, er, top_name, threads)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_text_markers(x, y):
+def port_p5_text_markers(x, y, *, bint _retain=False):
     """Make two-dbu square markers around placed label points.
 
     Returns
@@ -1094,7 +1112,21 @@ def port_p5_text_markers(x, y):
     cdef P5Rings out
     with nogil:
         out = p5_text_markers(xv, yv)
-    return _p5_take(out.x), _p5_take(out.y), _p5_take(out.sizes)
+    return _p5_take(out.x, _retain), _p5_take(out.y, _retain), _p5_take(out.sizes, _retain)
+
+
+def _p5_placed_texts(array, source):
+    """Gather immutable reader labels or snapshot the exposed list before source admission."""
+    cdef _PinnedLabels names = _pinned_source(array)
+    if names is None:
+        return port_p5_take_texts(array.text, source, own=True)
+    cdef list hold = []
+    cdef P5View src = _p5_column(source, hold)
+    cdef const vector[string]* data = names.labels
+    cdef vector[string] out
+    with nogil:
+        out = p5_take_texts(data[0], src)
+    return PortP5TextColumn.wrap(move(out))
 
 
 def port_p5_take_texts(names, source, bint own=False):
@@ -1105,18 +1137,21 @@ def port_p5_take_texts(names, source, bint own=False):
     list
         Output string interface.
     """
-    cdef vector[string] values = _text_list(names), out
+    cdef vector[string] values, out
+    cdef const vector[string]* data = _retained_text(names)
+    if data == NULL:
+        values = import_names(names or ())
+        data = &values
     cdef list hold = []  # the input arrays, alive for the compiled call
     cdef P5View src = _p5_column(source, hold)
-    cdef size_t i
     with nogil:
-        out = p5_take_texts(values, src)
+        out = p5_take_texts(data[0], src)
     if own:
         return PortP5TextColumn.wrap(move(out))
-    return [out[i].decode("utf-8") for i in range(out.size())]
+    return export_names(out)
 
 
-def port_p5_keep_rows(skip):
+def port_p5_keep_rows(skip, *, bint _retain=False):
     """Return rows retained by a compiled skip mask.
 
     Returns
@@ -1129,10 +1164,10 @@ def port_p5_keep_rows(skip):
     cdef vector[int64_t] out
     with nogil:
         out = p5_keep_rows(sv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
-def port_p5_carry_totals(values, remap, int64_t nets):
+def port_p5_carry_totals(values, remap, int64_t nets, *, bint _retain=False):
     """Carry exact totals through an incremental extraction's net join.
 
     Returns
@@ -1145,37 +1180,7 @@ def port_p5_carry_totals(values, remap, int64_t nets):
     cdef vector[int64_t] out
     with nogil:
         out = p5_carry_totals(vv, rv, nets)
-    return _p5_take(out)
-
-
-cdef extern from "port/p5/interactions.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5InteractionMap "davinci::port::p5::InteractionMap":
-        vector[int64_t] first, second, ptr, mirror, dx, dy
-        vector[double] angle, mag
-        vector[int64_t] lp, lq, la, lc, lr, lcell
-        cppbool refused
-    P5InteractionMap p5_interaction_map "davinci::port::p5::interaction_map"(
-        const CHierarchyView&, const CRowsView&, int64_t, int64_t, int,
-        CSharedPlacements, P5View) except + nogil
-    P5InteractionMap p5_retained_interaction_map "davinci::port::p5::retained_interaction_map"(
-        const CResolvePlan64&, const CRowsView&, P5View,
-        P5View, const vector[double]&, const vector[double]&,
-        P5View, int64_t, int, P5View, cppbool) except + nogil
-    cppbool p5_unit_magnification "davinci::port::p5::unit_magnification"(
-        const double*, size_t) noexcept nogil
-    vector[int64_t] p5_raise_groups "davinci::port::p5::raise_groups"(
-        P5View, P5View, P5View,
-        P5View, P5View, P5View,
-        P5View) except + nogil
-    cdef cppclass P5GroupGeometry "davinci::port::p5::GroupGeometry":
-        P5Rings rings
-        vector[int64_t] group, variant
-        cppbool refused
-    P5GroupGeometry p5_merge_groups "davinci::port::p5::merge_groups"(
-        P5View, P5View, P5View,
-        P5View, P5View, P5View,
-        P5View, P5View, cppbool, int64_t, int, cppbool) except + nogil
-    int64_t p5_group_union_calls "davinci::port::p5::group_union_calls"()
+    return _p5_take(out, _retain)
 
 
 def port_p5_group_union_calls():
@@ -1184,7 +1189,7 @@ def port_p5_group_union_calls():
 
 
 def port_p5_interaction_map(dict hier, dict rows, int64_t top, int64_t halo=0,
-                            int threads=0, PlacementTable placements=None, side=None):
+                            int threads=0, PlacementTable placements=None, side=None, *, bint _native_frames=False):
     """Find hierarchical pairs, lattice contacts and relative frames in C++.
 
     Returns
@@ -1207,24 +1212,28 @@ def port_p5_interaction_map(dict hier, dict rows, int64_t top, int64_t halo=0,
         raise ValueError("halo must be a non-negative dbu distance")
     with nogil:
         out = p5_interaction_map(h, r, top, halo, threads, shared, sides)
-    return _p5_map_result(out, np.asarray(rows["x"]).dtype)
+    return _p5_map_result(out, _p3_original_dtype(_p5_column_argument(rows["x"])), _native_frames)
 
 
-cdef object _p5_map_result(P5InteractionMap& out, object width):
+cdef object _p5_frame_reals(vector[double]& values, bint native):
+    return _p5_result(take_result(values), False) if native else _copy_double(values)
+
+
+cdef object _p5_map_result(P5InteractionMap& out, object width, bint native):
     if out.refused:
         return None
-    angles = _copy_double(out.angle)
+    angles = _p5_frame_reals(out.angle, native)
     return ((_p5_take(out.first), _p5_take(out.second)),
             (_p5_take(out.lp), _p5_take(out.lq), _p5_take(out.la),
              _p5_take(out.lc), _p5_take(out.lr), _p5_take(out.lcell)),
             {"ptr": _p5_take(out.ptr), "angle": angles,
-             "mag": _copy_double(out.mag) if out.mag.size() else facade_sequence(len(angles), "float64", 1),
+             "mag": _p5_frame_reals(out.mag, native) if out.mag.size() else facade_sequence(len(angles), "float64", 1),
              "mirror": _p5_take_as(out.mirror, bool),
              "dx": _p5_take_as(out.dx, width),
              "dy": _p5_take_as(out.dy, width)})
 
 
-def port_p5_raise_groups(top_cell, group_of, first, second, cells, idom, depth):
+def port_p5_raise_groups(top_cell, group_of, first, second, cells, idom, depth, *, bint _retain=False):
     """Raise group frames to every lattice contact's common ancestor.
 
     Returns
@@ -1239,7 +1248,7 @@ def port_p5_raise_groups(top_cell, group_of, first, second, cells, idom, depth):
     cdef vector[int64_t] out
     with nogil:
         out = p5_raise_groups(tv, gv, fv, sv, cv, iv, dv)
-    return _p5_take(out)
+    return _p5_take(out, _retain)
 
 
 def port_p5_merge_groups(x, y, sizes, pid, group_of, top_cell, ident,
@@ -1255,7 +1264,7 @@ def port_p5_merge_groups(x, y, sizes, pid, group_of, top_cell, ident,
     cdef P5View xv = _p5_column(x, hold), yv = _p5_column(y, hold), sv = _p5_column(sizes, hold)
     cdef P5View pv = _p5_column(pid, hold), gv = _p5_column(group_of, hold), tv = _p5_column(top_cell, hold)
     cdef P5View iv = _p5_column(ident, hold), selectedv = _p5_column(selected, hold)
-    cdef bint has_selection = selected is not None, narrow = np.asarray(x).dtype == np.int32
+    cdef bint has_selection = selected is not None, narrow = _p3_original_dtype(_p5_column_argument(x)) == np.int32
     cdef P5GroupGeometry out
     with nogil:
         out = p5_merge_groups(xv, yv, sv, pv, gv, tv, iv, selectedv, has_selection, overlap, threads, narrow)
@@ -1263,10 +1272,6 @@ def port_p5_merge_groups(x, y, sizes, pid, group_of, top_cell, ident,
         return None
     return {"x": _p5_take(out.rings.x), "y": _p5_take(out.rings.y), "sizes": _p5_take(out.rings.sizes),
             "group": _p5_take(out.group), "cell_trans_id": _p5_take(out.variant)}
-
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cppbool p5_all_equal "davinci::port::p5::all_equal"(P5View, int64_t) except + nogil
 
 
 def port_p5_all_equal(values, int64_t value):
@@ -1285,7 +1290,172 @@ def port_p5_all_equal(values, int64_t value):
     return result
 
 
-def port_p5_concat(columns, bint boolean=False):
+cdef P5Words _p5_words(const int64_t[::1] values) noexcept nogil:
+    return P5Words(&values[0] if values.shape[0] else NULL, values.shape[0])
+
+
+cdef bint _p5_within(const int64_t[::1] values, int64_t low, int64_t high):
+    with nogil:
+        return p5_in_range(_p5_words(values), low, high)
+
+
+cdef void _p5_check_net_sizes(const int64_t[::1] sizes, int64_t vertices) except *:
+    with nogil:
+        p5_net_sizes(_p5_words(sizes), vertices)
+
+
+def port_p5_ring_count(host):
+    """Sum admitted layer lengths for the device budget, before stack validation."""
+    cdef vector[int64_t] lengths
+    for stream in host:
+        lengths.push_back(stream[2].shape[0])
+    cdef pair[uint64_t, uint64_t] count = p5_ring_count(lengths)
+    return (int(count.first) << 64) + int(count.second)
+
+
+def _p5_bounds_counts(bounds):
+    """Use wide Python subtraction for exotic bounds or a difference outside int64."""
+    cdef list keep = []
+    cdef vector[int64_t] counts
+    if (type(bounds) is np.ndarray and bounds.ndim == 1 and bounds.dtype in (np.int32, np.uint32, np.int64)
+            and bounds_counts(_p8_column(bounds, keep), counts)):
+        return <list>counts
+    return [int(b) - int(a) for a, b in zip(bounds[:-1], bounds[1:])]
+
+
+cdef bint _p5_int_key(key):
+    return type(key) is int and -0x8000000000000000 <= key <= INT64_MAX
+
+
+cdef bint _p5_pair_keys(pairs, vector[int64_t]& keys) except *:
+    if type(pairs) not in (tuple, list):
+        return False
+    for pair in pairs:
+        if type(pair) not in (tuple, list) or len(pair) != 2:
+            return False
+        for key in pair:
+            if not _p5_int_key(key):
+                return False
+            keys.push_back(key)
+    return True
+
+
+def _p5_involved(pairs):
+    """Preserve the first equal key object passed to each stream reader."""
+    cdef vector[int64_t] keys, order
+    cdef int64_t pos
+    if not _p5_pair_keys(pairs, keys) or not first_key_positions(keys, order):
+        return None
+    return [pairs[pos // 2][pos % 2] for pos in order]
+
+
+def _p5_local_links(involved, pairs):
+    """Read the declarations again after all stream callbacks have finished."""
+    cdef vector[int64_t] keys, endpoints, positions
+    cdef size_t i
+    if all(_p5_int_key(k) for k in involved) and _p5_pair_keys(pairs, endpoints):
+        keys = involved
+        if local_endpoints(keys, endpoints, positions):
+            local_ids = list(range(len(involved)))
+            return [(local_ids[positions[i]], local_ids[positions[i + 1]]) for i in range(0, positions.size(), 2)]
+    return None
+
+
+def port_p5_layer_ends(streams, first):
+    """Scan ordinary stream lengths. Foreign iterators require ordered Python access."""
+    cdef vector[int64_t] lengths, ends
+    if type(streams) not in (list, tuple) or type(first) is not int or not 0 <= first <= INT64_MAX:
+        return None
+    for stream in streams:
+        if type(stream) not in (tuple, list) or len(stream) != 3:
+            return None
+        sizes = stream[2]
+        if type(sizes) is PortP5Column:
+            lengths.push_back(len(sizes))
+            continue
+        if type(sizes) is not np.ndarray or not sizes.ndim:
+            return None
+        lengths.push_back(sizes.shape[0])
+    if p5_layer_ends(lengths, first, ends):
+        return <list>ends
+    return None
+
+
+def port_p5_stack_rows(labels, source, int64_t rows, bint force):
+    """Keep the copy-label view for a split layer, or publish the stored labels."""
+    cdef list hold = []
+    cdef P5View lv = _p5_column(labels, hold), sv = _p5_column(source, hold)
+    cdef vector[int64_t] stored
+    cdef vector[uint8_t] flags
+    cdef cppbool split
+    with nogil:
+        split = p5_stack_rows(lv, sv, rows, force, stored, flags)
+    return (labels if split else _p5_take(stored)), _p5_take_flags(flags)
+
+
+cdef bint _p5_stack_array(object value, object dtype):
+    if type(value) is PortP5Column:
+        return value.dtype == dtype and len(value.shape) == 1
+    return type(value) is np.ndarray and value.ndim == 1 and value.dtype == dtype
+
+
+def port_p5_torn_layers(torn, bounds, Py_ssize_t layers):
+    """Select layer IDs without materializing the indices of every split row."""
+    cdef list hold = []
+    cdef P8Column flags, starts
+    cdef vector[int64_t] ids
+    if layers <= 0:
+        return set()
+    if (_p5_stack_array(torn, np.bool_) and _p5_stack_array(bounds, np.int64)
+            and len(bounds) > layers):
+        flags = _p8_column(torn, hold)
+        starts = _p8_column(bounds, hold)
+        with nogil:
+            ids = p5_torn_layers(flags, starts, layers)
+        return set(<list>ids)
+    return {k for k in range(layers)
+            if len(port_p5_nonzero(torn[int(bounds[k]):int(bounds[k + 1])]))}
+
+
+def port_p5_torn_sources(sources, torn, counts):
+    """Reduce the stored-row flag segments for layers that own a source."""
+    cdef list hold = []
+    cdef P8Column flags
+    cdef vector[int64_t] lengths, ids
+    cdef vector[uint8_t] present
+    retained = []
+    if (type(sources) in (list, tuple) and type(counts) in (list, tuple)
+            and _p5_stack_array(torn, np.bool_)):
+        for src, n in zip(sources, counts):
+            if type(n) is not int or n < 0 or n > INT64_MAX:
+                break
+            lengths.push_back(n)
+            present.push_back(src is not None)
+            retained.append(src)
+        else:
+            flags = _p8_column(torn, hold)
+            with nogil:
+                ids = p5_torn_source_layers(flags, lengths, present)
+            return {k: retained[k] for k in ids}
+    # Foreign iterators and slice objects can execute code between layers.
+    out, at = {}, 0
+    for k, (src, n) in enumerate(zip(sources, counts)):
+        if src is not None and not port_p5_all_equal(torn[at:at + n], 0):
+            out[k] = src
+        at += n
+    return out
+
+
+cdef void _p5_concat_input(vector[P8Column]& views, list hold, object column) except *:
+    cdef _P5Input arg
+    if column is not None:
+        arg = _p5_array(column)
+        if arg.column.view.size():
+            hold.append(arg)
+            views.push_back(arg.column.contiguous)
+
+
+def port_p5_concat(columns, bint boolean=False, *, bint _retain=False):
     """Marshal several native columns into a single output buffer.
 
     Returns
@@ -1294,41 +1464,24 @@ def port_p5_concat(columns, bint boolean=False):
         Concatenated output, with the requested interface dtype.
     """
     cdef list hold = []  # the input arrays, alive for the compiled call
-    cdef vector[P5View] views
+    cdef vector[P8Column] views
     cdef vector[int64_t] out
     cdef vector[uint8_t] flags
-    cdef size_t total = 0, at = 0, i, j
-    for column in columns:  # loop-ok: layer columns
-        views.push_back(_p5_column(column, hold))
-        total += views.back().size()
+    cdef _P5ColumnTable table = None
+    if type(columns) is PortP5Columns:
+        table = (<PortP5Columns>columns)._table
+    if table is not None and not table.custom_export:
+        for entry in table.entries:  # loop-ok: layer columns
+            _p5_concat_input(views, hold, table.handle(entry))
+    else:
+        for column in columns:  # loop-ok: layer columns
+            _p5_concat_input(views, hold, column)
     with nogil:
-        if boolean:
-            flags.resize(total)
-            for i in range(views.size()):
-                for j in range(views[i].size()):
-                    flags[at] = views[i][j] != 0
-                    at += 1
-        else:
-            out.resize(total)
-            for i in range(views.size()):
-                for j in range(views[i].size()):
-                    out[at] = views[i][j]
-                    at += 1
-    return _p5_take_flags(flags) if boolean else _p5_take(out)
+        p5_concat_columns(views, boolean, out, flags)
+    return _p5_take_flags(flags, _retain) if boolean else _p5_take(out, _retain)
 
 
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5StackEdge "davinci::port::p5::StackEdge":
-        int64_t a, b
-        P5View first, second
-    cdef cppclass P5StackLabels "davinci::port::p5::StackLabels":
-        vector[vector[int64_t]] labels
-        int64_t groups
-    P5StackLabels p5_stack_components "davinci::port::p5::stack_components"(
-        P5View, const vector[P5StackEdge]&, int) except + nogil
-
-
-def port_p5_stack_labels(counts, edges, int threads=0):
+def port_p5_stack_labels(counts, edges, int threads=0, *, bint _retain=False):
     """Label a stack from declared edge columns in a single C++ call.
 
     Returns
@@ -1348,11 +1501,7 @@ def port_p5_stack_labels(counts, edges, int threads=0):
         ev.push_back(edge)
     with nogil:
         out = p5_stack_components(cv, ev, threads)
-    return [_p5_take(out.labels[i]) for i in range(out.labels.size())], out.groups
-
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    size_t p5_unique_count "davinci::port::p5::unique_count"(P5View) except + nogil
+    return [_p5_take(out.labels[i], _retain) for i in range(out.labels.size())], out.groups
 
 
 def port_p5_unique_count(values):
@@ -1373,10 +1522,6 @@ def port_p5_unique_count(values):
 
 cdef class _P5Buffer:
     """Interface buffer pinning its owning C++ column."""
-    cdef object _owner
-    cdef void* _data
-    cdef Py_ssize_t _shape, _stride
-    cdef bytes _format
 
     def __getbuffer__(self, Py_buffer* buffer, int flags):
         buffer.buf = self._data
@@ -1409,54 +1554,147 @@ cdef object _p5_buffer_view(object owner, const void* data, size_t count,
 _P5_HELD = (np.dtype(np.int64), np.dtype(np.int32), np.dtype(np.uint32), np.dtype(np.bool_))
 
 
-cdef class PortP5Column:
-    """A retained engine column: the array itself, HELD, not copied.
+cdef object _p5_column_argument(value):
+    if type(value) is PortP5Column and (<PortP5Column>value)._token is not None:
+        return (<PortP5Column>value)._argument()
+    return value
 
-    1.2.0's extraction records and label tables held their numpy arrays; the
-    port had copied each into native storage (and every stream's coordinates
-    into ``CopyStreams``). An engine column is written once and then only read.
+
+cdef _PinnedColumn _p5_alias_array(arr):
+    """Pin the producer allocation, or the lease on a caller-owned buffer."""
+    storage = memoryview(arr)
+    cdef Py_buffer* buf = PyMemoryView_GET_BUFFER(storage)
+    record = _store_column(arr)
+    cdef shared_ptr[void] owner
+    anchor = None
+    if isinstance(record, _RecordColumn):
+        owner = (<_RecordColumn>record).handle
+        anchor = (<_RecordColumn>record).owner
+    else:
+        owner = store_exporter_pin(storage)
+    cdef ColumnKind kind = <ColumnKind><int>_column_kinds[arr.dtype.name]
+    return _formatted_column(anchor, alias_column(owner, buf.buf, buf.shape[0], kind, not buf.readonly),
+                             arr.dtype.char.encode("ascii"))
+
+
+cdef _PinnedColumn _p5_copy_array(arr):
+    dtype = arr.dtype
+    if dtype not in _P5_HELD:
+        _integers("graph column", arr, 1)
+        if dtype.kind not in "iu":
+            arr = np.ascontiguousarray(arr, dtype=np.int64)
+        dtype = np.dtype(np.int64)
+    storage = memoryview(arr)
+    cdef Py_buffer* buf = PyMemoryView_GET_BUFFER(storage)
+    cdef StreamColumn source
+    source.data = <const unsigned char*>buf.buf
+    source.stride, source.count = buf.strides[0], buf.shape[0]
+    source.width, source.is_unsigned = buf.itemsize, arr.dtype.kind in "ub"
+    source.swapped = not arr.dtype.isnative
+    return _formatted_column(None, copied_column(source, _P8_TYPES[dtype.name]), dtype.char.encode("ascii"))
+
+
+cdef _PinnedColumn _p5_retain_pin(_PinnedColumn token):
+    cdef CheckedView pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+    dtype = _hier_dtypes[<int>pin.kind]
+    if dtype in _P5_HELD and (pin.stride == 1 or (pin.stride == 0 and pin.kind == ColumnKind.Int64)):
+        return token
+    if pin.length and dtype.kind not in "iub":
+        raise TypeError(f"ring stream: graph column must hold integers, not {dtype}")
+    cdef StreamColumn source
+    source.data = <const unsigned char*>pin.data
+    source.stride = pin.stride * <ptrdiff_t>pin.width
+    source.count, source.width = pin.length, pin.width
+    source.is_unsigned = dtype.kind in "bu"
+    target = _P8_TYPES[dtype.name] if dtype in _P5_HELD else _P8_TYPES["int64"]
+    fmt = _column_format(token) if dtype in _P5_HELD else _numpy_formats[<int>ColumnKind.Int64]
+    return _formatted_column(None, copied_column(source, target), fmt)
+
+
+cdef tuple _p5_retain_input(values):
+    cdef TypedSpan sequence
+    cdef PortP5Column column
+    if type(values) is PortP5Column:
+        column = values
+        if column._token is not None:
+            header = column._header()
+            if header is None:
+                return _p5_retain_pin(column._token), None
+            values = header
+    if isinstance(values, _PinnedColumn):
+        return _p5_retain_pin(values), None
+    if type(values) in (list, tuple) and integer_sequence(values, sequence):
+        return numpy_column_v1(None, sequence), None
+    arr = np.asarray(values)
+    if arr.ndim != 1:
+        raise ValueError("native column must be one-dimensional")
+    if arr.shape[0] and arr.strides[0] == 0:
+        return numpy_column_v1(None, p5_constant_column(int(arr[0]), arr.shape[0])), None
+    if arr.dtype in _P5_HELD and arr.flags.c_contiguous:
+        return _p5_alias_array(arr), _column_weakref.ref(arr)
+    return _p5_copy_array(arr), None
+
+
+cdef class PortP5Column:
+    """A retained native column with a lazy NumPy export.
 
     Parameters
     ----------
     values : array-like
-        A contiguous int64, int32, uint32 or bool column is held as it is; a
-        broadcast constant stays one int64 value; any other integer column is
-        copied once to int64 (counted in ``port_p5_bytes_copied``).
+        Contiguous int64, int32, uint32 and bool inputs share their storage.
+        A broadcast holds one integer. Other integer inputs are copied once.
     """
-    cdef object _array
 
     def __init__(self, values):
-        global _p5_bytes_in
-        arr = np.asarray(values)
-        if arr.ndim != 1:
-            raise ValueError("native column must be one-dimensional")
-        if arr.shape[0] and arr.strides[0] == 0:
-            arr = np.broadcast_to(np.asarray(int(arr[0]), dtype=np.int64), (arr.shape[0],))
-        elif arr.dtype not in _P5_HELD:
-            arr = np.ascontiguousarray(_integers("graph column", arr, 1), dtype=np.int64)
-            _p5_bytes_in += arr.nbytes
-        elif not arr.flags.c_contiguous:
-            arr = np.ascontiguousarray(arr)
-            _p5_bytes_in += arr.nbytes
-        self._array = arr
+        self._token, self._alias = _p5_retain_input(values)
+
+    cdef object _header(self):
+        if self._alias is not None:
+            header = self._alias()
+            if header is not None:
+                return header
+            self._alias = None
+        return self._token._exported if self._token is not None else None
+
+    cdef object _argument(self):
+        # A public header can change, and an owning array can reallocate.
+        header = self._header()
+        if header is not None and (header.flags.owndata or header.shape != (len(self._token),) or
+                                   header.dtype != _hier_dtypes[<int>self._token.span.kind()] or
+                                   not header.flags.c_contiguous or not header.flags.writeable):
+            return header
+        return self._token
 
     def __len__(self):
-        return self._array.shape[0]
+        return self.shape[0]
 
     @property
     def shape(self):
-        return self._array.shape
+        header = self._header()
+        return (len(self._token),) if header is None and self._token is not None else header.shape
 
     @property
     def size(self):
-        return self._array.shape[0]
+        return self.shape[0]
 
     @property
     def dtype(self):
-        return self._array.dtype
+        header = self._header()
+        if header is None and self._token is not None:
+            return np.dtype(_column_format(self._token))
+        return header.dtype
 
     def __array__(self, dtype=None, copy=None):
-        held = self._array
+        held = self._header()
+        if held is None and self._token is not None:
+            if not self._token.span.length():
+                _admit_export(self._token)
+                if self._token._export_view.writable:
+                    self._token._exported = np.empty(0, dtype=self.dtype)
+            held = self._token.export()
+        elif self._alias is not None:
+            self._token._exported = held
+            self._alias = None
         if dtype is not None and np.dtype(dtype) != held.dtype:
             return held.astype(dtype)
         return held.copy() if copy else held
@@ -1474,31 +1712,75 @@ cdef class PortP5Column:
         return np.asarray(self).astype(dtype, copy=copy)
 
 
+cdef class _P5ColumnTable:
+    """Native spans plus the Python metadata needed to reproduce public aliases."""
+
+    def __cinit__(self):
+        self.entries = []
+
+    cdef void append(self, value) except *:
+        cdef _PinnedColumn token
+        if value is None or isinstance(value, PortP5Column):
+            self.custom_export |= value is not None and type(value) is not PortP5Column
+            self.entries.append(value)
+        elif isinstance(value, _PinnedColumn):
+            # Keep an existing handle's public header and live generation.
+            self.entries.append(PortP5Column(value))
+        else:
+            token, alias = _p5_retain_input(value)
+            self.entries.append((len(self.entries), self.spans.size(), token._owner, alias))
+            self.spans.push_back(token.span)
+
+    cdef object handle(self, entry):
+        cdef PortP5Column column
+        if type(entry) is tuple:
+            row, slot, anchor, alias = entry
+            # A slice can outlive a reentrant lookup of this same entry.
+            if self.entries[row] is entry:
+                column = PortP5Column.__new__(PortP5Column)
+                column._token = pinned_column_v1(anchor, self.spans[slot])
+                column._alias = alias
+                self.entries[row] = column
+                self.spans[slot] = TypedSpan()
+            return self.entries[row]
+        return entry
+
+    cdef object export(self, entry):
+        return None if entry is None else np.asarray(self.handle(entry))
+
+
+cdef object _p5_table_entries(_P5ColumnTable table):
+    return None if table is None else table.entries
+
+
 cdef class PortP5Columns:
-    """A small tuple of compiled buffer handles, with lazy interface views.
+    """A table of retained columns, with lazy interface views.
 
     Parameters
     ----------
     columns : iterable
-        Layer columns to own; None entries are metadata sentinels.
+        Layer columns to own. None entries are metadata sentinels.
     """
-    cdef list _columns
 
     def __init__(self, columns):
-        self._columns = [column if column is None or isinstance(column, PortP5Column)
-                         else PortP5Column(column) for column in columns]
+        cdef _P5ColumnTable table = _P5ColumnTable()
+        for column in columns:  # loop-ok: layer columns
+            table.append(column)
+        self._table = table
 
     def __len__(self):
-        return len(self._columns)
+        return len(_p5_table_entries(self._table))
 
     def __getitem__(self, key):
+        cdef _P5ColumnTable table = self._table
+        entry = _p5_table_entries(table)[key]
         if isinstance(key, slice):
-            return tuple(None if c is None else np.asarray(c) for c in self._columns[key])
-        column = self._columns[key]
-        return None if column is None else np.asarray(column)
+            return tuple(table.export(item) for item in entry)
+        return table.export(entry)
 
     def __iter__(self):
-        return iter(tuple(None if c is None else np.asarray(c) for c in self._columns))
+        cdef _P5ColumnTable table = self._table
+        return iter(tuple(table.export(entry) for entry in _p5_table_entries(table)))
 
     def column(self, key):
         """Return an owning handle without exposing a NumPy view.
@@ -1506,14 +1788,17 @@ cdef class PortP5Columns:
         Returns
         -------
         PortP5Column or None
-            The retained buffer.
+            The retained buffer. Slices return a list of handles.
         """
-        return self._columns[key]
+        cdef _P5ColumnTable table = self._table
+        entry = _p5_table_entries(table)[key]
+        if isinstance(key, slice):
+            return [table.handle(item) for item in entry]
+        return table.handle(entry)
 
 
 cdef class PortP5Geometry:
     """Immutable per-net geometry and totals owned by the compiled core."""
-    cdef P5NetGeometry _data
 
     @staticmethod
     cdef PortP5Geometry wrap(P5NetGeometry value):
@@ -1548,7 +1833,6 @@ from libcpp.algorithm cimport count as _p5_count
 
 cdef class PortP5TextColumn:
     """Placed label names retained by the compiled extraction."""
-    cdef vector[string] _data
 
     @staticmethod
     cdef PortP5TextColumn wrap(vector[string] values):
@@ -1595,35 +1879,18 @@ def port_p5_unit_magnification(values):
     bool
         Whether every retained variant has unit magnification.
     """
-    cdef const double[::1] data = np.ascontiguousarray(values, dtype=np.float64)
-    cdef const double* ptr = NULL
+    cdef _HierColumn column = _hier_column(_p5_column_argument(values), _h_real)
+    column.check()
     cdef cppbool result
-    if data.shape[0]:
-        ptr = &data[0]
     with nogil:
-        result = p5_unit_magnification(ptr, data.shape[0])
+        result = p5_unit_magnification(<const double*>column.native.data, column.count)
     return result
 
 
-cdef extern from "port/p5/interactions.hpp" namespace "davinci::port::p5":
-    cdef cppclass P5GroupLift "davinci::port::p5::GroupLift":
-        P5Rings rings
-        vector[int64_t] pid
-    P5GroupLift p5_lift_groups "davinci::port::p5::lift_groups"(
-        const CResolvePlan64&, P5View, P5View,
-        P5View, P5View, P5View,
-        const vector[double]&, const vector[double]&, P5View,
-        P5View, P5View, P5View,
-        cppbool, cppbool, int) except + nogil
-
-
-cdef vector[double] _p5_doubles(values):
-    cdef const double[::1] data = np.ascontiguousarray(values, dtype=np.float64)
-    cdef vector[double] out
-    out.resize(data.shape[0])
-    if data.shape[0]:
-        memcpy(out.data(), &data[0], data.shape[0]*sizeof(double))
-    return out
+cdef vector[double] _p5_doubles(values) except *:
+    cdef _HierColumn column = _hier_column(_p5_column_argument(values), _h_real)
+    column.check()
+    return column.native.take_reals(column.count)
 
 
 cdef CResolvePlan64 _p5_lift_plan(dict plan, list keep, int64_t* dummy):
@@ -1635,31 +1902,31 @@ cdef CResolvePlan64 _p5_lift_plan(dict plan, list keep, int64_t* dummy):
             raise ValueError("interaction groups: invalid placement columns")
     if p.n_cells < 0 or len(plan["level"]) != p.n_cells:
         raise ValueError("interaction groups: invalid cell levels")
-    p.level = _i64_ptr(plan["level"], keep, dummy)
+    p.level = _i64_ptr(_p5_column_argument(plan["level"]), keep, dummy)
     p.n_single = len(plan["s_parent"])
-    p.s_parent = _i64_ptr(plan["s_parent"], keep, dummy)
-    p.s_ref_cell = _i64_ptr(plan["s_ref_cell"], keep, dummy)
-    p.s_ref_ct = _i64_ptr(plan["s_ref_ct"], keep, dummy)
-    p.s_dx = _i64_ptr(plan["s_dx"], keep, dummy)
-    p.s_dy = _i64_ptr(plan["s_dy"], keep, dummy)
+    p.s_parent = _i64_ptr(_p5_column_argument(plan["s_parent"]), keep, dummy)
+    p.s_ref_cell = _i64_ptr(_p5_column_argument(plan["s_ref_cell"]), keep, dummy)
+    p.s_ref_ct = _i64_ptr(_p5_column_argument(plan["s_ref_ct"]), keep, dummy)
+    p.s_dx = _i64_ptr(_p5_column_argument(plan["s_dx"]), keep, dummy)
+    p.s_dy = _i64_ptr(_p5_column_argument(plan["s_dy"]), keep, dummy)
     p.n_array = len(plan["a_parent"])
-    p.a_parent = _i64_ptr(plan["a_parent"], keep, dummy)
-    p.a_ref_cell = _i64_ptr(plan["a_ref_cell"], keep, dummy)
-    p.a_ref_ct = _i64_ptr(plan["a_ref_ct"], keep, dummy)
-    p.a_x = _i64_ptr(plan["a_x"], keep, dummy)
-    p.a_y = _i64_ptr(plan["a_y"], keep, dummy)
-    p.a_cols = _i64_ptr(plan["a_cols"], keep, dummy)
-    p.a_rows = _i64_ptr(plan["a_rows"], keep, dummy)
-    p.a_csx = _i64_ptr(plan["a_csx"], keep, dummy)
-    p.a_csy = _i64_ptr(plan["a_csy"], keep, dummy)
-    p.a_rsx = _i64_ptr(plan["a_rsx"], keep, dummy)
-    p.a_rsy = _i64_ptr(plan["a_rsy"], keep, dummy)
+    p.a_parent = _i64_ptr(_p5_column_argument(plan["a_parent"]), keep, dummy)
+    p.a_ref_cell = _i64_ptr(_p5_column_argument(plan["a_ref_cell"]), keep, dummy)
+    p.a_ref_ct = _i64_ptr(_p5_column_argument(plan["a_ref_ct"]), keep, dummy)
+    p.a_x = _i64_ptr(_p5_column_argument(plan["a_x"]), keep, dummy)
+    p.a_y = _i64_ptr(_p5_column_argument(plan["a_y"]), keep, dummy)
+    p.a_cols = _i64_ptr(_p5_column_argument(plan["a_cols"]), keep, dummy)
+    p.a_rows = _i64_ptr(_p5_column_argument(plan["a_rows"]), keep, dummy)
+    p.a_csx = _i64_ptr(_p5_column_argument(plan["a_csx"]), keep, dummy)
+    p.a_csy = _i64_ptr(_p5_column_argument(plan["a_csy"]), keep, dummy)
+    p.a_rsx = _i64_ptr(_p5_column_argument(plan["a_rsx"]), keep, dummy)
+    p.a_rsy = _i64_ptr(_p5_column_argument(plan["a_rsy"]), keep, dummy)
     return p
 
 
 def port_p5_retained_interaction_map(dict plan, x, y, sizes, variant,
                                     int64_t halo=0, int threads=0, side=None,
-                                    bint original_array_ids=True):
+                                    bint original_array_ids=True, *, bint _native_frames=False):
     """Find a stored operand's map, including general placement frames.
 
     Returns
@@ -1674,11 +1941,12 @@ def port_p5_retained_interaction_map(dict plan, x, y, sizes, variant,
     p.top = int(plan["top"])
     if p.top < 0 or p.top >= p.n_cells or len(plan["e_parent"]) != len(plan["e_child"]):
         raise ValueError("interaction map: invalid top or graph columns")
-    p.e_parent = _i64_ptr(plan["e_parent"], keep, &dummy)
-    p.e_child = _i64_ptr(plan["e_child"], keep, &dummy)
+    p.e_parent = _i64_ptr(_p5_column_argument(plan["e_parent"]), keep, &dummy)
+    p.e_child = _i64_ptr(_p5_column_argument(plan["e_child"]), keep, &dummy)
     p.n_edges = len(plan["e_parent"])
     # The row-cell pointer is replaced by the compiled variant gather.
-    cdef CRowsView r = _rows_view(dict(x=x, y=y, sizes=sizes, cell=variant), keep)
+    cdef CRowsView r = _rows_view(dict(x=_p5_column_argument(x), y=_p5_column_argument(y),
+                                     sizes=_p5_column_argument(sizes), cell=_p5_column_argument(variant)), keep)
     cdef list hold = []  # the input arrays, alive for the compiled call
     cdef P5View vv = _p5_column(variant, hold), cv = _p5_column(plan["cell_of"], hold)
     cdef P5View mv = _p5_column(plan["ct_mirror"], hold), sides = _p5_column(side, hold)
@@ -1691,11 +1959,11 @@ def port_p5_retained_interaction_map(dict plan, x, y, sizes, variant,
     with nogil:
         out = p5_retained_interaction_map(p, r, vv, cv, av, mag, mv,
                                          halo, threads, sides, original_array_ids)
-    return _p5_map_result(out, np.asarray(x).dtype)
+    return _p5_map_result(out, _p3_original_dtype(_p5_column_argument(x)), _native_frames)
 
 
 def port_p5_lift_groups(dict plan, x, y, sizes, variant, group_of, top_cell,
-                         selected=None, int threads=0):
+                         selected=None, int threads=0, *, bint _retain=False):
     """Lift whole interaction groups, including general placement transforms.
 
     Returns
@@ -1712,30 +1980,13 @@ def port_p5_lift_groups(dict plan, x, y, sizes, variant, group_of, top_cell,
     cdef P5View mv = _p5_column(plan["ct_mirror"], hold)
     cdef P5View gv = _p5_column(group_of, hold), tv = _p5_column(top_cell, hold), sel = _p5_column(selected, hold)
     cdef vector[double] av = _p5_doubles(plan["ct_angle"]), mag = _p5_doubles(plan["ct_mag"])
-    cdef bint has_selection = selected is not None, narrow = np.asarray(x).dtype == np.int32
+    cdef bint has_selection = selected is not None, narrow = _p3_original_dtype(_p5_column_argument(x)) == np.int32
     cdef P5GroupLift out
     with nogil:
         out = p5_lift_groups(p, xv, yv, sv, vv, cv, av, mag, mv, gv, tv, sel, has_selection, narrow, threads)
-    width = np.asarray(x).dtype
-    return (_p5_take_as(out.rings.x, width),
-            _p5_take_as(out.rings.y, width), _p5_take(out.rings.sizes), _p5_take(out.pid))
-
-
-cdef extern from "port/p5/run_context.hpp" namespace "davinci::port::p5":
-    cdef cppclass NativeRunContext "davinci::port::p5::RunContext":
-        int threads, coordinate_bits
-        double memory_gb
-        cppbool accelerated
-        void configure(int, int, const string&, cppbool, double) except +
-        const char* device()
-        int width(const string&) except +
-    NativeRunContext& native_run_context "davinci::port::p5::run_context"()
-
-    cdef cppclass NativeThreadResources "davinci::port::p5::ThreadResources":
-        int machine_cores, usable_cores, idle_cores, reserve_cores, default_threads
-    NativeThreadResources native_thread_resources "davinci::port::p5::thread_resources"() except +
-    NativeThreadResources native_plan_threads "davinci::port::p5::plan_threads"(int, int, int, int) except +
-    int native_parse_cpu_quota "davinci::port::p5::parse_cpu_quota"(const string&) except +
+    width = _p3_original_dtype(_p5_column_argument(x))
+    return (_p5_take_as(out.rings.x, width, _retain),
+            _p5_take_as(out.rings.y, width, _retain), _p5_take(out.rings.sizes, _retain), _p5_take(out.pid, _retain))
 
 
 def run_context_resources():
@@ -1789,10 +2040,6 @@ def run_context_accelerated(value=None):
     if value is not None:
         native_run_context().accelerated = bool(value)
     return bool(before)
-
-
-cdef extern from "port/p5/graph.hpp" namespace "davinci::port::p5":
-    uint64_t p5_ring_starts_read "davinci::port::p5::ring_starts_read"() nogil
 
 
 def port_p5_ring_starts_read():

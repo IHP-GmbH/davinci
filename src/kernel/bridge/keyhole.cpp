@@ -685,10 +685,13 @@ bool keyhole_contour(const Path64& hull, const std::vector<const Path64*>& holes
         do {
             if (node >= next.size() || reached[node]) return false;  // the links do not close
             reached[node] = 1;
-            ring.push_back(point_of(node));
+            ++total;
+            // The two nodes of a zero-length cut are one contour vertex.
+            const Point64 point = point_of(node);
+            if (ring.empty() || ring.back() != point) ring.push_back(point);
             node = next[node];
         } while (node != start);
-        total += ring.size();
+        if (ring.size() > 1 && ring.back() == ring.front()) ring.pop_back();
         return true;
     };
     if (!walk(0, contour)) return false;
@@ -699,7 +702,6 @@ bool keyhole_contour(const Path64& hull, const std::vector<const Path64*>& holes
         }
     }
     if (total != next.size()) return false;  // a node no walk reached
-    if (contour.size() > 1 && contour.back() == contour.front()) contour.pop_back();
     return true;
 }
 

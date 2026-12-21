@@ -38,8 +38,8 @@ public commands outside the routed list include :meth:`~davinci.Layer.output`
 (the native report), :meth:`~davinci.Layer.evaluate` (the native property
 program), the two interaction-map/group finding calls (compiled p5 kernels),
 and the ``from_*`` constructors. The group merge is in the routed list.
-On a GPU run the one-layer distance checks and large net extractions may use the C++ kernels'
-OpenCL device lane (:doc:`../guide/hardware`).
+On a run that may use the device (``device`` ``"auto"`` or ``"gpu"``, ``gpu`` not ``"off"``) the
+one-layer distance checks and large net extractions may use the C++ kernels' OpenCL device lane (:doc:`../guide/hardware`).
 
 A polygon read is answered in the cells, per stored row, only where hierarchy
 can pay: the route admits a read with at least 250,000 placed rows and at

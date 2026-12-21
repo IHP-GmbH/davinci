@@ -127,19 +127,38 @@ std::string fixed3(const std::string& numerator,const std::string& denominator) 
     if (q.size()<4) q=std::string(4-q.size(),'0')+q;
     return (negative?"-":"")+q.substr(0,q.size()-3)+"."+q.substr(q.size()-3);
 }
-std::vector<int64_t> polygon_boxes(const int64_t* rings,const int64_t* vertices,
-    const int64_t* x,const int64_t* y,int64_t count) {
+std::vector<int64_t> polygon_boxes(p5::ColumnView rings, p5::ColumnView vertices,
+    p5::ColumnView x, p5::ColumnView y, int64_t count) {
+    if (count && static_cast<size_t>(count) >= rings.size())
+        throw std::out_of_range("density polygon ring offset out of range");
+    const size_t length = std::min(x.size(), y.size());
     std::vector<int64_t> out(count*4);
-#pragma omp parallel for schedule(static)
+    bool invalid = false;
+#pragma omp parallel for schedule(static) reduction(||:invalid)
     for (int64_t k=0;k<count;++k) {
-        int64_t begin=vertices[rings[k]],end=vertices[rings[k+1]];
+        const auto first = static_cast<size_t>(rings[k]), last = static_cast<size_t>(rings[k+1]);
+        if (first >= vertices.size() || last >= vertices.size()) {
+            invalid = true;
+            continue;
+        }
+        const int64_t begin = vertices[first], end = vertices[last];
+        if (begin < end && (begin < 0 || static_cast<size_t>(end) > length)) {
+            invalid = true;
+            continue;
+        }
         int64_t lx=0,ly=0,hx=0,hy=0;
-        if (begin<end) { lx=hx=x[begin];ly=hy=y[begin]; }
-        for (int64_t j=begin+1;j<end;++j) {
-            lx=std::min(lx,x[j]);ly=std::min(ly,y[j]);hx=std::max(hx,x[j]);hy=std::max(hy,y[j]);
+        if (begin < end) {
+            lx = hx = x[begin];
+            ly = hy = y[begin];
+            for (int64_t j = begin + 1; j < end; ++j) {
+                const auto xx = x[j], yy = y[j];
+                lx = std::min(lx, xx); hx = std::max(hx, xx);
+                ly = std::min(ly, yy); hy = std::max(hy, yy);
+            }
         }
         out[k]=lx;out[count+k]=ly;out[2*count+k]=hx;out[3*count+k]=hy;
     }
+    if (invalid) throw std::out_of_range("density polygon offset out of range");
     return out;
 }
 std::vector<std::string> local_notes(const double* nums,const double* dens,
@@ -148,6 +167,7 @@ std::vector<std::string> local_notes(const double* nums,const double* dens,
     if (dbu<=0) throw std::invalid_argument("density notes need positive dbu");
     std::vector<std::string> out(count*8);
     std::exception_ptr error;
+    int64_t first_bad = count;
 #pragma omp parallel for schedule(static)
     for (int64_t k=0;k<count;++k) {
         try {
@@ -173,7 +193,10 @@ std::vector<std::string> local_notes(const double* nums,const double* dens,
         out[8*k+7]="area_gap_um2      : "+format(gap*window);
         } catch (...) {
 #pragma omp critical(davinci_p6_notes_error)
-            { if (!error) error=std::current_exception(); }
+            if (k < first_bad) {
+                first_bad = k;
+                error = std::current_exception();
+            }
         }
     }
     if (error) std::rethrow_exception(error);

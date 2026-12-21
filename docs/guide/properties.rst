@@ -83,7 +83,7 @@ value, and in another order than the stored rows -- while ``evaluate`` and
 ``selected_if`` above keep the five stored rows. On a flat layer the reshaped
 layer keeps the input's rows and order.
 
-In 1.3.1 these property commands (``select_props``, ``map_props``,
+In 1.3.1 (not re-checked for 1.4.0) these property commands (``select_props``, ``map_props``,
 ``remove_props``, ``merged_props`` and a ``join`` of property-carrying rows) on a
 deep layer flatten it **without writing a** ``[FLAT]`` **line** to the log, and
 ``davinci.cpproute.log_summary()`` does not count that flattening; the size of

@@ -1253,7 +1253,8 @@ class TestTextValues:
         layer._props = props
         rep = report_module.report(out_path, layout)
         rep.add_output(layer, category="C", notes="why")
-        rep.add_output(layer, category="F", notes=lambda row: [f"row {row}"])
+        # The per-row line a callable wrote is a notes_format= now (rulings 5 and 21).
+        rep.add_output(layer, category="F", notes_format="row %(row)d")
         rep.save()
         assert [v[1:] for v in _values_of(out_path)] == [
             ["text: 'narrow'"], [], ["text: 'row 0'"], ["text: 'row 1'"]]

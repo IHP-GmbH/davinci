@@ -24,21 +24,18 @@ from __future__ import annotations
 import functools
 import inspect
 
-import numpy as np
-
 from davinci.cmdscope import enter as enter_command
 from davinci.cmdscope import leave as leave_command
 from davinci._cppops import KEYWORD_COMMANDS, ROUTED_COMMANDS, _kind, _raw
 from davinci._cppchecks import CppChecksMixin
-from davinci._cppheld import (lent_region, read_forgotten, region_built,
-                              region_read, release_forgotten, take_lent_region)
+from davinci._cppheld import lent_region, read_forgotten, release_forgotten
 from davinci._cppfilters import CppFiltersMixin, deep_clean_owner, product_of
 from davinci._flatlog import routed_command
 
 __all__ = ["CppCommandsMixin"]
 
 
-def _flat_rows(layer, own_frame=False):
+def _flat_rows(layer, own_frame=False, *, _native=False):
     """A product polygon layer's rows, flat and unmerged.
 
     Parameters
@@ -87,42 +84,12 @@ def _flat_rows(layer, own_frame=False):
     composition, an int64 widening and a ``Paths64`` copy before the
     merge), which held the flat geometry about four times.
     """
-    from davinci import flatness
-    from davinci.cpproute import _host
+    from davinci._kernel import _operand_flat_rows
 
-    kind = object.__getattribute__(layer, "_lay_type")
-    flat = flatness._is_flat_already(layer)
-    if (kind == "polygon" and (flat or flatness._all_in_top(layer))) \
-            or (kind == "polygon_ref" and flat):
-        x, y, sizes, _off = layer._host_row_vertices()
-        return x, y, sizes, False, False
-    if kind not in ("polygon", "polygon_ref"):
-        raise NotImplementedError(f"no C++ bridge for a {kind!r} layer here")
-    from davinci.placement import can_flatten_natively, route_projection
-
-    try:
-        if kind == "polygon_ref":
-            # A REFERENCE INTO ROWS IN THEIR CELLS' FRAMES -- a selection of
-            # a deep read (``with_area`` ...): the tree projects the rows it
-            # names straight from its owner's stream. Only the core's walk
-            # reads scattered rows, so a stand-in layout is refused.
-            if not can_flatten_natively(layer._layout):
-                raise NotImplementedError(
-                    "no C++ bridge for a 'polygon_ref' layer here")
-        elif not flatness._flattens_natively(layer):
-            # A layer that names no variants, or a stand-in layout: the
-            # layer's own composition (`_flatten_compose`, the placement
-            # tree's expand) is the only flatten it has.
-            sizes, x, y = layer._flatten_compose(layer._flatten_plan())[:3]
-            return _host(x), _host(y), _host(sizes), False, False
-        sizes, x, y, merged_cells = route_projection(layer, own_frame=own_frame)
-    except (OverflowError, MemoryError, TypeError, ValueError) as exc:
-        raise NotImplementedError(f"the flat projection is refused: {exc}") \
-            from exc
-    return x, y, sizes, True, merged_cells
+    return _operand_flat_rows(layer, own_frame, _native)
 
 
-def _flat_rows_near(layer, partner):
+def _flat_rows_near(layer, partner, *, _native=False):
     """The flat rows of a deep polygon layer that can meet a small merged partner, or None.
 
     Parameters
@@ -164,20 +131,15 @@ def _flat_rows_near(layer, partner):
     and the split, which places each row by itself, answers as over the
     whole stream. Memory: 32 B per cover box; the kept rows.
     """
-    from davinci._cppboxes import _cover_boxes
+    from davinci._kernel import _operand_near_cover
 
     if not (_SPLIT_NEAR_COVER and _SPLIT_BY_OUTLINE) or not projected_deep(layer):
         return None
     flat = _flat_row_count(layer)
-    if flat is None or flat < _SPLIT_MIN_ROWS \
-            or int(partner.count()) > _COVER_MOST_POLYGONS \
-            or int(partner.vertex_count()) > _COVER_MOST_VERTICES:
+    if flat is None or flat < _SPLIT_MIN_ROWS:
         return None
-    px, py, psizes = partner.hull_and_hole_rings()
-    cover = _cover_boxes(px, py, psizes)
-    cover[:, :2] -= 1
-    cover[:, 2:] += 1
-    return flat_rows_within(layer, cover)
+    cover = _operand_near_cover(partner, _COVER_MOST_POLYGONS, _COVER_MOST_VERTICES)
+    return None if cover is None else flat_rows_within(layer, cover, _native=_native)
 
 
 def projected_deep(layer):
@@ -208,7 +170,7 @@ def projected_deep(layer):
     return bool(flatness._flattens_natively(layer))
 
 
-def flat_rows_within(layer, windows):
+def flat_rows_within(layer, windows, *, _native=False):
     """:func:`_flat_rows` (``own_frame=True``) of a deep layer, only the rows whose box touches a window.
 
     Parameters
@@ -231,11 +193,10 @@ def flat_rows_within(layer, windows):
     NotImplementedError
         As :func:`_flat_rows`.
     """
-    from davinci.placement import route_projection
+    from davinci._kernel import _operand_project
 
     try:
-        sizes, x, y, merged_cells, rows = route_projection(
-            layer, own_frame=True, windows=windows)
+        sizes, x, y, merged_cells, rows = _operand_project(layer, True, windows, _native)
     except (OverflowError, MemoryError, TypeError, ValueError) as exc:
         raise NotImplementedError(f"the flat projection is refused: {exc}") \
             from exc
@@ -268,17 +229,9 @@ def _holds_no_rows(layer):
     one already says. Measured on an IHP design (Lumos): ``... - svaricap``, svaricap
     an empty reference, 1.1 s and +645 MB per contact rule. O(1).
     """
-    get = functools.partial(object.__getattribute__, layer)
-    if not get("_valid"):
-        return False
-    kind = get("_lay_type")
-    if kind in ("polygon_ref", "edge_ref"):
-        index = get("_index_ref")
-        return index is not None and int(index.shape[0]) == 0
-    if kind == "polygon":
-        sizes = get("_sizes")
-        return sizes is not None and len(sizes) == 0
-    return False
+    from davinci._kernel import _operand_empty
+
+    return _operand_empty(layer)
 
 
 def _host_column(column):
@@ -298,15 +251,9 @@ def _host_column(column):
         sequence as an array; None for one numpy cannot read --
         :func:`_checked_carrier` then refuses the carrier (``TypeError``).
     """
-    if isinstance(column, np.ndarray):
-        return column
-    device = getattr(column, "device", None)
-    try:
-        if device is not None and hasattr(column, "detach"):
-            return column.detach().cpu().numpy()
-        return np.asarray(column)
-    except (TypeError, ValueError, RuntimeError):
-        return None
+    from davinci._kernel import _operand_host
+
+    return _operand_host(column)
 
 
 def _check_ring_windows(x, y, sizes, starts):
@@ -350,19 +297,12 @@ def _checked_carrier(layer):
     On the host, in numpy (:func:`_check_ring_windows`). The ring stream
     itself is checked again where C++ walks it.
     """
-    from davinci._kernel import port_p3_gather
+    from davinci._kernel import _operand_check
 
-    starts = (port_p3_gather(layer.offsets, layer.index_ref)
-              if layer.is_ref and isinstance(layer.index_ref, np.ndarray)
-              else layer.starts)
-    columns = [_host_column(c)  # loop-ok: four columns
-               for c in (layer.x, layer.y, layer.sizes, starts)]
-    if any(c is None for c in columns):  # loop-ok: four buffers
-        raise TypeError("native ring admission requires host buffers")
-    _check_ring_windows(*columns)
+    _operand_check(layer)
 
 
-def _bridged_rows(layer):
+def _bridged_rows(layer, *, _native=False):
     """:func:`_flat_rows` as a checked int64 ring stream (``join``'s rows).
 
     Parameters
@@ -380,11 +320,11 @@ def _bridged_rows(layer):
     NotImplementedError
         As :func:`_flat_rows` and :func:`_checked_carrier`.
     """
-    from davinci._kernel import check_stream
+    from davinci._kernel import _operand_stream
 
     _checked_carrier(layer)
-    x, y, sizes, _clockwise, _apart = _flat_rows(layer)
-    return check_stream(x, y, sizes)
+    x, y, sizes, _clockwise, _apart = _flat_rows(layer, _native=True)
+    return _operand_stream(x, y, sizes, _native)
 
 
 def _bridged_region(layer, key):
@@ -447,10 +387,10 @@ def _bridged_region(layer, key):
         if region is not None:
             _flatlog.finish(ticket, region)
             return region
-    x, y, sizes, clockwise, _apart = _flat_rows(layer, own_frame=True)
+    x, y, sizes, clockwise, _apart = _flat_rows(layer, own_frame=True, _native=True)
     region = Region.from_spans(key, x, y, sizes, clockwise=clockwise)
     _flatlog.finish(ticket, region)
-    if int(x.shape[0]) >= _TRIM_AFTER_MERGE:
+    if len(x) >= _TRIM_AFTER_MERGE:
         from davinci.heap import release_freed_heap
 
         del x, y, sizes
@@ -458,7 +398,7 @@ def _bridged_region(layer, key):
     return region
 
 
-def _edge_rows(layer):
+def _edge_rows(layer, *, owned=False):
     """A product edge layer's edges as ``(n, 4)`` int64 rows.
 
     Parameters
@@ -477,23 +417,14 @@ def _edge_rows(layer):
     NotImplementedError
         For anything but a flat edge owner or a reference into one.
     """
-    from davinci import flatness
-    from davinci.cpproute import _host
+    from davinci._kernel import _operand_edges
 
-    kind = object.__getattribute__(layer, "_lay_type")
-    if kind not in ("edge", "edge_ref") or not flatness._is_flat_already(layer) \
-            or flatness._deep_edge_owner(layer):
-        raise NotImplementedError(f"no C++ bridge for a {kind!r} layer here")
-    from davinci._kernel import port_p2_edge_columns
-
-    ea = layer.edge_array
-    return port_p2_edge_columns(*(_host(c) for c in
-                                  (ea.x1, ea.y1, ea.x2, ea.y2)))  # loop-ok: four buffers
+    return _operand_edges(layer, owned)
 
 
 #: A join reads its operands' held regions united only when one holds at
 #: most this fraction of the other's polygons (``_joined_view``).
-_JOIN_UNION_SHARE = 1 / 64
+_JOIN_UNION_SHARE = 1 / 8
 
 #: ``A - B`` / ``A & B`` merge only the rows of A that B reaches
 #: (``CppCommandsMixin._cpp_boolean_by_reach``) when A has at least this
@@ -628,15 +559,10 @@ class _RegionMeasure:
         Layer
             One clockwise box per window, unmerged.
         """
-        from davinci import _kernel
+        from davinci._kernel import _operand_windows
         from davinci.cpproute import _polygon_layer
-        if corners is None:
-            empty = _kernel.facade_sequence(0)
-            return _polygon_layer(self.layer, empty, empty, empty, clean=False)
-        x0, y0 = (np.asarray(c, dtype=np.int64) for c in corners)  # loop-ok: two interface columns
-        x, y, sizes = _kernel.facade_point_boxes(x0, y0, 0, 0, *size)
-        x, y, sizes = _kernel.tidy_rings(x, y, sizes)
-        return _polygon_layer(self.layer, x, y, sizes, clean=False)
+
+        return _polygon_layer(self.layer, *_operand_windows(corners, size), clean=False)
 
 
 def _flat_row_count(layer):
@@ -653,14 +579,9 @@ def _flat_row_count(layer):
         Each stored row's cell occurrences, summed (``flatness._flat_size``:
         no projection, O(stored rows)); None when it cannot be counted.
     """
-    from davinci import flatness
+    from davinci._kernel import _operand_flat_count
 
-    try:
-        if object.__getattribute__(layer, "_lay_type") not in ("polygon", "polygon_ref"):
-            return None
-        return int(flatness._flat_size(layer))
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError, RuntimeError):
-        return None
+    return _operand_flat_count(layer)
 
 
 def _held_region(layer):
@@ -677,13 +598,10 @@ def _held_region(layer):
         The region its commands read, when it exists already -- nothing is
         merged here; None for a product layer or one not merged yet.
     """
+    from davinci._kernel import _operand_held
     from davinci.cpproute import CppLayer
 
-    if not isinstance(layer, CppLayer) or layer._mhandle is False:
-        return None
-    if layer._mhandle is not None:
-        return layer._mhandle
-    return layer._handle
+    return _operand_held(layer) if isinstance(layer, CppLayer) else None
 
 
 def _joined_view(mine, theirs):
@@ -717,7 +635,24 @@ def _joined_view(mine, theirs):
     operands' union cost more than the rows' merge -- the six-layer
     GatPoly:filler chain took 552 s instead of 11 s on OpenTestChip when
     every operand was merged and united step by step -- and a region made
-    for a filler read would be held for the run.
+    for a filler read would be held for the run; a join read only by a
+    two-layer check never needs the whole view (the check merges the rows
+    its partner reaches), so nothing is built here that the rows' merge
+    would not build. The IHP metal fill rules read
+    ``metal_drw.join(metal_filler)`` with BOTH regions held -- the deck
+    merges the drawn metal and the fill once in the parent of its table
+    workers -- and the union answers in the join (basilisk's metal1: 17 s,
+    the fill's 545,992 squares touching no drawn metal) where the rows'
+    merge of both, 10.8 M polygons, took 48 s and +7 GiB at the worker's
+    peak.
+
+    THE SHARE. With the union's clusters split by what can share a point
+    (``exact_tasks.cpp``), a polygon of one operand whose box meets no box
+    of the other is copied, and only the polygons that can touch are
+    merged, so the union of two held regions costs about its copies where
+    the operands lie apart; 1/8 admits the fill rules' joins (basilisk's
+    metal1: 545,992 squares against 10,273,794 polygons, 0.053) and still
+    refuses the chain's operands of a size.
 
     THE LARGE OPERAND FIRST: the union answers each polygon of its first
     operand whose box meets no polygon of the second as it stands, with no
@@ -737,9 +672,12 @@ def _joined_view(mine, theirs):
     held = _held_region(mine), _held_region(theirs)
     if held[0] is None or held[1] is None:
         return False
-    small, large = sorted(held, key=lambda region: int(region.count()))
-    if int(small.count()) > int(large.count()) * _JOIN_UNION_SHARE:
+    from davinci._kernel import _operand_join_order
+
+    order = _operand_join_order(*held, _JOIN_UNION_SHARE)
+    if not order:
         return False
+    small, large = held if order > 0 else (held[1], held[0])
     pieces, merged = _boolean_of(large, small, "or")
     return pieces if merged is None else merged
 
@@ -1064,18 +1002,12 @@ def _answered_in_cells(layer, other, op, native_only=False):
     the most).
     """
     from davinci._cpphier import hier_boolean
-    from davinci._cpphier_cover import cover_takes
+    from davinci._kernel import _operand_lift
 
     kept = _kept_deep(layer, other, op)
     if kept is not None:
         return kept
-    lift = None
-    if op in ("and", "not"):
-        if _deep_pair_wanted(layer, other):
-            lift = functools.partial(_deep_lifted, layer, other, op, native_only=native_only)
-        elif cover_takes(layer, other) \
-                and _deep_pair_wanted(layer, other, built_ok=True):
-            lift = functools.partial(_deep_lifted, layer, other, op, built_ok=True, native_only=native_only)
+    lift = _operand_lift(layer, other, op, native_only)
     return hier_boolean(layer, other, op, lift=lift)
 
 
@@ -1162,14 +1094,9 @@ def _stitchable(name, handle):
     NotImplementedError
         When a hole is still not inside its hull after that.
     """
-    if handle.exportable():
-        return handle
-    placed = handle.with_stranded_holes_placed()
-    if placed is None or not placed.exportable():
-        raise NotImplementedError(
-            f"{name}: a hole of the answer is not inside its hull, "
-            "so its rings cannot be stitched")
-    return placed
+    from davinci._kernel import _operand_stitchable
+
+    return _operand_stitchable(name, handle)
 
 
 def _boolean_of(mine, theirs, op):
@@ -1199,11 +1126,9 @@ def _boolean_of(mine, theirs, op):
     subtractions took 5.5 of the slice's 15.8 s. An operand is merged, so
     it is its own merged view.
     """
-    if mine.is_empty():
-        return (mine if op in ("and", "not") else theirs), None
-    if theirs.is_empty():
-        return (theirs if op == "and" else mine), None
-    return mine.boolean_split(theirs, op)
+    from davinci._kernel import _operand_boolean_of
+
+    return _operand_boolean_of(mine, theirs, op)
 
 
 def _kept_deep(layer, other, op):
@@ -1234,34 +1159,6 @@ def _kept_deep(layer, other, op):
     if op == "or":
         return _deep_union(layer, other)
     return None
-
-
-def _rectilinear_rows(layer):
-    """Whether every stored row of a polygon layer has only axis-parallel edges.
-
-    Parameters
-    ----------
-    layer : Layer
-        A product polygon layer or reference.
-
-    Returns
-    -------
-    bool
-        True when each edge of each stored ring, the closing edge included,
-        keeps x or y; True for a layer with no rows.
-
-    Notes
-    -----
-    Reads the stored rows (``row_vertices``: the owner's own columns, a
-    reference's rows gathered for the call), never the flat projection.
-    Cost: one pass over the stored vertices and a bool column of their
-    length.
-    """
-    from davinci._kernel import facade_polygon_facts, facade_reduce
-
-    x, y, sizes, _offsets = layer._host_row_vertices()
-    ortho, _ring = facade_polygon_facts(x, y, sizes)
-    return facade_reduce(ortho) == ortho.size
 
 
 def _deep_union(layer, other):
@@ -1427,18 +1324,18 @@ def _host_deep_merged(layers, rectilinear):
             or (rectilinear and not all(_host_rectilinear(*got[:3]) for got in rows)):  # loop-ok: operands
         return None
     x, y, sizes, ctid = (_kernel.p7_concat(cols).astype(cols[0].dtype, copy=False) for cols in zip(*rows))  # loop-ok: four
+    variants, counts = _kernel.generate_owner_columns(sizes, ctid)
     comb = Layer.from_vertices(mine.layer, mine.datatype, x, y, sizes, layout=core,
-                               polygon_array=PolygonArray(ctid.astype(np.uint32), sizes.astype(np.uint32)))
-    got = _cppresolve.resolved(comb, 0)
+                               polygon_array=PolygonArray(variants, counts))
+    got = _cppresolve.resolved(comb, 0, owned=True)
     if got is None:
         return None
     rx, ry, rs, frame, _pid = got
     answer, out_frame, _why = _kernel.sized_per_frame(
-        _key(mine), rx, ry, rs.astype(np.int64, copy=False), frame.astype(np.int64, copy=False), 0, 0, 0)
+        _key(mine), rx, ry, rs, frame, 0, 0, 0, owned=True)
     if answer is None:
         return None
-    stream = (answer[0].astype(rx.dtype), answer[1].astype(rx.dtype), answer[2])
-    return host_deep_generated(mine, plan, stream, out_frame)
+    return host_deep_generated(mine, plan, answer, out_frame)
 
 
 def _host_rectilinear(x, y, sizes):
@@ -1456,9 +1353,9 @@ def _host_rectilinear(x, y, sizes):
     bool
         True when each vertex shares x or y with the next one of its ring.
     """
-    from davinci import _kernel
+    from davinci._kernel import _operand_rectilinear
 
-    return not x.size or not _kernel.port_p2_rows_sloped(x, y, sizes)
+    return _operand_rectilinear(x, y, sizes)
 
 
 def _deep_edge_rows(layer):
@@ -1559,60 +1456,13 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         NotImplementedError
             When the layer cannot be bridged.
         """
-        from davinci import _kernel
-        from davinci.cpproute import _key, _sync_threads
+        from davinci._kernel import _operand_region
+        from davinci.cpproute import _sync_threads
 
         if _kind(self) != "polygon":
             raise NotImplementedError("a C++ region needs polygons")
-        # EVERY ROUTED COMMAND READS ITS OPERANDS HERE FIRST, so this is where
-        # the run's thread setting reaches the geometry core's OpenMP.
         _sync_threads()
-        if self._mhandle is False:
-            from davinci import _flatlog
-
-            ticket = _flatlog.start(self, "derived / flat result")
-            # A SPLIT ANSWER'S PARTS OR A JOIN'S ROWS: a whole layer's rows --
-            # a power mesh's chip-wide cluster among them -- so the view is
-            # the span merge's, which cuts a giant cluster in strips merged
-            # across the threads (merged_exact unions a cluster at once, on
-            # one thread). On caravel_180014fb (GF180) the join metal1 =
-            # metal1_drawn + metal1_dummy, 1.71 M flat rings, merged in
-            # 48.1 s that way and in 4.8 s here, the same polygons. A split
-            # answer's parts are read rows and the few pieces cut where the
-            # partner reached, and a piece -- or a joined polygon -- may have
-            # holes: each goes as a ring of its own wound against its hull,
-            # never stitched in -- a stitched hole whose corners touch other
-            # holes is filled by the re-merge (10,000 dbu^2 on a lattice of
-            # squares kissing at corners). Memory: the ring stream, 16 B per
-            # vertex and 8 B per ring, while the merge runs.
-            self._mhandle = _kernel.Region.from_spans(
-                _key(self), *self._handle.hull_and_hole_rings(),
-                clockwise=True)
-            _flatlog.finish(ticket, self._mhandle)
-        if self._mhandle is not None:
-            return self._mhandle
-        if self._handle is None:
-            # AN EMPTY READ IS AN EMPTY REGION, with no flatten: the deck
-            # names 286 polygon layers and a design carries a few dozen,
-            # and every absent one costs a plan and a composition. So is an
-            # empty reference, whatever it refers into (_holds_no_rows).
-            if _holds_no_rows(self._source):
-                self._handle = _kernel.Region.empty(_key(self))
-                return self._handle
-            # a forgotten read's region an answer held until now goes
-            # before this merge, not after it (davinci._cppheld)
-            release_forgotten()
-            # A REGION LENT TO THIS READ'S ARGUMENT READERS is the same
-            # merge of the same rows: taken, not built a second time
-            lent = take_lent_region(self)
-            self._handle = _bridged_region(self._source, _key(self)) if lent is None else lent
-            if self._is_read():
-                # a deck keeps its reads for the run: a region no command
-                # reads again is released past a budget (davinci._cppheld)
-                region_built(self)
-        else:
-            region_read(self)
-        return self._handle
+        return _operand_region(self)
 
     def _cpp_edges(self):
         """The flat-engine edge set of this edge layer.
@@ -1629,22 +1479,11 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
             malformed, or an edge lies past int32, which the geometry
             core's 32-bit edges cannot hold.
         """
-        from davinci import _kernel
-        from davinci.cpproute import _key, _sync_threads
+        from davinci._kernel import _operand_edge_handle
+        from davinci.cpproute import _sync_threads
 
         _sync_threads()
-        if self._handle is None:
-            if _holds_no_rows(self._source):
-                # an empty reference: no rows to read, flat or not
-                self._handle = _kernel.Edges.from_rows(
-                    _key(self), np.zeros((0, 4), dtype=np.int64))
-                return self._handle
-            try:
-                self._handle = _kernel.Edges.from_rows(
-                    _key(self), _edge_rows(self._source))
-            except (OverflowError, TypeError, ValueError) as exc:
-                raise NotImplementedError(str(exc)) from exc
-        return self._handle
+        return _operand_edge_handle(self)
 
     def _cpp_stream(self):
         """This layer's rows, flat and unmerged, as int64 columns.
@@ -1654,12 +1493,9 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         tuple of numpy.ndarray
             ``(x, y, sizes)``.
         """
-        if self._cpp_hollow():
-            return self._cpp_rings()
-        if _kind(self) == "polygon" and _holds_no_rows(self._source):
-            empty = np.zeros(0, dtype=np.int64)
-            return empty, empty, empty
-        return _bridged_rows(self._source)
+        from davinci._kernel import _operand_row_stream
+
+        return _operand_row_stream(self, False)
 
     def _cpp_rows_region(self):
         """This polygon layer's rows as a flat-engine region, unmerged.
@@ -1687,13 +1523,9 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         Memory: none for a produced layer; a read's rows once, as
         :meth:`_cpp_stream` holds them.
         """
-        from davinci import _kernel
-        from davinci.cpproute import _key
+        from davinci._kernel import _operand_rows_region
 
-        if self._cpp_hollow():
-            return self._cpp_rows_handle()
-        return _kernel.Region.from_rings(_key(self), *self._cpp_stream(),
-                                         merge=False)
+        return _operand_rows_region(self)
 
     def _cpp_fallback(self, name, *args, **kwargs):
         """Hand a call this route cannot take to the command's interface, counted.
@@ -1722,7 +1554,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         """
         from davinci.cpproute import _FALLEN
 
-        _FALLEN[name] += 1
+        _FALLEN.record(name)
         return self._cpp_interface(name, *args, **kwargs)
 
     def _cpp_interface(self, name, *args, **kwargs):
@@ -1870,23 +1702,9 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         the merged region this layer holds, which is the handle its kept
         view reads.
         """
-        from davinci.cpproute import CppLayer, MergedView, _set_slot
+        from davinci._kernel import _operand_view_owner
 
-        # a split answer's rows are its merged view (`_cpp_rows_handle`)
-        own_rows = self._mhandle if _set_slot(self, "_split") else self._handle
-        if self._cpp_hollow() and own_rows is rows_handle:
-            return self
-        owner = _set_slot(self, "_mview")
-        if isinstance(owner, MergedView) and owner._handle is rows_handle:
-            return owner._cpp_view_owner(rows_handle)
-        if isinstance(owner, CppLayer) and not isinstance(owner, MergedView) \
-                and owner._handle is rows_handle:
-            return owner
-        born = CppLayer.born(_kind(self), self, rows_handle)
-        object.__setattr__(born, "_kept_as_view", True)
-        if not isinstance(owner, MergedView):
-            object.__setattr__(self, "_mview", born)
-        return born
+        return _operand_view_owner(self, rows_handle)
 
     def _cpp_owner_id(self, rows_handle):
         """The registry ids a reference into ``rows_handle`` carries.
@@ -1922,16 +1740,9 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         are not its stored rows, so the reference names that view; likewise
         a reference over one (:func:`_deep_edge_rows`).
         """
-        from davinci.cpproute import _set_slot, reserve_owner
+        from davinci._kernel import _operand_owner_id
 
-        if _kind(self) == "edge" and not self._cpp_hollow() and not _deep_edge_rows(self):
-            base = _set_slot(self, "_lay_id")
-            if base is None:
-                raise NotImplementedError(
-                    "an unregistered edge layer has no rows to reference")
-            return base, _set_slot(self, "_edge_owner_id")
-        base = reserve_owner(self._cpp_view_owner(rows_handle))
-        return base, (base if _kind(self) == "edge" else None)
+        return _operand_owner_id(self, rows_handle)
 
     def _cpp_reference(self, name, rows_handle, rows, picked, merged=None):
         """Count one routed selection and answer it as a reference.
@@ -1978,46 +1789,17 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         rows in: the call goes to the command's interface, which refuses it
         in its own words (``NotImplementedError`` raised here makes it so).
         """
+        from davinci._kernel import _operand_reference
         from davinci.cpproute import _copy_slots
-        from davinci.layer import Layer, edges_known_merged, mark_edges_merged
+        from davinci.layer import edges_known_merged, mark_edges_merged
 
         if self._layout is None:
-            raise NotImplementedError(
-                f"{name}: a layer without a layout has no registry")
+            raise NotImplementedError(f"{name}: a layer without a layout has no registry")
         kind = _kind(self)
-        # THE INDEX IS NUMPY, as the rows the C++ answer named, and every
-        # reader indexes it as an int64 array
-        within = np.ascontiguousarray(rows, dtype=np.int64)
-        # ONE HOP ONLY WHERE THE HANDLE'S ROWS ARE THE INDEX'S: a reference
-        # this route made holds just its handle, the picked rows, and an
-        # adopted EDGE reference reads its own rows in its order
-        # (``_edge_rows``), so handle row i is index entry i. An adopted
-        # POLYGON reference's handle is its source read merged and flat
-        # (``_bridged_region``): its rows are not the index's -- a deep
-        # reference's 164 stored rows read as 1,476 placed vias on
-        # caravel_180014fb (GF180 MIMTM.2) -- so the answer names that merged
-        # view's rows, as for any polygon layer the route adopts
-        # A deep edge owner's handle is its PROJECTED edges, not its rows.
-        aligned = self._cpp_hollow() or (kind == "edge" and not _deep_edge_rows(self))
-        if self.is_ref and aligned and rows_handle is self._handle:
-            parent = self._index_ref
-            base = self._ref_base_id
-            # one hop: the parent's positions at the kept rows (refs.flatten_chain)
-            from davinci._kernel import facade_column
-
-            index = facade_column(parent, "int64", rows=within)
-            edge_owner, clean = self._edge_owner_id, self._clean
-        else:
-            (base, edge_owner), index = self._cpp_owner_id(rows_handle), within
-            clean = merged is None
-        ref = Layer(kind + "_ref", self._layer, self._datatype,
-                    layout=self._layout)
-        ref._ref_base_id, ref._index_ref = base, index
-        ref._clean, ref._edge_owner_id = clean, edge_owner
+        ref = _operand_reference(self, kind, rows_handle, rows, merged)
         out = self._cpp_answer(name, picked, kind=kind, merged=merged)
         _copy_slots(ref, out)
         if kind == "edge" and edges_known_merged(self):
-            # a subset of merged edges is merged edges (Layer.select's rule)
             mark_edges_merged(out)
         return out
 
@@ -2051,25 +1833,13 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         answered its rows out of order is re-selected in order, so the
         handle's row i is always the reference's row i.
         """
-        from davinci import _kernel
+        from davinci._kernel import _PinnedColumn, _operand_selection
 
-        if picked is rows_handle:
-            rows = _kernel.facade_sequence(rows_handle.count(), increment=True)
-        else:
-            rows = rows_handle.rows_of(picked)
-        try:
-            rows, changed = _kernel.facade_selection_rows(rows)
-        except ValueError as exc:
-            raise NotImplementedError(
-                f"{name}: a kept row is not one of the receiver's") from exc
-        if changed:
-            picked = rows_handle.select(rows)
-        if picked is not rows_handle and rows.size == rows_handle.count():
-            # EVERY ROW KEPT (ascending, distinct, in range: 0..n-1): the
-            # receiver's own handle answers, and the selector's copy of all
-            # of its polygons goes now instead of living as long as the answer
-            picked = rows_handle
-        return self._cpp_reference(name, rows_handle, rows, picked)
+        rows, picked = _operand_selection(name, rows_handle, picked)
+        reference = self._cpp_reference
+        if isinstance(rows, _PinnedColumn) and getattr(reference, "__func__", None) is not CppCommandsMixin._cpp_reference:
+            rows = rows.export()
+        return reference(name, rows_handle, rows, picked)
 
     # ------------------------------------------------------------- counts
 
@@ -2144,9 +1914,12 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         if not self._cpp_hollow() or self._lay_type not in ("polygon",
                                                             "polygon_ref"):
             return Layer.sizes.fget(self)
+        from davinci._kernel import _operand_cached_sizes, _operand_ring_sizes
+
         if self._lay_type == "polygon_ref":
-            return self._handle.rings()[2]
-        return self._cpp_rings()[2]
+            return _operand_ring_sizes(self._handle)
+
+        return _operand_cached_sizes(self)
 
     @property
     def edge_array(self):
@@ -2173,9 +1946,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         long as the owner -- to write none. Memory here: 24 B per edge of
         the reference, for the length of the call.
         """
-        from davinci.arrays import EdgeArray
-        from davinci._kernel import facade_column
-        from davinci.cpproute import _checked_width, _width
+        from davinci._kernel import _operand_reference_edges
         from davinci.layer import Layer
 
         get = functools.partial(object.__getattribute__, self)
@@ -2183,15 +1954,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
                 or self._layout is None \
                 or not self._layout.store.is_reserved(get("_ref_base_id")):
             return Layer.edge_array.fget(self)
-        index = get("_index_ref")
-        rows = self._handle.rows()
-        if rows.shape[0] != int(index.shape[0]):
-            return Layer.edge_array.fget(self)
-        width = _checked_width(_width(self._layout), *(rows[:, i] for i in range(4)))
-        cols = [facade_column(rows[:, i], width)
-                for i in range(4)]  # loop-ok: four columns
-        poly_id = facade_column(index, "int64")
-        return EdgeArray(poly_id, *cols)
+        return _operand_reference_edges(self)
 
     def forget(self):
         """Release this layer: a reference, or a generated owner.
@@ -2221,28 +1984,15 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         (``davinci._cpphier.defer_forget``).
         """
         from davinci._cpphier import defer_forget
-        from davinci.cpproute import _set_slot
-        from davinci.layer import Layer, _kept_view
+        from davinci._kernel import _operand_release
+        from davinci.layer import _kept_view
 
         self._check()
         if _kept_view(self):
             defer_forget(self)
             return None
         self._rings = None
-        if self._source is not None and self._is_read():
-            read_forgotten(self)
-            return None
-        if self._cpp_hollow():
-            # A HOLLOW ANSWER has no product slots to read: `Layer.forget`
-            # would materialise it only to drop it.
-            released = _set_slot(self, "_index_ref") is None
-            self._invalidate()
-        else:
-            released = Layer.forget(self)
-        # an answer that held a forgotten read's region may have been its
-        # last holder
-        release_forgotten()
-        return released
+        return _operand_release(self, read_forgotten, release_forgotten)
 
     # ----------------------------------------------------------- booleans
 
@@ -2357,6 +2107,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
             (:func:`_flat_row_count`), so a decline costs no projection or
             merge of either layer.
         """
+        from davinci._kernel import _operand_near_partner, _operand_small_beside
         from davinci.cpproute import CppLayer
 
         if not _NEAR_PARTNER or type(self) is not CppLayer \
@@ -2370,7 +2121,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
                 or _holds_no_rows(source):
             return None  # a held or lent merge of B costs nothing more to read
         theirs_rows = _flat_row_count(source)
-        if theirs_rows is None or theirs_rows < _SPLIT_MIN_ROWS:
+        if not _operand_near_partner(theirs_rows, _SPLIT_MIN_ROWS):
             return None
         mine = _held_region(self)
         if mine is None:
@@ -2379,11 +2130,10 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
             if self._source is None:
                 return None
             mine_rows = _flat_row_count(self._source)
-            if mine_rows is None or mine_rows > _NEAR_MOST_ROWS \
-                    or mine_rows * _NEAR_SHARE > theirs_rows:
+            if not _operand_small_beside(mine_rows, theirs_rows, _NEAR_SHARE, _NEAR_MOST_ROWS):
                 return None
             mine = self._cpp_region()
-        if int(mine.count()) * _NEAR_SHARE > theirs_rows:
+        if not _operand_small_beside(int(mine.count()), theirs_rows, _NEAR_SHARE):
             return None
         return mine
 
@@ -2413,22 +2163,16 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
             When ``other``'s rows cannot be bridged.
         """
         from davinci import _cpphier
-        from davinci._kernel import Region
-        from davinci.cpproute import _key, _sync_threads
-
+        from davinci._kernel import _operand_reached
+        from davinci.cpproute import _sync_threads
         from davinci import _flatlog
 
         source = object.__getattribute__(other, "_source")
         _sync_threads()
         _checked_carrier(source)
         ticket = _flatlog.start(source, "rows reached by partner")
-        x, y, sizes, clockwise, _merged_cells = _flat_rows(source, own_frame=True)
-        rows = int(sizes.shape[0])
-        theirs = Region.split_spans_by_reach(
-            _key(other), x, y, sizes, reach_of, rows // _SPLIT_REACHED_SHARE,
-            clockwise=clockwise, op="near")
-        if theirs is None:
-            theirs = Region.from_spans(_key(other), x, y, sizes, clockwise=clockwise)
+        x, y, sizes, clockwise, _merged_cells = _flat_rows(source, own_frame=True, _native=True)
+        theirs = _operand_reached(other, x, y, sizes, reach_of, _SPLIT_REACHED_SHARE, clockwise)
         _flatlog.finish(ticket, theirs)
         _cpphier._ANSWERED["large operand cut to a small one's reach"] += 1
         return theirs
@@ -2516,7 +2260,7 @@ class CppCommandsMixin(CppChecksMixin, CppFiltersMixin):
         ticket = _flatlog.start(self._source)
         # an own-frame cell's merged polygons come as hulls and their holes
         # as rings of their own; the split keeps a far hull's holes with it
-        near = _flat_rows_near(self._source, theirs) if op == "and" else None
+        near = _flat_rows_near(self._source, theirs, _native=True) if op == "and" else None
         if near is not None:
             # only the rows that can meet B, and how many the layer holds
             x, y, sizes, clockwise, _merged_cells, rows = near
@@ -2651,6 +2395,7 @@ def _pending_rows(layer):
         well formed; a :class:`~davinci.cpproute.JoinedRows` not yet read,
         its own operands; None for anything else (its rows are joined now).
     """
+    from davinci._kernel import _operand_pending_read
     from davinci.cpproute import CppLayer, JoinedRows
 
     if isinstance(layer, JoinedRows):
@@ -2659,13 +2404,7 @@ def _pending_rows(layer):
     if type(layer) is not CppLayer or not get(layer, "_valid"):
         return None
     source = get(layer, "_source")
-    if source is None or not source._is_read() or _kind(source) != "polygon" or _raw(source):
-        return None
-    try:
-        _checked_carrier(source)
-    except NotImplementedError:
-        return None
-    return (layer,)
+    return (layer,) if _operand_pending_read(source) else None
 
 
 def _run_routed_method(name, method, receiver, args, kwargs):
@@ -2790,7 +2529,7 @@ def _spoken_as_routed(name, method):
             # The Layer facade answers these natively (davinci._port_p8_cmds);
             # it is the interface, not a legacy body.
             return _facade_command(self, name, args, kwargs)
-        fallen = sum(_FALLEN.values())
+        fallen = _FALLEN.total()
         # THE COMMAND'S SCOPE (davinci.cmdscope): one free-memory reading
         # for its length, and the geometry core's transients handed back
         # when the scope of a long routed command closes.
@@ -2798,7 +2537,7 @@ def _spoken_as_routed(name, method):
         try:
             return _run_routed_method(name, method, self, args, kwargs)
         except (TypeError, ValueError, OverflowError) as exc:
-            if not port_form or sum(_FALLEN.values()) != fallen:
+            if not port_form or _FALLEN.total() != fallen:
                 raise
             return self._cpp_refused(name, exc, args, kwargs)
         except (OSError, NotImplementedError) as exc:
@@ -2807,7 +2546,7 @@ def _spoken_as_routed(name, method):
             # the route cannot export (``_cpp_answer``): the interface checks
             # the call first, so a malformed one is refused in the command's
             # words; a well-formed one raises this error.
-            if facade_interface or sum(_FALLEN.values()) != fallen:
+            if facade_interface or _FALLEN.total() != fallen:
                 raise
             if native_interface and isinstance(exc, NotImplementedError) \
                     and "cache" not in str(exc) and "open" not in str(exc):

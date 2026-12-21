@@ -127,8 +127,8 @@ process's affinity mask (`os.process_cpu_count` on Python 3.13+, `os.sched_getaf
 on Linux before that) so a container or a `taskset` builds on the CPUs it was actually
 given.
 
-**Many CPUs and little memory:** per-compiler memory was not measured for
-1.3.1. If a compiler is killed for memory (`Killed signal terminated program
+**Many CPUs and little memory:** per-compiler memory is not
+measured. If a compiler is killed for memory (`Killed signal terminated program
 cc1plus`, or a build stops without a compiler error), reduce concurrent
 compilation with `DAVINCI_BUILD_JOBS`:
 
@@ -138,8 +138,15 @@ DAVINCI_BUILD_JOBS=4 pip install .          # or: DAVINCI_BUILD_JOBS=4 ./build.s
 
 setuptools' own `--parallel` option could not do this: it fans out across *extensions*,
 one thread per `Extension`, so with two extensions it would compile at most two sources
-at once. `build_ext.build_extension` in `setup.py` instead replaces the compiler's
-per-object step with a thread pool for the duration of each extension's build.
+at once. `build_ext.build_extensions` in `setup.py` instead collects every translation
+unit of both extensions and of the tool into **one** thread pool, the largest source
+first, and links once the pool is done. Since 1.4.0 `davinci._kernel` is compiled from
+`_kernel.pyx` and every `_kernel_<part>.pyx` beside it: each part is its own Cython
+module and generated C++ unit, and all are linked into `_kernel`'s one shared object
+(`davinci/_kernelparts.py` imports them; `davinci._kernel` re-exports every name).
+Cython runs on every `.pyx` at once (one forked
+process per module) and writes the generated C++ under `python/build/cython/`. Every
+build is `-O3 -g0` with the target's `-march`: no debug information.
 
 ### For this CPU, or for any CPU
 
@@ -158,6 +165,31 @@ so it decides. The reports do not depend on it: every source compiles with
 `-ffp-contract=off`, so no multiply-add is fused on a CPU that has the instruction.
 A build tree left by a build with other flags is rebuilt whole.
 
+### The tuned build
+
+`DAVINCI_TUNE=1` (`./install.sh --tune`) asks for a **tuned** build. It is off by
+default -- the default build is the one the published results measured -- and becomes the default only
+once measured faster with the same answers. It reads the machine and adds:
+
+| what | flags | detected from |
+|---|---|---|
+| this CPU, by name | `-march=NAME -mtune=NAME` in place of `-march=native` | the compiler's own report for `native` (GCC); on a hybrid CPU "native" also carries the core the compiler happens to run on, so two compiles of one unit could differ |
+| direct calls inside an extension | `-fno-semantic-interposition -fno-plt`, links `-Wl,-O1 -Wl,-Bsymbolic-functions` | -- |
+| libm without errno | `-fno-math-errno` | -- (the engine reads `errno` only after `strtod` and system calls) |
+| link-time optimisation | `-flto`, links `-flto=N -fuse-linker-plugin` | GCC only; N per link MEASURED on this machine: `install.sh --tune` reads its record of an earlier tuned build's LTO memory (`installer/ltomem.py`, `~/.cache/davinci/machine/lto-memory.json`) -- the whole-program steps' peak and one job's peak -- and runs as many jobs as the memory available now carries, at most every usable CPU; the machine's first tuned build runs every usable CPU and is measured. Without the installer, every usable CPU. No size or limit is assumed |
+
+```bash
+DAVINCI_TUNE=1 pip install . --no-build-isolation          # tuned, for this machine
+DAVINCI_TUNE=1 DAVINCI_LTO_JOBS=0 pip install . ...         # tuned without LTO
+DAVINCI_TUNE=1 DAVINCI_LTO_JOBS=4 pip install . ...         # 4 LTO jobs per link
+```
+
+What stays: `-O3 -g0`, `-ffp-contract=off` on every unit, `-fwrapv` on the distance
+kernels; never `-ffast-math` or `-Ofast`. `DAVINCI_MARCH=generic` (or a name) is kept as
+given. The build log names what was detected (`davinci: tuned build: ...`), and the
+installer prints the LTO measurement (`lto  measured ...`); `python3 installer/ltomem.py show`
+prints this machine's record.
+
 ### The requirement files
 
 | file | holds |
@@ -173,8 +205,8 @@ CSR cell graph and connected-component labelling are implemented in C++.
 `requirements-test.txt` has to — that is why Cython, setuptools and wheel are listed
 there rather than left to `pyproject.toml`'s build-system table.
 
-> Neither extension compiles against the NumPy C API: `_core.pyx` and `_kernel.pyx`
-> only `import` numpy at the Python level, never `cimport` it, and `include_dirs` names
+> Neither extension compiles against the NumPy C API: no Cython module (`_core.pyx`,
+> `_kernel.pyx` and its `_kernel_<part>.pyx` parts) `cimport`s numpy; they only `import` it, and `include_dirs` names
 > the engine's headers (and Clipper2's) alone. So the extensions have no direct NumPy
 > C-ABI version dependency; diagnose an import failure from its traceback and the
 > installed package versions.
@@ -192,12 +224,13 @@ python -c "import davinci; print(davinci.__version__)"
 
 ## 3. ⚠️ Always clean first
 
-**`rm -rf build davinci/_core.cpp davinci/_kernel.cpp` before every build.** This is
-not superstition:
+**`rm -rf build davinci/_core.cpp davinci/_kernel.cpp` before every build.** (Since
+1.4.0 Cython writes its output under `build/cython/`, so `rm -rf build` alone clears it;
+the two file names are for a tree built by an earlier version.) This is not superstition:
 
 - **setuptools does not track headers.** Change a `.hpp` and it sees nothing to do, so
   the old object files are reused and your fix appears to have no effect.
-- **Cython regenerates `_core.cpp` and `_kernel.cpp` on *timestamp*, not on content or
+- **Cython regenerates its C++ (under `build/cython/`) on *timestamp*, not on content or
   directives.** A `.pyx` edit that does not move the clock forward is silently ignored.
 - **Two environments can share `python/build/`.** A tree left by a different interpreter
   or a different flag set is reused without complaint — a coverage build reusing an
@@ -226,26 +259,142 @@ A C++ or `.pyx` change requires the full clean ritual from §2.
 
 ## 5. GPU support
 
-Building the package needs no GPU compiler or device. On an eligible GPU run,
-the OpenCL runtime builds the program or loads a matching cached binary.
+Building the package needs no GPU compiler or device. Where the machine has the CUDA
+toolkit's `nvcc` and a CUDA card, the build also compiles the device lane's kernels for
+that card (the CUDA routes, below); on an eligible GPU run the OpenCL runtime builds its
+program or loads a matching cached binary.
 The hardware guide gives the whole-deck measurements. [Hardware](guide/hardware.rst)
 
 ```python
 import davinci
-davinci.settings.device = "gpu"        # "cpu" (the default), "gpu" or "auto"
+davinci.settings.device = "auto"       # the default; or "cpu", or "gpu"
+davinci.settings.gpu = "auto"          # the default; "off" keeps every command on the host
 ```
 
-A GPU run answers every command on the host, as a CPU run does, except that the
-one-layer distance checks (`space`, `isolated`) run on the C++ kernels' OpenCL device
-lane, and a net extraction joins its rings there, each only where the machine's cached
-measurements predict a saving (measure a machine once with
-`DAVINCI_OPENCL_RECALIBRATE=1`; `settings.gpu_distance_min_edges` is an optional restriction).
-Setting `device = "gpu"` checks only the word: where the OpenCL lane is unavailable the
-run computes on the CPU and says so once in the log — install or repair the OpenCL
-loader and the GPU driver.
+By default (`device = "auto"`, `gpu = "auto"`) a run uses the machine's OpenCL GPU
+and the CPU together, with the same answers either way. Every command answers on the
+host, as on a CPU run, except the work the C++ kernels' OpenCL device lane takes, each
+call where the machine's cached measurements give the device the call
+(`settings.gpu_distance_min_edges` is an optional restriction):
+
+- every distance check: the one-layer `space` and `isolated`, the two-layer `separation`,
+  `enclosing`, `overlap` and `enclosed` (flat, and the deep `enclosed` pass), a polygon's
+  own `width` and `notch`, and each of them under `props_eq` / `props_ne` between `nets`
+  answers;
+- a net extraction's joins, where the device path holds no more host memory than the
+  host join (at the same speed a run may not hold more memory);
+- the merges' box clusters and coalesced-rectangle unions, where the process already
+  holds the device lane;
+- `interacting` / `not_interacting` (counted or not) between two merged polygon layers
+  without holes, of at least 16,384 polygons together, where the device path holds no
+  more host memory than the CPU's relation: the polygon pairs that share a point are the
+  net extraction's device join, counted per receiver polygon.
+
+Every device path is exact -- the host re-derives every device row with the CPU's rules --
+so the lane takes its work even where it is not faster.
+The measurements are per engine build: the first run of a new build on a machine with an
+OpenCL GPU measures it once, in a child process of its own (a few seconds; the run's own
+processes never open the driver to measure), and every later run reads them;
+`DAVINCI_OPENCL_RECALIBRATE=1` measures again. `install.sh` measures at the end of an
+install and records each OpenCL device's launch facts (compute units, work-group and
+local-memory limits, vector widths, NVIDIA compute capability) in `machine-profile.json`;
+the lane sizes its work-groups from the device. On a machine without a usable OpenCL GPU
+an `"auto"` run is a CPU run. `device = "gpu"`
+(or `gpu = "on"`) asks for the device: every eligible distance check and net join goes
+to it, whatever the measured costs predict; where the OpenCL lane is unavailable the run
+computes on the CPU and says so once in the log — install or repair the OpenCL loader
+and the GPU driver. The processes of a run share a card (a slot each, as many as the
+machine has threads), its memory divided among the live holders. `device = "cpu"` or `gpu = "off"` (`DAVINCI_GPU=off`) keeps every
+command on the host and opens no device library; the tests and CI name their path that
+way (`off` for the CPU path, `on` for the GPU path).
 
 **The word is `"gpu"`, and `"cuda"` is refused** — that name belongs to one vendor's
-backend, and this is the API a deck writes against.
+backend, and this is the API a deck writes against. Which backend reaches the GPU is the
+compute route's business, below.
+
+### The compute routes
+
+The device lane reaches a device by one of these routes; every one answers the CPU
+kernels' rows exactly:
+
+| route | `DAVINCI_GPU_ROUTE` | what runs |
+|---|---|---|
+| 1 | `opencl` | the OpenCL C kernels on a GPU, built by its OpenCL driver at run time |
+| 2 | `cuda` | the same kernels on a CUDA card, compiled by the build; buffers in the card's memory |
+| 3 | `cuda-uvm` | the same kernels on unified memory (one address space; `DAVINCI_CUDA_UVM_FORM` picks how it is placed, below); only where the build built it, on a card that reads pageable host memory (HMM) |
+| 4 | `tandem` | the CPU pipeline and the device on one distance check at once, the work split by their measured costs |
+| 5 | `opencl-cpu` | the OpenCL C kernels on a CPU OpenCL device (PoCL) |
+| 6 | `cpu` | the native C++ kernels alone (no device library is opened) |
+
+Unset (or `auto`), every route the machine offers is measured once per engine build and
+each operation takes the fastest exact one; a list (`DAVINCI_GPU_ROUTE=cuda,tandem`)
+narrows the offer. The tandem runs only where it is named. An automatic run takes, among the
+routes to one card, the one whose process holds the least host memory unless a heavier route
+is at least 1.5x faster on the call (the optimization curve; the CUDA route with the data on
+the card is the lightest: one library, while OpenCL loads the loader, every installed vendor's
+implementation and the program's just-in-time compiler, about 0.2 GiB);
+it keeps one route per card unless another saves a third more, and one process of a run holds
+a card at a time, whatever route reaches it. `settings.max_gpu_memory_gb` bounds the device
+memory the lane holds.
+
+**The merges' device work** runs wherever the process already holds the device lane (no
+device is opened for it), and where `DAVINCI_GPU_ROUTE` names it (these names do not
+narrow the routes): `clusters` labels a merge's touching boxes on the device (from
+65,536 boxes; each box gets the smallest index of its cluster, so the labels are the CPU's),
+`union` unions a coalesced cluster of rectangles on its compressed grid and answers where
+the CPU's union is canonical (one ring, or one ring and one hole, nothing touching at a
+point), `merges` names both. Both are exact (`python -m testing.gpu_checks merges` times a
+merge alone).
+
+**The CUDA routes are compiled by the build, for this machine's cards.** Before it
+compiles anything, `python/_cudabuild.py` looks for `nvcc` (`DAVINCI_NVCC`, else
+`CUDA_HOME`, `CUDA_PATH`, `/usr/local/cuda`, then `PATH`) and the cards' compute
+capabilities (`DAVINCI_CUDA_ARCH`, e.g. `sm_90,sm_120`, for a build on a machine without
+the card; else every card `nvidia-smi` lists; else `nvcc -arch=native`). With both, the
+lane's two programs — its OpenCL C source after the prelude
+`src/kernel/checks/lane/cuda_prelude.cuh`, every function marked a device function — are
+compiled with `--fmad=false` for each card's exact architecture, as the costliest jobs of
+the build's compile pool, into `lane-cuda-<hash>.fatbin` beside the extension; the run
+time loads them through the CUDA driver (`libcuda.so.1`, opened at run time). The
+package's `cuda-routes.txt` records the decision, one line: built for which cards by
+which `nvcc`, or why not. A compiled program is kept in `DAVINCI_CUDA_BUILD_CACHE` (else
+`$XDG_CACHE_HOME/davinci/cuda-build`, else `~/.cache/davinci/cuda-build`), keyed by its
+source, the compiler's version, the cards and the options, so a rebuild with unchanged
+kernels does not run `nvcc`. A machine without the toolkit or a card builds without the
+CUDA routes; a compiler that refuses the kernels fails the build.
+
+**Route 3 (CUDA with unified memory, `nvidia_uvm`) is a build decision of its own**, the
+record's second line: `route 3 (cuda-uvm, unified memory): built: ...` or `... not built:
+<reason>`. It runs the same programs as route 2 (one fatbin per program, named by its
+source, loaded by either route), so the build builds it where those programs were compiled
+for a card that can run it: a child interpreter asks the CUDA driver (`libcuda.so.1`,
+through ctypes; the build process never initialises CUDA) for each card's managed memory,
+concurrent managed access and pageable memory access (HMM: the card reads the host's own
+memory), and which of `cuMemAdvise` / `cuMemPrefetchAsync` (or their `_v2` forms) the driver
+exports; when no card qualifies, the `nvidia_uvm` module's state (not loaded, or
+`uvm_disable_hmm`) is named in the reason. `DAVINCI_CUDA_UVM=1` builds it without asking (a
+build for another machine), `0` never. The run time checks the same facts on the machine it
+runs on, binds the unified-memory entry points optionally (an older driver still runs route
+2), and where route 3 is not offered says why in the lane's choice report (`cuda-uvm: not
+offered: <reason>`).
+
+Route 3 places its memory in one of these forms; the kernels and the answers are the same in
+every form. Unset (or `auto`), route 3 offers `advised` and `staged` on each card, and `mapped` and
+`system` too on ATS hardware (a card that reads host memory through the host's own page tables, such as
+NVLink-C2C), each a device of its own that the lane measures like any route; `DAVINCI_CUDA_UVM_FORM=<form>`
+offers that form alone on any card that has it (`managed`, the first form, only when named):
+
+| form | buffers | transfers |
+|---|---|---|
+| `managed` | managed memory, no hints (route 3 as first built) | the lane's staged copies |
+| `staged` | managed; working buffers preferred on the card and prefetched there before a copy, fill or kernel; staging halves preferred on the host, mapped for the card | the lane's staged copies |
+| `advised` | managed, placed as `staged` | in place: the range the host maps is prefetched to the host first, the host writes the inputs into it and they are prefetched to the card before the kernel; outputs prefetched to the host before the host reads them in place; only the range a map took goes back to the card; no pinned halves |
+| `mapped` | managed, placed; a buffer the host writes (an input) stays in host memory, mapped for the card | in place, as `advised`; the card reads the inputs over the bus where they lie (zero-copy on managed memory) |
+| `system` | the host's own pageable memory (HMM zero-copy), no managed allocation | in place; the card reads and writes the host's pages |
+
+Each form is part of the device's identity and name (`[unified memory: advised]`), so each
+is calibrated on its own; `auto` takes route 3, and which form, only where the calibration
+measures it the better route (exact, not a minute slower on a full chip, within the memory budget).
 
 ### The GPU checks
 
@@ -257,7 +406,26 @@ GPU. They are run by hand, from the repository root with the environment's inter
 python -m testing.gpu_checks                          # both: gpuprobe, then unitsgpu-full
 python -m testing.gpu_checks gpuprobe                 # or one of them
 python -m testing.gpu_checks --log-dir DIR --opencl-device 5070
+python -m testing.gpu_checks unitsgpu-full --route cuda   # the whole suite on the CUDA route
+python -m testing.gpu_checks routes                   # every route measured, the choice printed
+python -m testing.gpu_checks distance                 # two-layer and own-polygon checks: CPU vs lane
+python -m testing.gpu_checks nets                     # net-constrained checks, net extraction: CPU vs lane
+python -m testing.gpu_checks profile --deck DIR --design PATH [--design-args=--mp=4] [--arms off,auto]
+                                                      # a deck run per gpu switch: per-command seconds, the lane's share
 ```
+
+`profile` runs the deck's `run_drc.py` on the design once per arm with `DAVINCI_COMMAND_PROFILE=1`
+(every outermost routed command logs a `[CMD]` line: its seconds and the lane counters it moved)
+and prints the longest commands of the last arm with every arm's calls and seconds beside them,
+then each arm's totals: where a whole run's time goes, and what the device took of it.
+
+They print what the build decided about the CUDA routes first. `--route` (`opencl`, the
+default, `cuda` or `cuda-uvm`, or a device-work name such as `relations` that names that
+work for the lane beside every route) names the route a `--device=gpu` run reaches the GPU by,
+and `routes` (run only when named) measures every route the machine offers on the lane's
+calibration workloads and prints the lane's choice report: per operation, each route's
+seconds against the CPU kernels' and the one `"auto"` takes. `testing/gpu/test_routes.py`
+holds each route's answers to the CPU's, row for row.
 
 | check | what it asserts |
 |---|---|
@@ -335,7 +503,7 @@ says nothing. Every option is in [TOOLS.md](TOOLS.md).
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A compiler is killed (`Killed signal terminated program cc1plus`) or the build stops with no compiler error | Concurrent compiles can exceed available memory; per-compiler memory was not measured for 1.3.1 | `DAVINCI_BUILD_JOBS=4 pip install .` (any count that fits the memory) |
+| A compiler is killed (`Killed signal terminated program cc1plus`) or the build stops with no compiler error | Concurrent compiles can exceed available memory; per-compiler memory is not measured | `DAVINCI_BUILD_JOBS=4 pip install .` (any count that fits the memory) |
 | `error: externally-managed-environment` from `pip install .` | The system Python refuses installs (PEP 668: Debian, Ubuntu 23.04+) | Install into a virtual environment: `python3 -m venv .venv && source .venv/bin/activate` first |
 | Edits have no effect | Stale `build/`, `_core.cpp` or `_kernel.cpp` | `rm -rf build davinci/_core.cpp davinci/_kernel.cpp`, rebuild — `build.sh` does this every time for both generated sources |
 | `build.sh`: *the compiler cannot build a C++20 program with OpenMP and zlib* | Missing compiler, `libgomp` or zlib headers | Debian/Ubuntu: `apt install g++ zlib1g-dev` |

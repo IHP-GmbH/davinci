@@ -27,11 +27,12 @@
 Scoped to what the tree currently builds: opening a layout and inspecting its
 hierarchy. Layer reads land here once the in-cell merge exists.
 """
+from libc.string cimport memcpy
 from libc.stdint cimport (int32_t, int64_t, uint8_t, uint16_t, uint32_t,
                           uint64_t)
 from libcpp cimport bool as cpp_bool
 from libcpp cimport bool as cppbool
-from libcpp.memory cimport unique_ptr
+from libcpp.memory cimport shared_ptr
 from libcpp.string cimport string
 from libcpp.utility cimport pair
 from libcpp.vector cimport vector
@@ -39,6 +40,7 @@ from libcpp.vector cimport vector
 import numpy as _np
 import weakref as _weakref
 
+from ._kernel cimport ColumnKind, OwnerToken, TypedSpan, connectivity_session_v1, numpy_column_v1, pinned_column_v1
 from davinci.writer.notes import DEFAULT as NOTES_DEFAULT
 
 
@@ -152,15 +154,6 @@ cdef extern from "hierarchy/hierarchy_ids.hpp" namespace "davinci::hierarchy":
 
 
 cdef extern from "io/layout_probe.hpp" namespace "davinci::io":
-    cdef enum LayoutFormat "davinci::io::LayoutFormat":
-        LayoutFormat_Gds "davinci::io::LayoutFormat::Gds"
-        LayoutFormat_Oasis "davinci::io::LayoutFormat::Oasis"
-        LayoutFormat_Unknown "davinci::io::LayoutFormat::Unknown"
-
-    LayoutFormat detect_layout_format(const string& path) except +
-    const char* layout_format_name(LayoutFormat f)
-    LayoutFormat layout_format_from_name(const string& path)
-
     cdef cppclass LayerTally:
         uint32_t key
         uint64_t polygons
@@ -293,6 +286,10 @@ cdef extern from "io/oasis_writer.hpp" namespace "davinci::io":
         void add_layer(uint32_t layer, uint32_t datatype,
                        const int64_t* x, const int64_t* y,
                        const int64_t* sizes, size_t polygon_count) except +
+        void add_columns(uint32_t layer, uint32_t datatype, cpp_bool wide,
+                         const void* x, const void* y, size_t x_length,
+                         size_t y_length, const int64_t* sizes,
+                         size_t polygon_count) except +
         size_t close() except +
 
 
@@ -440,6 +437,7 @@ cdef extern from "hierarchy/layout_database.hpp" namespace "davinci::hierarchy":
         int64_t min_y
         int64_t max_x
         int64_t max_y
+        cpp_bool is_empty()
 
     cdef cppclass CellRecord:
         CellId id
@@ -471,12 +469,6 @@ cdef extern from "hierarchy/layout_database.hpp" namespace "davinci::hierarchy":
         uint64_t flat_points
 
     cdef cppclass LayoutDatabase:
-        # Move-only: a database owns the design's geometry, so these factories
-        # hand back a pointer rather than a copy.
-        @staticmethod
-        LayoutDatabase* probe_oasis_alloc(const string& path) except +
-        @staticmethod
-        LayoutDatabase* probe_file_alloc(const string& path) except +
         int64_t dbu()
         int64_t max_abs_coord()
         CoordWidth coord_width()
@@ -487,11 +479,14 @@ cdef extern from "hierarchy/layout_database.hpp" namespace "davinci::hierarchy":
         ReadLayerTotals read_layer_totals(const PlacementTreeC&, uint32_t) except +
         LayerReadCost read_cost(uint32_t layer_key,
                                 const vector[uint8_t]* scope) except +
+        vector[CellId] cell_name_rows(const string&) except +
         CellId find_cell(const string& name)
-        void set_read_scope(vector[uint8_t] scope)
+        shared_ptr[const vector[CellId]] chosen_tops()
+        void clear_chosen_tops()
+        void set_read_scope_column(const uint8_t*, size_t) except +
+        uint64_t cells_with_content(uint16_t, uint16_t, LayerType) except +
         cpp_bool forget_layer(uint32_t layer_key, LayerType type)
-        unique_ptr[LayerTables] detach_layer(uint32_t layer_key,
-                                             LayerType type)
+        shared_ptr[LayerTables] detach_layer(uint32_t layer_key, LayerType type)
         GeometryStore& geometry()
 
     cdef cppclass LayerRegistry:
@@ -504,15 +499,54 @@ cdef extern from "hierarchy/layout_database.hpp" namespace "davinci::hierarchy":
         CellTransRegistry variants
         vector[uint32_t] edge_parent_ct
         vector[uint32_t] edge_ref_ct
+    cdef enum class PolygonColumn:
+        X
+        Y
+        Sizes
+
     cdef cppclass GeometryStore:
         LayerRegistry layers
         DesignRegistry design
         const LayerTables* find_layer(uint32_t lay_id)
+        TypedSpan polygon_column(uint32_t lay_id, PolygonColumn column) except +
+        OwnerToken owner_token(uint32_t lay_id) except +
 
 
 cdef extern from "hierarchy/layer_reader.hpp" namespace "davinci::hierarchy":
     # Declared after CppBBox and LayoutDatabase, which it names.
     vector[CppBBox] cell_geometry_boxes(const LayoutDatabase& db) except +
+
+
+cdef extern from "hierarchy/study_columns.hpp" namespace "davinci::hierarchy":
+    size_t first_invalid_cell_name(const vector[CellRecord]& cells)
+    void local_cell_counts(const vector[CellRecord]& cells, cpp_bool vertices,
+                           uint64_t* out)
+    pair[uint64_t, uint64_t] local_totals(const vector[CellRecord]&)
+    CppBBox selected_extent(const vector[CellRecord]&, const vector[CellId]&) except +
+    cpp_bool has_negative_multiplicity(const int64_t*, size_t)
+    void box_columns(const vector[CppBBox]&, uint8_t*, int64_t*)
+    int64_t variant_columns(const CellTransRegistry&, size_t, uint32_t*, double*, double*, uint8_t*)
+    void registry_entries(const CellTransRegistry&, const int64_t*, size_t,
+                          double*, double*, double*, double*) except +
+    void variant_cell_ids(const CellTransRegistry&, size_t, uint32_t*)
+    TypedSpan variant_cell_snapshot(const CellTransRegistry&) except +
+    void part_columns(const vector[LinearPart]&, double*, double*, uint8_t*)
+    void classifier_rows(const uint64_t* const*, size_t, LayerCountsRow*)
+    void classifier_metrics(const vector[LayerFormDecision]&, double*, double*, double*)
+    cppclass ProbeColumns:
+        uint32_t* keys
+        uint64_t* polygons
+        uint64_t* points
+        uint64_t* estimated
+        int64_t* boxes
+        double* box_area
+        uint32_t* label_keys
+        uint64_t* texts
+        uint64_t* placements
+        uint64_t* sites
+    void probe_offsets(const vector[CellRecord]&, uint64_t*, uint64_t*)
+    void probe_columns(const vector[CellRecord]&, const uint64_t*, const uint64_t*, ProbeColumns)
+    void probe_points(const vector[CellRecord]&, const uint64_t*, uint64_t*)
 
 
 def trim_memory():
@@ -581,6 +615,13 @@ def apply_settings(temp_dir="", findings=None):
 # the tables are freed with the last view.
 
 
+include "_port_layout.pxi"
+include "_port_read_layers.pxi"
+include "_port_read_tables.pxi"
+include "_port_probe_counts.pxi"
+include "_port_read_core.pxi"
+
+
 cdef class EngineMemory:
     """The layout database a Layout reads into, owned apart from the Layout.
 
@@ -598,12 +639,7 @@ cdef class EngineMemory:
     Memory: one small object per Layout.
     """
 
-    cdef LayoutDatabase* _db
-
-    def __dealloc__(self):
-        if self._db is not NULL:
-            del self._db
-            self._db = NULL
+    cdef shared_ptr[OpenedLayout] _owner
 
 
 cdef class LayerMemory:
@@ -616,7 +652,7 @@ cdef class LayerMemory:
     WHILE THE LAYER IS IN THE DATABASE this owns nothing of its own. When
     the layout releases the layer by name and this object is still alive --
     some column view of the layer is held somewhere -- the layer's tables
-    are detached from the database and handed here (``_adopt``): the views
+    are detached from the database and handed here: the views
     keep their values, a re-read of the layer builds new tables, and the
     detached ones are freed when the last view goes.
 
@@ -626,28 +662,18 @@ cdef class LayerMemory:
     """
 
     cdef readonly EngineMemory memory
-    cdef LayerTables* _released
+    cdef OwnerToken _pin
+    cdef shared_ptr[LayerTables] _released
     cdef object __weakref__
 
     def __dealloc__(self):
-        if self._released is not NULL:
-            del self._released
-            self._released = NULL
+        self._pin = OwnerToken()
+        if self._released.get() != NULL:
+            self._released.reset()
             # The same hand-back the immediate release makes
             # (GeometryStore::forget): freed blocks stay in glibc's arenas
             # otherwise, and the process does not shrink.
             malloc_trim(0)
-
-    cdef void _adopt(self, LayerTables* tables):
-        """Take ownership of detached tables, freed in ``__dealloc__``.
-
-        ``tables`` comes from ``unique_ptr.release()``; null is a no-op.
-        """
-        if tables is NULL:
-            return
-        if self._released is not NULL:
-            del self._released
-        self._released = tables
 
     @property
     def holds_tables(self):
@@ -659,7 +685,7 @@ cdef class LayerMemory:
             True after the layout released this layer while a view of it
             was held; False while the layer is in the database.
         """
-        return self._released is not NULL
+        return self._released.get() != NULL
 
 
 cdef class _ColumnSpan:
@@ -841,11 +867,8 @@ def choose_image_mode(path, free_bytes):
     cdef string encoded = os.fsencode(path)
     cdef uint64_t size = os.path.getsize(path)
     cdef cpp_bool compressed = has_gzip_magic_c(encoded)
-    cdef int got = <int>choose_image_mode_c(size, compressed, <uint64_t>free_bytes)
-    for name, value in _IMAGE_MODES.items():
-        if <int>value == got:
-            return name
-    return "stream"
+    cdef ImageModeC got = choose_image_mode_c(size, compressed, <uint64_t>free_bytes)
+    return "map" if got == ImageMode_Map else "stream"
 
 
 def image_mode():
@@ -916,33 +939,12 @@ def classify_layers(totals, thresholds, hierarchy_usable=True):
     columns = [_np.asarray(totals[name], dtype=_np.uint64) for name in (
         "stored_polygons", "stored_points", "flat_polygons", "flat_points",
         "single_flat_polygons")]
-    cdef size_t n = keys.shape[0], i
+    cdef size_t n = keys.shape[0]
     for column in columns:
         if column.shape[0] != n:
             raise ValueError("classify_layers: totals columns differ in length")
-    cdef vector[LayerCountsRow] rows
-    rows.resize(n)
-    for i in range(n):
-        rows[i].stored_polygons = columns[0][i]
-        rows[i].stored_points = columns[1][i]
-        rows[i].flat_polygons = columns[2][i]
-        rows[i].flat_points = columns[3][i]
-        rows[i].single_flat_polygons = columns[4][i]
-    cdef vector[LayerFormDecision] out = classify_layers_c(
-        rows, t, bool(hierarchy_usable))
-    reuse = _np.empty(n, dtype=_np.float64)
-    share = _np.empty(n, dtype=_np.float64)
-    flat_bytes = _np.empty(n, dtype=_np.float64)
-    forms = []
-    reasons = []
-    for i in range(n):
-        forms.append(layer_form_name(out[i].form).decode("ascii"))
-        reasons.append(layer_form_reason_name(out[i].reason).decode("ascii"))
-        reuse[i] = out[i].reuse
-        share[i] = out[i].top_share
-        flat_bytes[i] = out[i].flat_bytes
-    return {"keys": keys.copy(), "form": forms, "reason": reasons,
-            "reuse": reuse, "top_share": share, "flat_bytes": flat_bytes}
+    cdef vector[LayerCountsRow] rows = _classifier_input(columns, n)
+    return _classifier_export(keys, classify_layers_c(rows, t, bool(hierarchy_usable)))
 
 
 cdef class Layout:
@@ -956,6 +958,7 @@ cdef class Layout:
     # (layer, datatype) -> the Layer handed out for it. Held so forget_layer
     # can invalidate views into memory it is about to release.
     cdef dict _live
+    cdef bint _names_validated
     # (layer, datatype, lay_type) -> weak references to the OTHER layers
     # that copied the handed-out Layer's views (the C++ route's adopted
     # read), invalidated with it (`_invalidate_with`).
@@ -971,7 +974,7 @@ cdef class Layout:
     cdef object _store
     # WHICH TOP THE OPEN SETTLED ON, as cell ids. None until
     # davinci.layout.Layout decides -- see chosen_top_cells below.
-    cdef object _chosen_top_cells
+    cdef list _exported_top_cells
     # THE LAYOUT'S PLACEMENT TREE and the flatten plan built from it, kept
     # by davinci.placement: both are facts about the layout, built once and
     # shared by every layer of it rather than once per layer.
@@ -989,47 +992,10 @@ cdef class Layout:
         self._dependents = {}
         self._layer_memory = {}
         self._store = LayerStore()
-        self._chosen_top_cells = None
         self._tree_cache = None
-        # THE MAGIC DECIDES, NOT THE NAME. A corpus contains GDS files named
-        # .oas -- eight real tapeout submissions here -- and dispatching on
-        # the extension refuses a file every other tool reads. The name is a
-        # hint; the first bytes are the fact. Both are reported when they
-        # disagree, because a file that lies about itself is worth knowing
-        # about even when it can still be read.
-        cdef LayoutFormat found = detect_layout_format(encoded)
-        cdef LayoutFormat claimed = layout_format_from_name(encoded)
-        if found != claimed and claimed != LayoutFormat_Unknown:
-            log_info((
-                f"format: {self._path} is named like "
-                f"{layout_format_name(claimed).decode()} but its magic says "
-                f"{layout_format_name(found).decode()}"
-                + ("; reading it as what it is"
-                   if found != LayoutFormat_Unknown else "")
-            ).encode("utf-8"))
-        if found == LayoutFormat_Unknown:
-            raise RuntimeError(
-                f"{self._path}: not a layout this reader recognises -- its "
-                f"first bytes are neither a GDS HEADER record nor the OASIS "
-                f"magic"
-                + (f", and the name claims "
-                   f"{layout_format_name(claimed).decode()}"
-                   if claimed != LayoutFormat_Unknown else ""))
-        if found == LayoutFormat_Oasis:
-            self._db = LayoutDatabase.probe_oasis_alloc(encoded)
-        else:
-            # Opening PROBES the file -- see LayoutDatabase::probe_file.
-            self._db = LayoutDatabase.probe_file_alloc(encoded)
-        # THE DATABASE BELONGS TO `memory`, not to this object: every view
-        # handed out holds it too, so the last of them frees it.
         self.memory = EngineMemory.__new__(EngineMemory)
-        self.memory._db = self._db
-        # The open itself now carries the hierarchy: the probe collects every
-        # instance/AREF record as it passes it, and the C++ side uniquifies
-        # the (cell, transform) combinations into cell_trans and lays the
-        # rows into the instance tables before this constructor returns --
-        # for BOTH modes, both formats. There is no second walk to trigger
-        # here and no setting to consult.
+        self.memory._owner = _open_layout(encoded, self._path)
+        self._db = &self.memory._owner.get().database()
 
     @property
     def path(self):
@@ -1107,7 +1073,19 @@ cdef class Layout:
         object, not as the python wrapper -- so this is the only place
         every consumer of the plan can see.
         """
-        return self._chosen_top_cells
+        cdef shared_ptr[const vector[CellId]] tops
+        cdef list exported
+        while self._exported_top_cells is None:
+            tops = self._db.chosen_tops()
+            if tops.get() == NULL:
+                return None
+            # List allocation can re-enter the getter or setter. Publish
+            # this list only if the pinned selection is still current.
+            exported = tops.get()[0]
+            if self._db.chosen_tops().get() == tops.get():
+                self._exported_top_cells = exported
+                self._db.clear_chosen_tops()
+        return self._exported_top_cells
 
     @chosen_top_cells.setter
     def chosen_top_cells(self, value):
@@ -1126,16 +1104,13 @@ cdef class Layout:
         # A NEW TOP IS A NEW TREE: levels, reach and counts all hang off it.
         self._tree_cache = None
         if value is None:
-            self._chosen_top_cells = None
-            return
-        ids = [int(v) for v in value]
-        n = self._db.cells().size()
-        for cid in ids:  # loop-ok: fixed
-            if cid < 0 or cid >= n:
-                raise ValueError(
-                    f"chosen top cell id {cid} is not a cell of this "
-                    f"layout ({n} cells)")
-        self._chosen_top_cells = ids
+            self._db.clear_chosen_tops()
+        else:
+            invalid = accept_top_ids(self._db[0], value)
+            if invalid is not None:
+                raise ValueError(f"chosen top cell id {invalid} is not a cell "
+                                 f"of this layout ({self._db.cells().size()} cells)")
+        self._exported_top_cells = None
 
     def set_read_scope(self, reach):
         """Decode only the cells ``reach`` flags in every later polygon read.
@@ -1159,15 +1134,28 @@ cdef class Layout:
         bound them alone; label reads still decode every cell. A layer
         read earlier keeps what it decoded. Memory: one byte a cell.
         """
-        cdef vector[uint8_t] scope
+        cdef const uint8_t* data = NULL
+        cdef size_t count = 0
+        cdef _PinnedColumn token
+        cdef CheckedView view
+        if isinstance(reach, _PinnedColumn):
+            token = reach
+            view = token.span.view(ColumnKind.Bool, 1, 0, token.span.length())
+            if view.length != self._db.cells().size():
+                raise ValueError(f"read scope: {view.length} flags for {self._db.cells().size()} cells")
+            if view.stride != 1:
+                raise ValueError("Buffer not C contiguous.")
+            self._db.set_read_scope_column(<const uint8_t*>view.data, view.length)
+            return
         if reach is not None:
             flags = _np.ascontiguousarray(reach, dtype=bool)
             if flags.ndim != 1 or flags.shape[0] != self._db.cells().size():
                 raise ValueError(
                     f"read scope: {flags.size} flags for "
                     f"{self._db.cells().size()} cells")
-            scope = flags.view(_np.uint8).tolist()
-        self._db.set_read_scope(scope)
+            data = <const uint8_t*><size_t>flags.ctypes.data
+            count = flags.size
+        self._db.set_read_scope_column(data, count)
 
     @property
     def cells(self):
@@ -1177,52 +1165,52 @@ cdef class Layout:
         carry geometry, is a fact about the DESIGN. A layer's arrays are a
         fact about that layer.
         """
-        from davinci.cells import Cells
-        cdef size_t n = self._db.cells().size()
-        cdef size_t i
-        names = [self._db.cells()[i].name.decode("utf-8") for i in range(n)]
-        local_polys = _np.empty(n, dtype=_np.uint64)
-        local_verts = _np.empty(n, dtype=_np.uint64)
-        for i in range(n):
-            local_polys[i] = self._db.cells()[i].local_element_count
-            local_verts[i] = self._db.cells()[i].local_vertex_count
-        return Cells(self, names, local_polys, local_verts)
+        from davinci.cells import Cells, _DEFERRED
+        self._validate_read_names()
+        return Cells(self, _DEFERRED, _DEFERRED, _DEFERRED)
+
+    cdef void _validate_read_names(self) except *:
+        cdef size_t invalid
+        if not self._names_validated:
+            invalid = first_invalid_cell_name(self._db.cells())
+            if invalid < self._db.cells().size():
+                self._db.cells()[invalid].name.decode("utf-8")  # strict codec diagnostic
+            self._names_validated = True
+
+    def _cell_name(self, size_t index):
+        return self._db.cells().at(index).name.decode("utf-8")
+
+    def _cell_names(self, dict indexed):
+        cdef list names = PyList_New(self._db.cells().size())
+        export_cell_names(self._db.cells(), indexed, names)
+        return names
+
+    def _cell_name_rows(self, str wanted):
+        return self._db.cell_name_rows(wanted.encode("utf-8"))
+
+    def _local_cell_counts(self, bint vertices):
+        counts = _np.empty(self._db.cells().size(), dtype=_np.uint64)
+        cdef uint64_t[::1] out = counts
+        if out.shape[0]:
+            local_cell_counts(self._db.cells(), vertices, &out[0])
+        return counts
 
     def _cells_with_geometry(self, int layer, int datatype=0):
         """Cells carrying geometry on that layer. Updated by the layer read;
         zero for a layer never read, and zero again once it is forgotten."""
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef uint32_t lay_id = store.layers.find(
-            <uint16_t>layer, <uint16_t>datatype, LayerType_Polygon)
-        if lay_id == kInvalidHierarchyId:
-            return 0
-        cdef const LayerTables* tables = store.find_layer(lay_id)
-        if tables == NULL:
-            return 0
-        return tables.cells_with_content
+        return self._db.cells_with_content(<uint16_t>layer, <uint16_t>datatype,
+                                           LayerType_Polygon)
 
     def _cells_with_labels(self, int layer, int texttype=0):
         """Cells carrying labels on that text layer. Updated by the label
         read, the same way."""
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef uint32_t lay_id = store.layers.find(
-            <uint16_t>layer, <uint16_t>texttype, LayerType_Text)
-        if lay_id == kInvalidHierarchyId:
-            return 0
-        cdef const LayerTables* tables = store.find_layer(lay_id)
-        if tables == NULL:
-            return 0
-        return tables.cells_with_content
+        return self._db.cells_with_content(<uint16_t>layer, <uint16_t>texttype,
+                                           LayerType_Text)
 
     def totals(self):
         """(polygons, edges) counted across every cell's local geometry."""
-        cdef uint64_t polygons = 0
-        cdef uint64_t edges = 0
-        cdef size_t i
-        for i in range(self._db.cells().size()):
-            polygons += self._db.cells()[i].local_element_count
-            edges += self._db.cells()[i].local_vertex_count
-        return polygons, edges
+        cdef pair[uint64_t, uint64_t] counts = local_totals(self._db.cells())
+        return counts.first, counts.second
 
     def probe_counts(self):
         """The open's counts per cell and layer, as a layer read will hold them.
@@ -1249,59 +1237,33 @@ cdef class Layout:
         """
         cdef const vector[CellRecord]* cells = &self._db.cells()
         cdef size_t n = cells.size()
-        cdef size_t i, j, nnz = 0, nlab = 0
-        for i in range(n):
-            nnz += cells[0][i].local_layer_tallies.size()
-            nlab += cells[0][i].local_label_tallies.size()
         offsets = _np.empty(n + 1, dtype=_np.uint64)
+        label_offsets = _np.empty(n + 1, dtype=_np.uint64)
+        cdef uint64_t[::1] off = offsets, loff = label_offsets
+        probe_offsets(cells[0], &off[0], &loff[0])
+        cdef size_t nnz = off[n], nlab = loff[n]
         keys = _np.empty(nnz, dtype=_np.uint32)
         polygons = _np.empty(nnz, dtype=_np.uint64)
         points = _np.empty(nnz, dtype=_np.uint64)
         estimated = _np.empty(nnz, dtype=_np.uint64)
-        label_offsets = _np.empty(n + 1, dtype=_np.uint64)
         label_keys = _np.empty(nlab, dtype=_np.uint32)
         texts = _np.empty(nlab, dtype=_np.uint64)
         placements = _np.empty(n, dtype=_np.uint64)
         sites = _np.empty(n, dtype=_np.uint64)
         boxes = _np.empty((nnz, 4), dtype=_np.int64)
         box_area = _np.empty(nnz, dtype=_np.float64)
-        cdef int64_t[:, ::1] bx = boxes
-        cdef double[::1] ba = box_area
-        cdef uint64_t[::1] off = offsets
-        cdef uint32_t[::1] k = keys
-        cdef uint64_t[::1] pg = polygons
-        cdef uint64_t[::1] pt = points
-        cdef uint64_t[::1] es = estimated
-        cdef uint64_t[::1] loff = label_offsets
-        cdef uint32_t[::1] lk = label_keys
-        cdef uint64_t[::1] tx = texts
-        cdef uint64_t[::1] pl = placements
-        cdef uint64_t[::1] st = sites
-        cdef size_t row = 0, lrow = 0
-        cdef const CellRecord* cell
-        for i in range(n):
-            cell = &cells[0][i]
-            off[i] = row
-            loff[i] = lrow
-            for j in range(cell.local_layer_tallies.size()):
-                k[row] = cell.local_layer_tallies[j].key
-                pg[row] = cell.local_layer_tallies[j].polygons
-                pt[row] = cell.local_layer_tallies[j].points
-                es[row] = cell.local_layer_tallies[j].estimated_points
-                bx[row, 0] = cell.local_layer_tallies[j].x0
-                bx[row, 1] = cell.local_layer_tallies[j].y0
-                bx[row, 2] = cell.local_layer_tallies[j].x1
-                bx[row, 3] = cell.local_layer_tallies[j].y1
-                ba[row] = cell.local_layer_tallies[j].shape_box_area
-                row += 1
-            for j in range(cell.local_label_tallies.size()):
-                lk[lrow] = cell.local_label_tallies[j].key
-                tx[lrow] = cell.local_label_tallies[j].texts
-                lrow += 1
-            pl[i] = cell.placement_rows
-            st[i] = cell.placement_sites
-        off[n] = row
-        loff[n] = lrow
+        cdef ProbeColumns out
+        out.keys = <uint32_t*><size_t>keys.ctypes.data
+        out.polygons = <uint64_t*><size_t>polygons.ctypes.data
+        out.points = <uint64_t*><size_t>points.ctypes.data
+        out.estimated = <uint64_t*><size_t>estimated.ctypes.data
+        out.boxes = <int64_t*><size_t>boxes.ctypes.data
+        out.box_area = <double*><size_t>box_area.ctypes.data
+        out.label_keys = <uint32_t*><size_t>label_keys.ctypes.data
+        out.texts = <uint64_t*><size_t>texts.ctypes.data
+        out.placements = <uint64_t*><size_t>placements.ctypes.data
+        out.sites = <uint64_t*><size_t>sites.ctypes.data
+        probe_columns(cells[0], &off[0], &loff[0], out)
         return {
             "cell_offsets": offsets, "keys": keys, "polygons": polygons,
             "points": points, "estimated_points": estimated,
@@ -1309,6 +1271,10 @@ cdef class Layout:
             "texts": texts, "placements": placements, "sites": sites,
             "box": boxes, "shape_box_area": box_area,
         }
+
+    def _probe_point_columns(self):
+        """The two probe columns consumed by the exact placed-point reduction."""
+        return _probe_point_handles(self._db[0])
 
     def layer_totals(self, multiplicity):
         """Per-layer totals of the probe's counts under one multiplicity.
@@ -1336,32 +1302,7 @@ cdef class Layout:
         ValueError
             When the multiplicity has a negative entry or the wrong length.
         """
-        m = _np.ascontiguousarray(multiplicity)
-        if m.ndim != 1 or (m.size and m.min() < 0):
-            raise ValueError("layer totals: multiplicity must be one "
-                             "non-negative count per cell")
-        m = m.astype(_np.uint64, copy=False)
-        cdef uint64_t[::1] mv = m
-        cdef LayerCountTotals t
-        cdef const uint64_t* data = &mv[0] if mv.shape[0] > 0 else NULL
-        try:
-            t = self._db.layer_count_totals(data, <size_t>mv.shape[0])
-        except Exception as exc:  # the C++ length check
-            raise ValueError(str(exc)) from None
-        return {
-            # Copied while `t` lives: the views below borrow its vectors.
-            "keys": _np.array(_view_u32(t.keys, None), dtype=_np.uint32),
-            "stored_polygons": _np.array(_view_u64(t.stored_polygons, None)),
-            "stored_points": _np.array(_view_u64(t.stored_points, None)),
-            "flat_polygons": _np.array(_view_u64(t.flat_polygons, None)),
-            "flat_points": _np.array(_view_u64(t.flat_points, None)),
-            "estimated_flat_points": _np.array(
-                _view_u64(t.estimated_flat_points, None)),
-            "single_flat_polygons": _np.array(
-                _view_u64(t.single_flat_polygons, None)),
-            "cells": _np.array(_view_u64(t.cells, None)),
-            "overflow": bool(t.overflow),
-        }
+        return _probe_layer_totals(self._db[0], multiplicity)
 
     def read_cost(self, int layer, int datatype=0):
         """Return table bytes and decode work for a polygon read.
@@ -1433,90 +1374,38 @@ cdef class Layout:
         reference can point at: it takes a registry id from this
         layout's store and keeps it.
         """
-        # A READ IS A READ (user directive 2026-08-20): decoding a layer
-        # populates that layer's tables and nothing else.
-        from davinci.arrays import PolygonArray
-        from davinci.layer import Layer
-
-        cdef uint32_t key = (<uint32_t>layer << 16) | (<uint32_t>datatype)
-        cdef bint was_narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        cdef LayerRead done = read_layer(self._db[0], key)
-        if was_narrow:
+        cdef ReadPolygon read = read_polygon_columns(self._db[0], layer, datatype)
+        if read.promoted:
             self._after_promotion()
-
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef const LayerTables* tables = store.find_layer(done.lay_id)
-        if tables == NULL:
-            raise RuntimeError(
-                f"layer {layer}/{datatype} read but has no tables")
-
-        cdef bint narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        cdef const PolygonContent* content = &(<LayerTables*>tables).polygon()
-        owner = self._layer_owner(done.lay_id)
-
-        # RAGGED VERTICES, the one annotation every polygon layer uses --
-        # read from a file or produced by a flatten. `sizes` cuts the
-        # vertex stream into rings; there is no edge table, because an
-        # edge is vertex i to vertex i+1 of the same ring and building
-        # that on demand is a shift rather than a table three times the
-        # size.
-        polys = PolygonArray(
-            _view_u32(content.polygons.cell_trans_id, owner),
-            _view_u32(content.polygons.vertex_count, owner),
-        )
-        obj = Layer.from_vertices(
-            layer, datatype,
-            _view_coord(content.verts.x, narrow, owner),
-            _view_coord(content.verts.y, narrow, owner),
-            _view_u32(content.polygons.vertex_count, owner),
-            polygon_array=polys, layout=self)
+        obj = _polygon_handle(self, self._layer_owner(read.lay_id),
+                              layer, datatype, read)
         obj._register(self._store, True)
         self._track(layer, datatype, "polygon", obj)
         return obj
 
+    def _connectivity_session(self, netter=None):
+        """Register or resolve a default with the native open-layout token."""
+        return connectivity_session_v1(self.memory._owner.get().token(), netter)
+
+    def _column_token(self, uint16_t layer, uint16_t datatype, str column):
+        """Pin a native column of an already-read polygon layer for a kernel."""
+        cdef PolygonColumn selected
+        if column == "x":
+            selected = PolygonColumn.X
+        elif column == "y":
+            selected = PolygonColumn.Y
+        elif column == "sizes":
+            selected = PolygonColumn.Sizes
+        else:
+            raise KeyError(column)
+        cdef GeometryStore* store = &self._db.geometry()
+        cdef uint32_t lay_id = store.layers.find(layer, datatype, LayerType_Polygon)
+        cdef TypedSpan span = store.polygon_column(lay_id, selected)
+        return pinned_column_v1(self._layer_owner(lay_id), span)
+
     cdef _after_promotion(self):
-        """Rebind what this layout holds at int32, if the last read widened.
-
-        A read that meets a coordinate past the narrow bound widens every
-        table of the run to int64 (``LayoutDatabase::promote``), keeping
-        the int32 buffers it replaces so that every view made before it
-        stays right. What THIS object holds is brought to the new width
-        here, once, so a later command sees one width:
-
-        * every read polygon layer's store record is rebound to int64
-          views of its widened tables -- no copy; the Layer handles over
-          it take those views on their next use
-          (``Layer._at_run_width``), and a generated layer widens there;
-        * the placement tree and flatten plan cache is dropped, so the
-          next plan is built from the widened placement tables.
-
-        Called after every read that started narrow; does nothing unless
-        the read promoted -- one width test per read otherwise. Cost of
-        a promotion: O(read layers) views, no geometry copied.
-        """
-        cdef GeometryStore* store
-        cdef uint32_t lay_id
-        cdef const LayerTables* tables
-        cdef const PolygonContent* content
-        if coord_width_name(self._db.coord_width()) == b"int32":
-            return
+        """Drop the placement cache after a native read reports a width change."""
         self._tree_cache = None
-        store = &self._db.geometry()
-        for record in self._store.originals("polygon"):  # loop-ok: reads
-            lay_id = store.layers.find(
-                <uint16_t>record.layer, <uint16_t>record.datatype,
-                LayerType_Polygon)
-            if lay_id == kInvalidHierarchyId:
-                continue
-            tables = store.find_layer(lay_id)
-            if tables == NULL:
-                continue
-            content = &(<LayerTables*>tables).polygon()
-            owner = self._layer_owner(lay_id)
-            record.x = _view_coord(content.verts.x, False, owner)
-            record.y = _view_coord(content.verts.y, False, owner)
 
     cdef LayerMemory _layer_owner(self, uint32_t lay_id):
         """The LayerMemory the column views of layer ``lay_id`` hold.
@@ -1536,6 +1425,7 @@ cdef class Layout:
         cdef LayerMemory owner = None if ref is None else ref()
         if owner is None:
             owner = LayerMemory.__new__(LayerMemory)
+            owner._pin = self._db.geometry().owner_token(lay_id)
             owner.memory = self.memory
             self._layer_memory[lay_id] = _weakref.ref(owner)
         return owner
@@ -1575,12 +1465,11 @@ cdef class Layout:
         O(live entries of this layer) per append.
         """
         key = (layer, datatype, lay_type)
-        kept = [(ref, kept_id)
-                for ref, kept_id in self._dependents.get(key, ())
-                if ref() is not None
-                or (kept_id is not None and self._store.is_live(kept_id))]
-        kept.append((_weakref.ref(obj), own_id))
-        self._dependents[key] = kept
+        cdef _DependentReads group = self._dependents.get(key)
+        if group is None:
+            group = _DependentReads()
+        group.append(self._store, obj, own_id)
+        self._dependents[key] = group
 
     def _dependent_count(self, int layer, int datatype, str lay_type):
         """How many entries ``_invalidate_with`` holds for one layer.
@@ -1591,7 +1480,8 @@ cdef class Layout:
             Live and pending entries for ``(layer, datatype, lay_type)``.
             A diagnostic: what the release of that layer has to visit.
         """
-        return len(self._dependents.get((layer, datatype, lay_type), ()))
+        cdef _DependentReads group = self._dependents.get((layer, datatype, lay_type))
+        return 0 if group is None else len(group.entries)
 
     def _forget(self, int layer, int datatype, str lay_type):
         """Release one layer. THE ENGINE'S PRIMITIVE, not a public call.
@@ -1627,43 +1517,22 @@ cdef class Layout:
         else:
             raise ValueError(f"unknown lay_type {lay_type!r}")
 
-        ref = self._live.pop((layer, datatype, lay_type), None)
+        key = (layer, datatype, lay_type)
+        ref = self._live.pop(key, None)
         if ref is not None:
-            stale = ref()
-            if stale is not None:
-                stale._invalidate()
-        for ref, own_id in self._dependents.pop((layer, datatype, lay_type),
-                                                ()):
-            if own_id is not None:
-                self._store.drop_generated(own_id)
-            stale = ref()
-            if stale is not None:
-                stale._invalidate()
+            invalidate_ref(ref)
+        cdef _DependentReads group = self._dependents.pop(key, None)
+        if group is not None:
+            invalidate_dependents(group.entries, self._store)
         self._store.drop(layer, datatype, lay_type)
 
-        cdef uint32_t key = (<uint32_t>layer << 16) | (<uint32_t>datatype)
-        cdef uint32_t lay_id = self._db.geometry().layers.find(
-            <uint16_t>layer, <uint16_t>datatype, want)
-        ref = self._layer_memory.pop(lay_id, None)
+        cdef ReleaseRead request
+        request.layer, request.datatype, request.type = layer, datatype, want
+        ref = self._layer_memory.pop(request.owner_id(self._db[0]), None)
         cdef LayerMemory holder = None if ref is None else ref()
-        cdef LayerTables* tables = NULL
         if holder is not None:
-            # A COLUMN VIEW OF THIS LAYER IS STILL ALIVE -- a bare `layer.x`
-            # kept by a caller, or a handle that copied the columns. Its
-            # memory must not be freed under it: the tables leave the
-            # database (a re-read builds new ones) and go to the owner the
-            # views hold, freed with the last of them.
-            tables = self._db.detach_layer(key, want).release()
-            holder._adopt(tables)
-            return tables is not NULL
-        # No view is alive: the engine drops the tables and malloc_trim
-        # returns the pages. There is deliberately NO gc.collect() here
-        # (removed 2026-09-16): it walked the whole interpreter heap on every
-        # release and freed nothing the drop had not already freed --
-        # measured on a 1.64 M-polygon layer, RSS after release identical
-        # with and without it -- while being 99% of the cost of releasing a
-        # small layer.
-        return self._db.forget_layer(key, want)
+            return request.release(self._db[0], &holder._released)
+        return request.release(self._db[0], NULL)
 
     def instance_columns(self):
         """The single-placement table, as zero-copy views.
@@ -1673,57 +1542,16 @@ cdef class Layout:
         from the tables (Layout.hier_depth, or a longest-path levelization
         where the schedule needs it).
         """
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef bint narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        return {
-            "instance_id": _view_u64(store.design.instances.instance_id,
-                                     self.memory),
-            "ref_cell_trans_id":
-                _view_u32(store.design.instances.ref_cell_trans_id,
-                          self.memory),
-            "parent_cell_trans_id":
-                _view_u32(store.design.instances.parent_cell_trans_id,
-                          self.memory),
-            "x": _view_coord(store.design.instances.x, narrow, self.memory),
-            "y": _view_coord(store.design.instances.y, narrow, self.memory),
-        }
+        return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Instances,
+                              _instance_fields, True)
 
     def array_instance_columns(self):
         """The AREF lattice table, as zero-copy views, UNEXPANDED.
 
         One row stands for columns*rows placements of one variant.
         """
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef bint narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        return {
-            "instance_id": _view_u64(store.design.arrays.instance_id,
-                                     self.memory),
-            "ref_cell_trans_id":
-                _view_u32(store.design.arrays.ref_cell_trans_id, self.memory),
-            "parent_cell_trans_id":
-                _view_u32(store.design.arrays.parent_cell_trans_id,
-                          self.memory),
-            "columns": _view_u32(store.design.arrays.columns, self.memory),
-            "rows": _view_u32(store.design.arrays.rows, self.memory),
-            "x": _view_coord(store.design.arrays.x, narrow, self.memory),
-            "y": _view_coord(store.design.arrays.y, narrow, self.memory),
-            # THE LATTICE VECTORS. Without them a row states how MANY
-            # placements it stands for and never where they are, so an
-            # unexpanded AREF cannot be placed at all -- and the AREFs are the
-            # via fill arrays, ~10 M vias on a GF180 shuttle. Stored already;
-            # this only hands out the same zero-copy view as every column
-            # above.
-            "col_step_x": _view_coord(store.design.arrays.col_step_x, narrow,
-                                      self.memory),
-            "col_step_y": _view_coord(store.design.arrays.col_step_y, narrow,
-                                      self.memory),
-            "row_step_x": _view_coord(store.design.arrays.row_step_x, narrow,
-                                      self.memory),
-            "row_step_y": _view_coord(store.design.arrays.row_step_y, narrow,
-                                      self.memory),
-        }
+        return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Arrays,
+                              _array_fields, True)
 
     def variant_edges(self):
         """The deduplicated variant edge list, zero-copy: one
@@ -1732,13 +1560,47 @@ cdef class Layout:
         8.38M rows -> ~600 entries. The cell graph is built from THIS --
         the row tables are never touched for it.
         """
-        cdef GeometryStore* store = &self._db.geometry()
-        return {
-            "parent_cell_trans_id": _view_u32(store.design.edge_parent_ct,
-                                              self.memory),
-            "ref_cell_trans_id": _view_u32(store.design.edge_ref_ct,
-                                           self.memory),
-        }
+        return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Edges,
+                              _edge_fields, True)
+
+    def _design_column_tokens(self, str table):
+        """Pin a placement table for a consumer that operates on native spans."""
+        if table == "instances":
+            return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Instances,
+                                  _instance_fields, False)
+        if table == "arrays":
+            return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Arrays,
+                                  _array_fields, False)
+        if table == "edges":
+            return _design_fields(self.memory._owner.get()[0], self.memory, DesignTable.Edges,
+                                  _edge_fields, False)
+        raise KeyError(table)
+
+    def _variant_count(self):
+        return self._db.geometry().design.variants.size()
+
+    def _variant_cells(self, *, bint _native=False):
+        """The variant IDs' cell column for graph construction."""
+        cdef CellTransRegistry* registry = &self._db.geometry().design.variants
+        cdef size_t n = registry.size()
+        if _native:
+            return pinned_column_v1(None, variant_cell_snapshot(registry[0]))
+        ids = _np.empty(n, dtype=_np.uint32)
+        cdef uint32_t[::1] out = ids
+        if n:
+            variant_cell_ids(registry[0], n, &out[0])
+        return ids
+
+    def _variant_linear_entries(self, const int64_t[::1] rows):
+        """Evaluate the existing registry rows before another read can grow them."""
+        cdef size_t n = rows.shape[0]
+        out = _np.empty((4, n), dtype=_np.float64)
+        cdef double[:, ::1] values = out
+        if n:
+            rows = _np.require(rows, requirements=["A", "C"])
+            registry_entries(self._db.geometry().design.variants, &rows[0], n,
+                             &values[0, 0], &values[1, 0], &values[2, 0], &values[3, 0])
+        return out[0], out[1], out[2], out[3]
 
     def cell_trans_columns(self):
         """The VARIANT table: per cell-transform variant, its linear part.
@@ -1781,23 +1643,23 @@ cdef class Layout:
         floating point, and so is 1.0, so the orthogonal classification
         and the composition of orthogonal transforms stay exact.
         """
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef vector[CellTransRecord] recs = store.design.variants.records()
-        cdef size_t i
-        cdef size_t n = recs.size()
+        return self._variant_snapshot()[0]
+
+    def _variant_snapshot(self):
+        """Copied variant columns and one past their largest cell ID (zero if empty)."""
+        cdef CellTransRegistry* registry = &self._db.geometry().design.variants
+        cdef size_t n = registry.size()
         cell = _np.empty(n, dtype=_np.uint32)
-        for i in range(n):
-            cell[i] = recs[i].cell
-        # Each view is copied at once, while its vector is still the one
-        # it views; no owner is needed for a view that does not outlive
-        # this call.
-        return {"cell": cell,
-                "mag": _view_f64(store.design.variants.mag_column(),
-                                 None).copy(),
-                "angle": _view_f64(store.design.variants.angle_column(),
-                                   None).copy(),
-                "mirror": _view_u8(store.design.variants.mirror_column(),
-                                   None).astype(_np.bool_)}
+        mag = _np.empty(n, dtype=_np.float64)
+        angle = _np.empty(n, dtype=_np.float64)
+        mirror = _np.empty(n, dtype=_np.bool_)
+        cdef uint32_t[::1] ids = cell
+        cdef double[::1] mags = mag, angles = angle
+        cdef uint8_t[::1] mirrors = mirror.view(_np.uint8)
+        cdef int64_t count = 0
+        if n:
+            count = variant_columns(registry[0], n, &ids[0], &mags[0], &angles[0], &mirrors[0])
+        return {"cell": cell, "mag": mag, "angle": angle, "mirror": mirror}, count
 
     def read_labels(self, int layer, int texttype=0):
         """Read one TEXT layer and return it as a Layer of lay_type "text".
@@ -1828,39 +1690,15 @@ cdef class Layout:
         from davinci.arrays import TextArray
         from davinci.layer import Layer
 
-        cdef uint32_t key = (<uint32_t>layer << 16) | (<uint32_t>texttype)
-        cdef bint was_narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        cdef LabelRead done = read_labels(self._db[0], key)
-        if was_narrow:
+        cdef ReadLabels columns = read_label_columns(self._db[0], layer, texttype)
+        if columns.promoted:
             self._after_promotion()
-
-        cdef GeometryStore* store = &self._db.geometry()
-        cdef const LayerTables* tables = store.find_layer(done.lay_id)
-        if tables == NULL:
-            raise RuntimeError(
-                f"text layer {layer}/{texttype} read but has no tables")
-
-        cdef bint narrow = (
-            coord_width_name(self._db.coord_width()) == b"int32")
-        cdef const TextContent* content = &(<LayerTables*>tables).text()
-        cdef size_t n = content.texts.size()
-        owner = self._layer_owner(done.lay_id)
-
-        # Bound to the CURRENT rows, and holding their owner: a release of
-        # the layer while the closure lives moves the tables to that owner
-        # (they do not move in memory), so the pointer stays good. Layer's
-        # own validity check refuses the use through a forgotten Layer.
-        def _strings(size_t count = n, holder = owner):
-            cdef const TextContent* c = &(<LayerTables*>tables).text()
-            return [c.texts.text[i].decode("utf-8", "replace")
-                    for i in range(count)]
-
+        owner = self._layer_owner(columns.lay_id)
         texts = TextArray(
-            _view_u32(content.texts.cell_trans_id, owner),
-            _view_coord(content.texts.x, narrow, owner),
-            _view_coord(content.texts.y, narrow, owner),
-            _strings,
+            pinned_column_v1(owner, columns.variants),
+            pinned_column_v1(owner, columns.x),
+            pinned_column_v1(owner, columns.y),
+            pinned_labels_v1(owner, columns.words),
         )
         obj = Layer("text", layer, texttype, text_array=texts, layout=self)
         # REGISTERED, like every other read. `texts()` answers with a
@@ -1902,30 +1740,24 @@ cdef class Layout:
         """
         cdef const vector[CellId]* chosen
         cdef vector[CellId] wanted
-        cdef size_t i
-        cdef int64_t lo_x, lo_y, hi_x, hi_y
-        cdef cpp_bool any_seen = False
+        cdef CppBBox box
         if tops is None:
             chosen = &self._db.top_cells()
         else:
             for t in tops:
                 wanted.push_back(<CellId>int(t))
             chosen = &wanted
-        for i in range(chosen[0].size()):
-            box = self._db.cells()[chosen[0][i]].total_bbox
-            if box.min_x > box.max_x or box.min_y > box.max_y:
-                continue  # an unbounded cell carries the empty sentinel
-            if not any_seen:
-                lo_x, lo_y, hi_x, hi_y = box.min_x, box.min_y, box.max_x, box.max_y
-                any_seen = True
-            else:
-                if box.min_x < lo_x: lo_x = box.min_x
-                if box.min_y < lo_y: lo_y = box.min_y
-                if box.max_x > hi_x: hi_x = box.max_x
-                if box.max_y > hi_y: hi_y = box.max_y
-        if not any_seen:
+        box = selected_extent(self._db.cells(), chosen[0])
+        if box.is_empty():
             return None
-        return (lo_x, lo_y, hi_x, hi_y)
+        return box.min_x, box.min_y, box.max_x, box.max_y
+
+    def _cell_box_inputs(self):
+        """Pin per-cell local boxes and the variant snapshot for the extent command."""
+        cdef CellBoxInputs inputs = cell_box_inputs(self._db[0])
+        boxes = tuple(pinned_column_v1(None, inputs.boxes[k]) for k in range(5))
+        return boxes, {name: pinned_column_v1(None, inputs.variants[k])
+                       for k, name in enumerate(("cell", "angle", "mag", "mirror"))}
 
     def cell_geometry_boxes(self):
         """Every cell's own box over all its layers and texts, in dbu.
@@ -1952,31 +1784,23 @@ cdef class Layout:
         """
         cdef vector[CppBBox] boxes = cell_geometry_boxes(self._db[0])
         cdef size_t n = boxes.size()
-        cdef size_t i
-        has = _np.zeros(n, dtype=bool)
-        cols = _np.zeros((4, n), dtype=_np.int64)
+        has = _np.empty(n, dtype=bool)
+        cols = _np.empty((4, n), dtype=_np.int64)
         cdef int64_t[:, ::1] c = cols
-        for i in range(n):
-            if boxes[i].min_x > boxes[i].max_x or boxes[i].min_y > boxes[i].max_y:
-                continue  # the empty sentinel: no geometry in this cell
-            has[i] = True
-            c[0, i] = boxes[i].min_x
-            c[1, i] = boxes[i].min_y
-            c[2, i] = boxes[i].max_x
-            c[3, i] = boxes[i].max_y
+        cdef uint8_t[::1] valid = has.view(_np.uint8)
+        if n:
+            box_columns(boxes, &valid[0], &c[0, 0])
         return has, cols[0], cols[1], cols[2], cols[3]
 
     @property
     def layers(self):
         """GEOMETRY layers the file carries, as (layer, datatype) pairs."""
-        cdef vector[uint32_t] keys = geometry_layer_keys(self._db[0])
-        return [(keys[i] >> 16, keys[i] & 0xFFFF) for i in range(keys.size())]
+        return export_layer_keys(geometry_layer_keys(self._db[0]))
 
     @property
     def label_layers(self):
         """TEXT layers the file carries, as (layer, texttype) pairs."""
-        cdef vector[uint32_t] keys = label_layer_keys(self._db[0])
-        return [(keys[i] >> 16, keys[i] & 0xFFFF) for i in range(keys.size())]
+        return export_layer_keys(label_layer_keys(self._db[0]))
 
     def __repr__(self):
         return f"<davinci.Layout {self._path!r} cells={self.cell_count}>"
@@ -2015,9 +1839,9 @@ def _report_rows(rows, size):
     numpy.ndarray or None
         Contiguous int64 indices, or None for every row.
     """
-    from davinci._port_p8_cmds import report_rows
-
-    return report_rows(rows, size)
+    from davinci._kernel import _report_rows_handle
+    handle = _report_rows_handle(rows, size)
+    return None if handle is None else handle.export()
 
 
 def _uint32_ids(column, where):
@@ -2036,12 +1860,10 @@ def _uint32_ids(column, where):
         Contiguous uint32 ids.
     """
     from davinci._kernel import facade_column
-
     raw = _host_column(column)
     if raw.ndim != 1 or raw.dtype.kind not in "iu":
         raise TypeError(f"{where} must be a one-dimensional integer column")
-    return facade_column(raw, "uint32")
-
+    return facade_column(raw, "uint32", _native=True).export()
 
 
 def _generated_edge_report_arrays(layer, rows):
@@ -2059,9 +1881,8 @@ def _generated_edge_report_arrays(layer, rows):
     tuple of numpy.ndarray
         Real cell ids followed by x1, y1, x2, y2.
     """
-    from davinci._port_p8_cmds import edge_report_arrays
-
-    return edge_report_arrays(layer, rows)
+    from davinci._kernel import _report_edges
+    return tuple(column.export() for column in _report_edges(layer, rows))
 
 
 def _generated_edge_pair_report_arrays(layer, rows):
@@ -2088,9 +1909,8 @@ def _generated_edge_pair_report_arrays(layer, rows):
     cell's frame, so the top cell is the honest owner of every marker.
     A layout with more than one top refuses at open, so there is one.
     """
-    from davinci._port_p8_cmds import pair_report_arrays
-
-    return pair_report_arrays(layer, rows)
+    from davinci._kernel import _report_pairs
+    return tuple(column.export() for column in _report_pairs(layer, rows))
 
 
 def _top_cell_index(layout):
@@ -2122,15 +1942,7 @@ def _top_cell_index(layout):
     runs: every flat marker was attributed to cell 0 and KLayout looked
     for them there.
     """
-    chosen = getattr(layout, "chosen_top_cells", None)
-    if chosen:
-        return int(chosen[0])
-    names = layout.cells.names
-    top = layout.top_cell
-    if top is None or top not in names:
-        raise RuntimeError("generated edge pairs need a settled top cell to "
-                           "be attributed to")
-    return names.index(top)
+    return _report_top(layout)
 
 
 def _packed_notes(notes, count):
@@ -2237,21 +2049,16 @@ def _deep_report_source(layer, rows):
     result is flat by construction, so the array path downstream
     writes real design coordinates.
 
-    The projection is made from host columns
-    (:func:`_host_deep_report_source`): plain numpy arrays, the same rows
-    in the same order.
+    The placement tree consumes the selected rings at their stored coordinate width.
     """
-    from davinci._port_p8_cmds import deep_report_source
-
-    return deep_report_source(layer, rows)
+    from davinci._kernel import _report_project_source
+    return _report_project_source(layer, rows, False)
 
 
 def _deep_edge_report_source(layer, rows):
     """Hand deep edge report preparation to the native facade."""
-    from davinci._port_p8_cmds import deep_edge_report_source
-
-    return deep_edge_report_source(layer, rows)
-
+    from davinci._kernel import _report_project_source
+    return _report_project_source(layer, rows, True)
 
 
 def _in_identity_frames(layer, variants):
@@ -2272,12 +2079,10 @@ def _in_identity_frames(layer, variants):
 
     Notes
     -----
-    The columns are the host plan's (``placement.host_plan``: the same
-    identity per cell), plain numpy arrays.
+    The variant registry supplies the identity of each cell.
     """
-    from davinci._port_p8_cmds import identity_frames
-
-    return identity_frames(layer, variants)
+    from davinci._kernel import placement_identity
+    return placement_identity(layer, variants)
 
 
 def _owns_generated(layer):
@@ -2308,13 +2113,8 @@ def _owns_generated(layer):
     as the answer to a rule whose answer was empty (GF180 NAT.11 on
     comp.gds: 445 items for an empty merged reference).
     """
-    if layer.layout is None:
-        return True
-    base_id = layer._ref_base_id if layer.is_ref else layer.lay_id
-    if base_id is None:
-        return True
-    return not layer.layout.store.base(base_id).is_original
-
+    from davinci._kernel import _report_owner_flag
+    return _report_owner_flag(layer, False)
 
 
 def _generated_polygon_report_arrays(layer, rows):
@@ -2349,9 +2149,9 @@ def _generated_polygon_report_arrays(layer, rows):
     ``ring_off`` is therefore the identity, and the covered area is the
     same either way.
     """
-    from davinci._port_p8_cmds import polygon_report_arrays
-
-    return polygon_report_arrays(layer, rows)
+    from davinci._kernel import _report_polygon_fields
+    return tuple(column.export() if isinstance(column, _PinnedColumn) else column
+                 for column in _report_polygon_fields(layer, rows, True))
 
 
 def _flat_generated_rows(layer):
@@ -2371,15 +2171,11 @@ def _flat_generated_rows(layer):
         `_deep_report_source` projected them, attributed to the top's
         identity variant, so they never take this branch.
     """
-    if layer.layout is None:
-        return True
-    if getattr(layer, "_deep_rows", False):
-        return False
-    base_id = layer._ref_base_id if layer.is_ref else layer.lay_id
-    if base_id is None:
-        return True
-    rec = layer.layout.store.base(base_id)
-    return not getattr(rec, "deep_rows", False)
+    from davinci._kernel import _report_owner_flag
+    return _report_owner_flag(layer, True)
+
+
+include "_port_report.pxi"
 
 
 cdef class Report:
@@ -2417,12 +2213,12 @@ cdef class Report:
     not known until the last layer has been added.
     """
 
-    cdef LyrdbReport* _report
+    cdef ReportWriter* _report
     cdef Layout _layout
     cdef object _path
     cdef object _title
     cdef object _calibration
-    cdef int _user_threads
+    cdef object _calibration_export
 
     def __cinit__(self, path, Layout layout not None, title=None, threads=0):
         cdef string out = str(path).encode("utf-8")
@@ -2437,8 +2233,7 @@ cdef class Report:
         # output, or for `threads` / `calibration` to be read. A report of
         # small outputs never pays it.
         self._calibration = None
-        self._user_threads = int(threads)
-        self._report = new LyrdbReport(out, desc, 1)
+        self._report = new ReportWriter(out, desc, int(threads))
         # A STRONG reference. The report writes the layout's cells and scene
         # at save(), so the layout must outlive it; holding it here is what
         # makes that true instead of hoped for.
@@ -2453,16 +2248,21 @@ cdef class Report:
 
     cdef object _calibrated(self):
         """The formatter calibration, made on first need and kept."""
+        cdef CheckedView selected
         if self._calibration is None:
             from davinci.writer.lyrdb_calibration import calibrate
             self._calibration = calibrate(
-                self._path, self._user_threads, lyrdb_runtime_thread_cap())
-            self._report.set_threads(int(self._calibration["threads"]))
+                self._path, self._report.requested, lyrdb_runtime_thread_cap(), _native=True)
+            if isinstance(self._calibration, _PinnedColumn):
+                selected = (<_PinnedColumn>self._calibration).span.view(ColumnKind.Int64, sizeof(int64_t), 0, 1)
+                self._report.apply_width((<const int64_t*>selected.data)[0])
+            else:
+                self._report.apply_width(int(self._calibration["threads"]))
         return self._calibration
 
     cdef _width_for(self, size_t items):
         """Choose the width before a write of `items` that can use one."""
-        if items > kLyrdbMinChunk:
+        if self._report.needs_width(items):
             self._calibrated()
 
     @property
@@ -2471,7 +2271,7 @@ cdef class Report:
         return self._layout
 
     def add_output(self, layer not None, category=None,
-                   description=None, rows=None, notes=NOTES_DEFAULT):
+                   description=None, rows=None, notes=NOTES_DEFAULT, notes_format=None):
         """Write one output into the report. Returns the item count.
 
         Parameters
@@ -2488,6 +2288,10 @@ cdef class Report:
         notes : optional
             Text values written after each item (below); ``None`` writes
             none.
+        notes_format : str, optional
+            One line per item from the row's own values, filled in C++:
+            ``"ratio %(ratio).3f at (%(left).3f, %(bottom).3f)"``. Given
+            instead of ``notes``, never with it.
 
         Returns
         -------
@@ -2497,9 +2301,10 @@ cdef class Report:
         Notes
         -----
         `notes` are TEXT VALUES written after each item's geometry --
-        see `davinci.writer.notes` for the forms. Left at the default a
-        density result writes the block its windows carry; `None`
-        writes no text at all.
+        see `davinci.writer.notes` for the forms and for the names a
+        `notes_format` may use. Left at the default a density result
+        writes the block its windows carry; `None` writes no text at
+        all.
 
         ONE ENTRY POINT FOR EVERY LAYER TYPE. Hand it a Layer; it reads
         `lay_type` off that layer and formats accordingly -- polygons become
@@ -2529,11 +2334,12 @@ cdef class Report:
         """
         cdef OutputKind kind
         cdef Layout layout = self._layout
-        cdef ItemNotes notes_c
-        cdef const uint8_t[::1] ntext
-        cdef const uint64_t[::1] noff
-        cdef const uint64_t[::1] ioff
-        cdef const uint8_t[::1] nkind
+        cdef ReportRoute route
+        cdef CheckedView selected
+        cdef _PinnedColumn row_handle = None
+        from davinci._kernel import _report_notes, _report_stored_rows
+        from davinci.writer.notes import note_format
+        notes = note_format(notes, notes_format)
         lay_type = getattr(layer, "lay_type", None)
         if lay_type is None:
             raise TypeError(
@@ -2552,116 +2358,44 @@ cdef class Report:
                 f"({layer.layout.path!r} vs {layout.path!r}) -- its cell ids "
                 f"do not mean anything in this one")
         base_type = lay_type[:-4] if lay_type.endswith("_ref") else lay_type
-        # A DEEP EDGE LAYER is projected FIRST, the twin of the deep
-        # polygon arm below: its rows sit in cell frames, and the array
-        # path writes coordinates as given, so it is expanded per
-        # placement into a flat top-cell edge layer before any arm sees
-        # it. A flat or generated edge layer projects to None and falls
-        # straight through.
         if base_type == "edge":
-            _proj = _deep_edge_report_source(layer, rows)
-            if _proj is not None:
+            projected = _deep_edge_report_source(layer, rows)
+            if projected is not None:
                 _refuse_notes(notes, "a deep edge layer")
-                layer, rows = _proj, None
+                layer, rows = projected, None
                 lay_type = layer.lay_type
-                base_type = (lay_type[:-4] if lay_type.endswith("_ref")
-                             else lay_type)
-        # A GENERATED EDGE LAYER goes through the array path. One that
-        # carries its owner's id -- every layer `from_edge_array` built,
-        # and every reference onto one -- is resolved by that id; one
-        # that does not is resolved by its numbers, which must then name
-        # a live polygon layer.
-        if (base_type == "edge" and
-                (layer.edge_owner_id is not None or
-                 layout.store.id_of(layer.layer, layer.datatype,
-                                    "polygon") is not None)):
-            arrays = _generated_edge_report_arrays(layer, rows)
-            return self.add_output_edge_arrays(
-                category or f"layer_{layer.layer}_{layer.datatype}",
-                description, *arrays,
-                notes=_output_notes(layer, rows, notes, layout))
-        # A GENERATED EDGE-PAIR LAYER goes through the array path, like a
-        # generated edge or polygon layer: nothing but a two-edge check
-        # produces one, it owns its columns, and the layout database has
-        # no table for it under this layer's numbers.
-        if base_type == "edge_pair":
-            arrays = _generated_edge_pair_report_arrays(layer, rows)
-            return self.add_output_edge_pair_arrays(
-                category or f"layer_{layer.layer}_{layer.datatype}",
-                description, *arrays,
-                notes=_output_notes(layer, rows, notes, layout))
-        # A GENERATED POLYGON LAYER goes through the array path too --
-        # and, like the two arms above it, is asked on the BASE type and
-        # answered BEFORE the reference is unwrapped. A reference onto
-        # one already resolves its own rows: `row_vertices` on a
-        # reference returns the REFERENCE's rows, not its owner's. So
-        # folding `index_ref` into `rows` first applies the index TWICE,
-        # and the second application either raises "rows must lie inside
-        # the layer" -- IHP `Sdiod.d`, one row selected from ten at owner
-        # position 368 -- or, when every index happens to fall inside the
-        # shorter array, silently reports the WRONG polygons.
-        if base_type == "polygon" and _owns_generated(layer):
-            # DEEP-GENERATED ROWS ARE IN THEIR CELLS' OWN FRAMES, so
-            # the array path -- which writes coordinates as given --
-            # would place every marker where its cell is drawn, not
-            # where it is placed. Project first: the flatten composes
-            # each row through its placements, and the projected rows
-            # go down the same array path. A reference resolves its
-            # rows and its owner's attribution into a hand-built deep
-            # layer before the same projection.
-            deep = _deep_report_source(layer, rows)
-            if deep is not None:
-                _refuse_notes(notes, "a deep-generated polygon layer")
-                # `notes` stays: None or DEFAULT, and DEFAULT reads the
-                # projected rows' own properties, which the projection
-                # carried per image.
-                layer, rows = deep, None
-            arrays = _generated_polygon_report_arrays(layer, rows)
-            # THE DEFAULT BLOCK IS BUILT HERE, from the props the rows
-            # carry and the boxes the arrays just laid out, so the text
-            # beside a window is the window's own measurement.
-            return self.add_output_arrays(
-                category or f"layer_{layer.layer}_{layer.datatype}",
-                description, *arrays,
-                notes=_output_notes(layer, rows, notes, layout, arrays))
-        # THE REF ARM. Unwrap to the base kind, and fold the reference's
-        # index into `rows`: a caller's own rows are positions WITHIN the
-        # reference, so they compose through it rather than replacing it.
-        # `index_ref` is sorted and unique by construction, and indexing
-        # an ascending array at ascending positions stays ascending, so
-        # what reaches the subset path below is already legal. It is the
-        # LAYOUT DATABASE path's index -- the arms above resolve their
-        # own rows and must not see it.
-        # THE NOTES ARE RESOLVED FIRST, against the rows as the caller
-        # sees them: positions within this layer, reference or not.
-        if lay_type.removesuffix("_ref") not in ("polygon", "edge",
-                                                  "edge_pair", "text"):
-            raise ValueError(f"unknown lay_type {lay_type!r}")
-        packed = _output_notes(layer, rows, notes, layout)
-        if lay_type.endswith("_ref"):
-            from davinci._kernel import facade_column
+                base_type = lay_type.removesuffix("_ref")
 
-            idx = facade_column(layer.index_ref, "uint64")
-            chosen = _report_rows(rows, idx.size)
-            rows = idx if chosen is None else facade_column(idx, "uint64", chosen)
-            lay_type = lay_type[:-4]
-        if lay_type == "polygon":
-            kind = OutputKind_Polygon
-        elif lay_type == "edge":
+        if base_type == "edge":
             kind = OutputKind_Edge
-        elif lay_type == "edge_pair":
+            route = report_route(kind, layer.edge_owner_id is not None or
+                                 layout.store.id_of(layer.layer, layer.datatype, "polygon") is not None)
+        elif base_type == "edge_pair":
             kind = OutputKind_EdgePair
-        elif lay_type == "text":
-            # The .lyrdb format has no text item. Writing a box at the
-            # label's origin, or a degenerate polygon, would put a shape in
-            # the report that the design does not contain -- so this refuses
-            # rather than inventing one. The layer is still readable.
+            route = report_route(kind, True)
+        elif base_type == "polygon":
+            kind = OutputKind_Polygon
+            route = report_route(kind, _owns_generated(layer))
+        elif base_type == "text":
+            route = ReportRoute.Stored
+        else:
+            raise ValueError(f"unknown lay_type {lay_type!r}")
+        if route == ReportRoute.Polygons:
+            projected = _deep_report_source(layer, rows)
+            if projected is not None:
+                _refuse_notes(notes, "a deep-generated polygon layer")
+                layer, rows = projected, None
+        if route != ReportRoute.Stored:
+            return _write_generated(self, kind, layer, rows, category, description, notes)
+
+        packed = _report_notes(layer, rows, notes, int(layout.dbu))
+        if lay_type.endswith("_ref"):
+            row_handle = _report_stored_rows(layer, rows)
+        if base_type == "text":
             raise TypeError(
                 f"layer {layer.layer}/{layer.datatype} is a text layer and "
                 "cannot be written to a .lyrdb -- the format has no text "
                 "item, and a label is not a shape")
-        else:
-            raise ValueError(f"unknown lay_type {lay_type!r}")
 
         cdef int l = layer.layer
         cdef int d = layer.datatype
@@ -2678,7 +2412,11 @@ cdef class Report:
         cdef const uint64_t* rowptr = NULL
         cdef size_t nrows = 0
         cdef cppbool use_rows = False
-        if rows is not None:
+        if row_handle is not None:
+            selected = _report_view(row_handle, ColumnKind.UInt64, 8)
+            use_rows, nrows = True, selected.length
+            rowptr = <const uint64_t*>selected.data
+        elif rows is not None:
             arr = _np.ascontiguousarray(rows, dtype=_np.uint64)
             if arr.ndim != 1:
                 raise ValueError("rows must be a 1-D index array")
@@ -2687,21 +2425,11 @@ cdef class Report:
             if nrows:
                 rowview = arr
                 rowptr = &rowview[0]
-        if packed is not None:
-            ntext = packed.text
-            noff = packed.note_off
-            ioff = packed.item_off
-            if ntext.shape[0]:
-                notes_c.text = <const char*>&ntext[0]
-            notes_c.note_off = &noff[0]
-            notes_c.item_off = &ioff[0]
-            if packed.kind is not None and packed.kind.shape[0]:
-                nkind = packed.kind
-                notes_c.kind = &nkind[0]
+        cdef _ReportNotes admitted = _ReportNotes(packed)
         self._width_for(nrows if use_rows else <size_t>-1)
         return self._report.add_output(key, layout._db[0], cat, kind,
                                        desc, rowptr, nrows, use_rows,
-                                       notes_c)
+                                       admitted.data)
 
     def add_output_arrays(self, category, description, cell_ids,
                           ring_off, vert_off, xs, ys, notes=None):
@@ -2740,64 +2468,11 @@ cdef class Report:
         ValueError
             When the offsets do not match the polygon count.
         """
-        cdef Layout layout = self._layout
-        cdef ItemNotes notes_c
-        cdef const uint8_t[::1] ntext
-        cdef const uint64_t[::1] noff
-        cdef const uint64_t[::1] ioff
-        cdef const uint8_t[::1] nkind
-        cells = _np.ascontiguousarray(cell_ids, dtype=_np.uint32)
-        roff = _np.ascontiguousarray(ring_off, dtype=_np.uint64)
-        voff = _np.ascontiguousarray(vert_off, dtype=_np.uint64)
-        xa = _np.ascontiguousarray(xs)
-        ya = _np.ascontiguousarray(ys)
-        if xa.dtype == _np.int32 and ya.dtype == _np.int32:
-            wide = False
-        elif xa.dtype == _np.int64 and ya.dtype == _np.int64:
-            wide = True
-        else:
-            raise TypeError("xs/ys must both be int32 or both int64")
-        cdef size_t n_poly = <size_t>cells.shape[0]
-        if roff.shape[0] != n_poly + 1:
-            raise ValueError("ring_off must have n_poly + 1 entries")
-        cdef const uint32_t[::1] cv = cells
-        cdef const uint64_t[::1] rv = roff
-        cdef const uint64_t[::1] vv = voff
-        cdef const int32_t[::1] x32
-        cdef const int32_t[::1] y32
-        cdef const int64_t[::1] x64
-        cdef const int64_t[::1] y64
-        cdef const void* xp
-        cdef const void* yp
-        if wide:
-            x64 = xa
-            y64 = ya
-            xp = <const void*>&x64[0] if x64.shape[0] else NULL
-            yp = <const void*>&y64[0] if y64.shape[0] else NULL
-        else:
-            x32 = xa
-            y32 = ya
-            xp = <const void*>&x32[0] if x32.shape[0] else NULL
-            yp = <const void*>&y32[0] if y32.shape[0] else NULL
-        cdef string cat = str(category).encode("utf-8")
-        cdef string desc = str(description or "").encode("utf-8")
-        packed = _packed_notes(notes, n_poly)
-        if packed is not None:
-            ntext = packed.text
-            noff = packed.note_off
-            ioff = packed.item_off
-            if ntext.shape[0]:
-                notes_c.text = <const char*>&ntext[0]
-            notes_c.note_off = &noff[0]
-            notes_c.item_off = &ioff[0]
-            if packed.kind is not None and packed.kind.shape[0]:
-                nkind = packed.kind
-                notes_c.kind = &nkind[0]
-        self._width_for(n_poly)
-        return self._report.add_output_arrays(
-            layout._db[0], cat, desc,
-            &cv[0] if n_poly else NULL, &rv[0], &vv[0],
-            xp, yp, wide, n_poly, notes_c)
+        columns = (_np.ascontiguousarray(cell_ids, dtype=_np.uint32),
+                   _np.ascontiguousarray(ring_off, dtype=_np.uint64),
+                   _np.ascontiguousarray(vert_off, dtype=_np.uint64),
+                   _np.ascontiguousarray(xs), _np.ascontiguousarray(ys))
+        return _write_arrays(self, OutputKind_Polygon, columns, category, description, notes)
 
     def add_output_edge_arrays(self, category, description, cell_ids,
                                x1, y1, x2, y2, notes=None):
@@ -2820,66 +2495,9 @@ cdef class Report:
         int
             Number of edge items written.
         """
-        cdef Layout layout = self._layout
-        cdef ItemNotes notes_c
-        cdef const uint8_t[::1] ntext
-        cdef const uint64_t[::1] noff
-        cdef const uint64_t[::1] ioff
-        cdef const uint8_t[::1] nkind
         cells = _uint32_ids(cell_ids, "edge cell ids")
-        xa, ya = _host_column(x1), _host_column(y1)
-        xb, yb = _host_column(x2), _host_column(y2)
-        count_py = cells.shape[0]
-        if (xa.ndim != 1 or ya.ndim != 1 or
-                xb.ndim != 1 or yb.ndim != 1 or
-                xa.shape[0] != count_py or ya.shape[0] != count_py or
-                xb.shape[0] != count_py or yb.shape[0] != count_py):
-            raise ValueError("edge report columns must be equal one-dimensional arrays")
-        narrow = (xa.dtype == _np.int32 and ya.dtype == _np.int32 and
-                  xb.dtype == _np.int32 and yb.dtype == _np.int32)
-        wide_run = (xa.dtype == _np.int64 and ya.dtype == _np.int64 and
-                    xb.dtype == _np.int64 and yb.dtype == _np.int64)
-        if narrow:
-            wide = False
-        elif wide_run:
-            wide = True
-        else:
-            raise TypeError("edge coordinates must share int32 or int64 width")
-        cdef const uint32_t[::1] cv = cells
-        cdef const int32_t[::1] a32, b32, c32, d32
-        cdef const int64_t[::1] a64, b64, c64, d64
-        cdef const void *ap, *bp, *cp, *dp
-        if wide:
-            a64, b64, c64, d64 = xa, ya, xb, yb
-            ap = <const void*>&a64[0] if a64.shape[0] else NULL
-            bp = <const void*>&b64[0] if b64.shape[0] else NULL
-            cp = <const void*>&c64[0] if c64.shape[0] else NULL
-            dp = <const void*>&d64[0] if d64.shape[0] else NULL
-        else:
-            a32, b32, c32, d32 = xa, ya, xb, yb
-            ap = <const void*>&a32[0] if a32.shape[0] else NULL
-            bp = <const void*>&b32[0] if b32.shape[0] else NULL
-            cp = <const void*>&c32[0] if c32.shape[0] else NULL
-            dp = <const void*>&d32[0] if d32.shape[0] else NULL
-        cdef string cat = str(category).encode("utf-8")
-        cdef string desc = str(description or "").encode("utf-8")
-        cdef size_t count = <size_t>cells.shape[0]
-        packed = _packed_notes(notes, count)
-        if packed is not None:
-            ntext = packed.text
-            noff = packed.note_off
-            ioff = packed.item_off
-            if ntext.shape[0]:
-                notes_c.text = <const char*>&ntext[0]
-            notes_c.note_off = &noff[0]
-            notes_c.item_off = &ioff[0]
-            if packed.kind is not None and packed.kind.shape[0]:
-                nkind = packed.kind
-                notes_c.kind = &nkind[0]
-        self._width_for(count)
-        return self._report.add_output_edges(
-            layout._db[0], cat, desc, &cv[0] if count else NULL,
-            ap, bp, cp, dp, wide, count, notes_c)
+        columns = (cells, _host_column(x1), _host_column(y1), _host_column(x2), _host_column(y2))
+        return _write_arrays(self, OutputKind_Edge, columns, category, description, notes)
 
     def add_output_edge_pair_arrays(self, category, description, cell_ids,
                                     ax1, ay1, ax2, ay2, bx1, by1, bx2, by2,
@@ -2912,82 +2530,15 @@ cdef class Report:
         ``(first)/(second)``, so a report compares against KLayout's
         text with no normalising step between.
         """
-        cdef Layout layout = self._layout
-        cdef ItemNotes notes_c
-        cdef const uint8_t[::1] ntext
-        cdef const uint64_t[::1] noff
-        cdef const uint64_t[::1] ioff
-        cdef const uint8_t[::1] nkind
         cells = _uint32_ids(cell_ids, "edge-pair cell ids")
-        cols = [_host_column(c) for c in (ax1, ay1, ax2, ay2,
-                                          bx1, by1, bx2, by2)]
-        count_py = cells.shape[0]
-        for c in cols:
-            if c.ndim != 1 or c.shape[0] != count_py:
-                raise ValueError("edge-pair report columns must be equal "
-                                 "one-dimensional arrays")
-        if all(c.dtype == _np.int32 for c in cols):
-            wide = False
-        elif all(c.dtype == _np.int64 for c in cols):
-            wide = True
-        else:
-            raise TypeError("edge-pair coordinates must share int32 or "
-                            "int64 width")
-        if symmetric is None:
-            sym = _np.zeros(count_py, dtype=_np.uint8)
-        else:
-            sym = _np.ascontiguousarray(_host_column(symmetric) != 0,
-                                        dtype=_np.uint8)
-            if sym.ndim != 1 or sym.shape[0] != count_py:
-                raise ValueError("edge-pair symmetric flags must be one per pair")
-        cdef const uint32_t[::1] cv = cells
-        cdef const uint8_t[::1] sv = sym
-        cdef const int32_t[::1] n0, n1, n2, n3, n4, n5, n6, n7
-        cdef const int64_t[::1] w0, w1, w2, w3, w4, w5, w6, w7
-        cdef const void* ptr[8]
-        cdef size_t k
-        if wide:
-            w0, w1, w2, w3 = cols[0], cols[1], cols[2], cols[3]
-            w4, w5, w6, w7 = cols[4], cols[5], cols[6], cols[7]
-            ptr[0] = <const void*>&w0[0] if w0.shape[0] else NULL
-            ptr[1] = <const void*>&w1[0] if w1.shape[0] else NULL
-            ptr[2] = <const void*>&w2[0] if w2.shape[0] else NULL
-            ptr[3] = <const void*>&w3[0] if w3.shape[0] else NULL
-            ptr[4] = <const void*>&w4[0] if w4.shape[0] else NULL
-            ptr[5] = <const void*>&w5[0] if w5.shape[0] else NULL
-            ptr[6] = <const void*>&w6[0] if w6.shape[0] else NULL
-            ptr[7] = <const void*>&w7[0] if w7.shape[0] else NULL
-        else:
-            n0, n1, n2, n3 = cols[0], cols[1], cols[2], cols[3]
-            n4, n5, n6, n7 = cols[4], cols[5], cols[6], cols[7]
-            ptr[0] = <const void*>&n0[0] if n0.shape[0] else NULL
-            ptr[1] = <const void*>&n1[0] if n1.shape[0] else NULL
-            ptr[2] = <const void*>&n2[0] if n2.shape[0] else NULL
-            ptr[3] = <const void*>&n3[0] if n3.shape[0] else NULL
-            ptr[4] = <const void*>&n4[0] if n4.shape[0] else NULL
-            ptr[5] = <const void*>&n5[0] if n5.shape[0] else NULL
-            ptr[6] = <const void*>&n6[0] if n6.shape[0] else NULL
-            ptr[7] = <const void*>&n7[0] if n7.shape[0] else NULL
-        cdef string cat = str(category).encode("utf-8")
-        cdef string desc = str(description or "").encode("utf-8")
-        cdef size_t count = <size_t>cells.shape[0]
-        packed = _packed_notes(notes, count)
-        if packed is not None:
-            ntext = packed.text
-            noff = packed.note_off
-            ioff = packed.item_off
-            if ntext.shape[0]:
-                notes_c.text = <const char*>&ntext[0]
-            notes_c.note_off = &noff[0]
-            notes_c.item_off = &ioff[0]
-            if packed.kind is not None and packed.kind.shape[0]:
-                nkind = packed.kind
-                notes_c.kind = &nkind[0]
-        self._width_for(count)
-        return self._report.add_output_edge_pairs(
-            layout._db[0], cat, desc, &cv[0] if count else NULL,
-            ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7],
-            &sv[0] if count else NULL, wide, count, notes_c)
+        columns = (cells, *(_host_column(c) for c in (ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)))
+
+        def flags():
+            if symmetric is None:
+                return _np.zeros(cells.shape[0], dtype=_np.uint8)
+            return _np.ascontiguousarray(_host_column(symmetric) != 0, dtype=_np.uint8)
+
+        return _write_arrays(self, OutputKind_EdgePair, columns, category, description, notes, flags)
 
     def save(self, hierarchical=True):
         """Write the report and close it. Returns the total item count.
@@ -3051,7 +2602,12 @@ cdef class Report:
     @property
     def calibration(self):
         """A copy of the adaptive formatter calibration record."""
-        return dict(self._calibrated())
+        record = self._calibrated()
+        if isinstance(record, _PinnedColumn):
+            if self._calibration_export is None:
+                self._calibration_export = (<_PinnedColumn>record)._owner.export()
+            return dict(self._calibration_export)
+        return dict(record)
 
     def __repr__(self):
         return (f"<davinci.Report {self._path!r} layers={self.layer_count} "
@@ -3098,13 +2654,17 @@ def write_oasis_native(path, cell_name, unit, layers, threads=0):
             if x.dtype == _np.int32:
                 x32 = x
                 y32 = y
-                w.add_layer(<uint32_t>int(layer), <uint32_t>int(datatype),
-                            &x32[0], &y32[0], &sz[0], n)
+                w.add_columns(<uint32_t>int(layer), <uint32_t>int(datatype), False,
+                              <const void*>&x32[0] if x32.shape[0] else NULL,
+                              <const void*>&y32[0] if y32.shape[0] else NULL,
+                              x32.shape[0], y32.shape[0], &sz[0], n)
             else:
                 x64 = x
                 y64 = y
-                w.add_layer(<uint32_t>int(layer), <uint32_t>int(datatype),
-                            &x64[0], &y64[0], &sz[0], n)
+                w.add_columns(<uint32_t>int(layer), <uint32_t>int(datatype), True,
+                              <const void*>&x64[0] if x64.shape[0] else NULL,
+                              <const void*>&y64[0] if y64.shape[0] else NULL,
+                              x64.shape[0], y64.shape[0], &sz[0], n)
         return w.close()
     finally:
         del w
@@ -3120,33 +2680,7 @@ def write_oasis_native(path, cell_name, unit, layers, threads=0):
 # protocol keeps the owner alive as long as any view exists, so nothing is
 # copied in either direction.
 
-cdef extern from "hierarchy/lift_walk.hpp" namespace "davinci::hierarchy::liftwalk":
-    cdef cppclass Placements[T]:
-        const int64_t* parent
-        const int64_t* child
-        const int64_t* cls
-        const T* dx
-        const T* dy
-        const int64_t* plevel
-        size_t n
-        int64_t n_cells
-        int64_t depth
-    cdef cppclass Boxes[T]:
-        const T* x0
-        const T* y0
-        const T* x1
-        const T* y1
-        const int64_t* cell
-        size_t n
-    void fold_both[T](const Placements[T]& h, const Boxes[T]& a,
-                      const Boxes[T]& b, T** out_box,
-                      uint8_t* out_has) except +
-    void descend[T](const Placements[T]& h, const Boxes[T]& rows,
-                    const int64_t* reach_sel, const Boxes[T]& reach,
-                    const Boxes[T]& q, const int64_t* q_skip,
-                    vector[int64_t]& qid, vector[int64_t]& row,
-                    vector[int64_t]& cls, vector[T]& dx,
-                    vector[T]& dy) except +
+include "_port_lift_walk.pxi"
 
 
 cdef class _Owned64:
@@ -3211,14 +2745,6 @@ cdef class _Owned32:
         return _np.asarray(self)
 
 
-cdef const int64_t* _p64(const int64_t[::1] mv) noexcept:
-    return &mv[0] if mv.shape[0] else NULL
-
-
-cdef const int32_t* _p32(const int32_t[::1] mv) noexcept:
-    return &mv[0] if mv.shape[0] else NULL
-
-
 def lift_fold(h, a_box, a_cell, b_box, b_cell):
     """Per cell, two item sets' boxes over its subtree (the fold of both sets).
 
@@ -3228,70 +2754,7 @@ def lift_fold(h, a_box, a_cell, b_box, b_cell):
     A first) and a bool array `has`; the boxes where `has` is False are
     sentinels.
     """
-    cdef int64_t n = <int64_t>int(h["n_cells"])
-    wide = a_box[0].dtype == _np.int64
-    dt = _np.int64 if wide else _np.int32
-    out = [_np.empty(2 * n, dtype=dt) for _ in range(4)]
-    has = _np.zeros(2 * n, dtype=_np.bool_)
-    cdef uint8_t[::1] hv = has.view(_np.uint8)
-    cdef const int64_t[::1] hp = h["parent"]
-    cdef const int64_t[::1] hc = h["child"]
-    cdef const int64_t[::1] hcls = h["c"]
-    cdef const int64_t[::1] hlv = h["plevel"]
-    cdef const int64_t[::1] ac = a_cell
-    cdef const int64_t[::1] bc = b_cell
-    cdef Placements[int32_t] h32
-    cdef Placements[int64_t] h64
-    cdef Boxes[int32_t] a32, b32
-    cdef Boxes[int64_t] a64, b64
-    cdef int32_t* o32[4]
-    cdef int64_t* o64[4]
-    cdef int32_t[::1] w32
-    cdef int64_t[::1] w64
-    cdef const int32_t[::1] c32
-    cdef const int64_t[::1] c64
-    cdef int k
-    if wide:
-        h64.parent = _p64(hp); h64.child = _p64(hc); h64.cls = _p64(hcls)
-        h64.plevel = _p64(hlv); h64.n = <size_t>hp.shape[0]
-        h64.n_cells = n; h64.depth = <int64_t>int(h["depth"])
-        c64 = h["dx"]; h64.dx = _p64(c64)
-        c64 = h["dy"]; h64.dy = _p64(c64)
-        c64 = a_box[0]; a64.x0 = _p64(c64)
-        c64 = a_box[1]; a64.y0 = _p64(c64)
-        c64 = a_box[2]; a64.x1 = _p64(c64)
-        c64 = a_box[3]; a64.y1 = _p64(c64)
-        a64.cell = _p64(ac); a64.n = <size_t>ac.shape[0]
-        c64 = b_box[0]; b64.x0 = _p64(c64)
-        c64 = b_box[1]; b64.y0 = _p64(c64)
-        c64 = b_box[2]; b64.x1 = _p64(c64)
-        c64 = b_box[3]; b64.y1 = _p64(c64)
-        b64.cell = _p64(bc); b64.n = <size_t>bc.shape[0]
-        for k in range(4):
-            w64 = out[k]
-            o64[k] = &w64[0] if n else NULL
-        fold_both[int64_t](h64, a64, b64, o64, &hv[0] if n else NULL)
-    else:
-        h32.parent = _p64(hp); h32.child = _p64(hc); h32.cls = _p64(hcls)
-        h32.plevel = _p64(hlv); h32.n = <size_t>hp.shape[0]
-        h32.n_cells = n; h32.depth = <int64_t>int(h["depth"])
-        c32 = h["dx"]; h32.dx = _p32(c32)
-        c32 = h["dy"]; h32.dy = _p32(c32)
-        c32 = a_box[0]; a32.x0 = _p32(c32)
-        c32 = a_box[1]; a32.y0 = _p32(c32)
-        c32 = a_box[2]; a32.x1 = _p32(c32)
-        c32 = a_box[3]; a32.y1 = _p32(c32)
-        a32.cell = _p64(ac); a32.n = <size_t>ac.shape[0]
-        c32 = b_box[0]; b32.x0 = _p32(c32)
-        c32 = b_box[1]; b32.y0 = _p32(c32)
-        c32 = b_box[2]; b32.x1 = _p32(c32)
-        c32 = b_box[3]; b32.y1 = _p32(c32)
-        b32.cell = _p64(bc); b32.n = <size_t>bc.shape[0]
-        for k in range(4):
-            w32 = out[k]
-            o32[k] = &w32[0] if n else NULL
-        fold_both[int32_t](h32, a32, b32, o32, &hv[0] if n else NULL)
-    return out, has
+    return _walk_fold(h, a_box, a_cell, b_box, b_cell)
 
 
 def lift_descend(h, rows_box, rows_cell, reach_sel, reach_box, q_box, q_cell,
@@ -3303,116 +2766,7 @@ def lift_descend(h, rows_box, rows_cell, reach_sel, reach_box, q_box, q_cell,
     Returns (qid, row, c, dx, dy): int64, int64, int64 and two columns at
     the run width, as views over columns this call's owners hold.
     """
-    wide = rows_box[0].dtype == _np.int64
-    cdef const int64_t[::1] hp = h["parent"]
-    cdef const int64_t[::1] hc = h["child"]
-    cdef const int64_t[::1] hcls = h["c"]
-    cdef const int64_t[::1] hlv = h["plevel"]
-    cdef const int64_t[::1] rc = rows_cell
-    cdef const int64_t[::1] rs = reach_sel
-    cdef const int64_t[::1] qc = q_cell
-    cdef const int64_t[::1] qs = q_skip
-    cdef Placements[int32_t] h32
-    cdef Placements[int64_t] h64
-    cdef Boxes[int32_t] r32, e32, q32
-    cdef Boxes[int64_t] r64, e64, q64
-    cdef const int32_t[::1] c32
-    cdef const int64_t[::1] c64
-    cdef _Owned64 qid = _Owned64()
-    cdef _Owned64 row = _Owned64()
-    cdef _Owned64 cls = _Owned64()
-    cdef _Owned64 dx64 = _Owned64()
-    cdef _Owned64 dy64 = _Owned64()
-    cdef _Owned32 dx32 = _Owned32()
-    cdef _Owned32 dy32 = _Owned32()
-    if wide:
-        h64.parent = _p64(hp); h64.child = _p64(hc); h64.cls = _p64(hcls)
-        h64.plevel = _p64(hlv); h64.n = <size_t>hp.shape[0]
-        h64.n_cells = <int64_t>int(h["n_cells"]); h64.depth = <int64_t>int(h["depth"])
-        c64 = h["dx"]; h64.dx = _p64(c64)
-        c64 = h["dy"]; h64.dy = _p64(c64)
-        c64 = rows_box[0]; r64.x0 = _p64(c64)
-        c64 = rows_box[1]; r64.y0 = _p64(c64)
-        c64 = rows_box[2]; r64.x1 = _p64(c64)
-        c64 = rows_box[3]; r64.y1 = _p64(c64)
-        r64.cell = _p64(rc); r64.n = <size_t>rc.shape[0]
-        c64 = reach_box[0]; e64.x0 = _p64(c64)
-        c64 = reach_box[1]; e64.y0 = _p64(c64)
-        c64 = reach_box[2]; e64.x1 = _p64(c64)
-        c64 = reach_box[3]; e64.y1 = _p64(c64)
-        e64.cell = NULL; e64.n = <size_t>rs.shape[0]
-        c64 = q_box[0]; q64.x0 = _p64(c64)
-        c64 = q_box[1]; q64.y0 = _p64(c64)
-        c64 = q_box[2]; q64.x1 = _p64(c64)
-        c64 = q_box[3]; q64.y1 = _p64(c64)
-        q64.cell = _p64(qc); q64.n = <size_t>qc.shape[0]
-        descend[int64_t](h64, r64, _p64(rs), e64, q64, _p64(qs),
-                         qid.v, row.v, cls.v, dx64.v, dy64.v)
-        return qid.array(), row.array(), cls.array(), dx64.array(), dy64.array()
-    h32.parent = _p64(hp); h32.child = _p64(hc); h32.cls = _p64(hcls)
-    h32.plevel = _p64(hlv); h32.n = <size_t>hp.shape[0]
-    h32.n_cells = <int64_t>int(h["n_cells"]); h32.depth = <int64_t>int(h["depth"])
-    c32 = h["dx"]; h32.dx = _p32(c32)
-    c32 = h["dy"]; h32.dy = _p32(c32)
-    c32 = rows_box[0]; r32.x0 = _p32(c32)
-    c32 = rows_box[1]; r32.y0 = _p32(c32)
-    c32 = rows_box[2]; r32.x1 = _p32(c32)
-    c32 = rows_box[3]; r32.y1 = _p32(c32)
-    r32.cell = _p64(rc); r32.n = <size_t>rc.shape[0]
-    c32 = reach_box[0]; e32.x0 = _p32(c32)
-    c32 = reach_box[1]; e32.y0 = _p32(c32)
-    c32 = reach_box[2]; e32.x1 = _p32(c32)
-    c32 = reach_box[3]; e32.y1 = _p32(c32)
-    e32.cell = NULL; e32.n = <size_t>rs.shape[0]
-    c32 = q_box[0]; q32.x0 = _p32(c32)
-    c32 = q_box[1]; q32.y0 = _p32(c32)
-    c32 = q_box[2]; q32.x1 = _p32(c32)
-    c32 = q_box[3]; q32.y1 = _p32(c32)
-    q32.cell = _p64(qc); q32.n = <size_t>qc.shape[0]
-    descend[int32_t](h32, r32, _p64(rs), e32, q32, _p64(qs),
-                     qid.v, row.v, cls.v, dx32.v, dy32.v)
-    return qid.array(), row.array(), cls.array(), dx32.array(), dy32.array()
-
-
-cdef extern from "hierarchy/lift_walk.hpp" namespace "davinci::hierarchy::liftwalk":
-    void outside_hits[T](const int64_t* qe, const int64_t* hit_qid,
-                         const int64_t* hit_row, const int64_t* hit_cls,
-                         const T* hit_dx, const T* hit_dy, size_t n_hits,
-                         const Boxes[T]& rows, vector[int64_t]& e,
-                         vector[int64_t]& row, vector[int64_t]& cls,
-                         vector[T]& dx, vector[T]& dy,
-                         vector[T]* box) except +
-    void contexts[T](const Placements[T]& h, const int64_t* level,
-                     const int64_t* out_e, const int64_t* out_row,
-                     const int64_t* out_cls, const T* out_dx, const T* out_dy,
-                     const Boxes[T]& out_box, size_t n_out, const int64_t* qe,
-                     const Boxes[T]& qbox, size_t n_q, int64_t n_rows,
-                     vector[int64_t]& cell, vector[int64_t]& row,
-                     vector[int64_t]& cls, vector[T]& dx, vector[T]& dy,
-                     vector[T]* box) except +
-    void touched[T](const T* x, const T* y, const int64_t* sizes,
-                    const int64_t* cell, size_t n_rings, const Boxes[T]& cx,
-                    int64_t n_cells, uint8_t* out) except +
-
-
-cdef class _OwnedBox64:
-    """Four int64 columns a walk fills: a box table, viewed column by column."""
-    cdef vector[int64_t] v[4]
-    cdef object cols
-
-    def __cinit__(self):
-        self.cols = None
-
-    def arrays(self):
-        """The four columns as numpy views over this object's vectors."""
-        out = []
-        cdef int k
-        cdef _Owned64 col
-        for k in range(4):
-            col = _Owned64()
-            col.v.swap(self.v[k])
-            out.append(col.array())
-        return out
+    return _walk_descend(h, rows_box, rows_cell, reach_sel, reach_box, q_box, q_cell, q_skip)
 
 
 cdef class _OwnedBox32:
@@ -3431,97 +2785,13 @@ cdef class _OwnedBox32:
         return out
 
 
-cdef void _boxes64(Boxes[int64_t]* b, cols, cells) except *:
-    cdef const int64_t[::1] c
-    c = cols[0]; b.x0 = _p64(c)
-    c = cols[1]; b.y0 = _p64(c)
-    c = cols[2]; b.x1 = _p64(c)
-    c = cols[3]; b.y1 = _p64(c)
-    b.n = <size_t>len(cols[0])
-    if cells is not None:
-        c = cells; b.cell = _p64(c)
-    else:
-        b.cell = NULL
-
-
-cdef void _boxes32(Boxes[int32_t]* b, cols, cells) except *:
-    cdef const int32_t[::1] c
-    cdef const int64_t[::1] cc
-    c = cols[0]; b.x0 = _p32(c)
-    c = cols[1]; b.y0 = _p32(c)
-    c = cols[2]; b.x1 = _p32(c)
-    c = cols[3]; b.y1 = _p32(c)
-    b.n = <size_t>len(cols[0])
-    if cells is not None:
-        cc = cells; b.cell = _p64(cc)
-    else:
-        b.cell = NULL
-
-
-cdef void _placements64(Placements[int64_t]* h, hn) except *:
-    cdef const int64_t[::1] c
-    c = hn["parent"]; h.parent = _p64(c); h.n = <size_t>c.shape[0]
-    c = hn["child"]; h.child = _p64(c)
-    c = hn["c"]; h.cls = _p64(c)
-    c = hn["plevel"]; h.plevel = _p64(c)
-    c = hn["dx"]; h.dx = _p64(c)
-    c = hn["dy"]; h.dy = _p64(c)
-    h.n_cells = <int64_t>int(hn["n_cells"])
-    h.depth = <int64_t>int(hn["depth"])
-
-
-cdef void _placements32(Placements[int32_t]* h, hn) except *:
-    cdef const int64_t[::1] c
-    cdef const int32_t[::1] d
-    c = hn["parent"]; h.parent = _p64(c); h.n = <size_t>c.shape[0]
-    c = hn["child"]; h.child = _p64(c)
-    c = hn["c"]; h.cls = _p64(c)
-    c = hn["plevel"]; h.plevel = _p64(c)
-    d = hn["dx"]; h.dx = _p32(d)
-    d = hn["dy"]; h.dy = _p32(d)
-    h.n_cells = <int64_t>int(hn["n_cells"])
-    h.depth = <int64_t>int(hn["depth"])
-
-
 def lift_outside(qe, hit_qid, hit_row, hit_c, hit_dx, hit_dy, rows_box):
     """The placement questions' hits once per (placement, row, transform)
     (the outside hits): `qe` int64 per query, the hits as a descent
     returned them, `rows_box` the intruder rows' four box columns. Returns
     (e, row, c, dx, dy, [x0, y0, x1, y1]) as views over owned columns, in
     ascending ((e * n_rows + row) * 8 + c, dx, dy) order (lift_walk.hpp)."""
-    wide = rows_box[0].dtype == _np.int64
-    cdef const int64_t[::1] q = qe
-    cdef const int64_t[::1] hq = hit_qid
-    cdef const int64_t[::1] hr = hit_row
-    cdef const int64_t[::1] hc = hit_c
-    cdef const int64_t[::1] x64
-    cdef const int64_t[::1] y64
-    cdef const int32_t[::1] x32
-    cdef const int32_t[::1] y32
-    cdef Boxes[int64_t] r64
-    cdef Boxes[int32_t] r32
-    cdef _Owned64 e = _Owned64()
-    cdef _Owned64 row = _Owned64()
-    cdef _Owned64 cls = _Owned64()
-    cdef _Owned64 dx64 = _Owned64()
-    cdef _Owned64 dy64 = _Owned64()
-    cdef _Owned32 dx32 = _Owned32()
-    cdef _Owned32 dy32 = _Owned32()
-    cdef _OwnedBox64 b64 = _OwnedBox64()
-    cdef _OwnedBox32 b32 = _OwnedBox32()
-    if wide:
-        x64 = hit_dx; y64 = hit_dy
-        _boxes64(&r64, rows_box, None)
-        outside_hits[int64_t](_p64(q), _p64(hq), _p64(hr), _p64(hc), _p64(x64),
-                              _p64(y64), <size_t>hq.shape[0], r64, e.v, row.v,
-                              cls.v, dx64.v, dy64.v, &b64.v[0])
-        return e.array(), row.array(), cls.array(), dx64.array(), dy64.array(), b64.arrays()
-    x32 = hit_dx; y32 = hit_dy
-    _boxes32(&r32, rows_box, None)
-    outside_hits[int32_t](_p64(q), _p64(hq), _p64(hr), _p64(hc), _p32(x32),
-                          _p32(y32), <size_t>hq.shape[0], r32, e.v, row.v,
-                          cls.v, dx32.v, dy32.v, &b32.v[0])
-    return e.array(), row.array(), cls.array(), dx32.array(), dy32.array(), b32.arrays()
+    return _walk_outside(qe, hit_qid, hit_row, hit_c, hit_dx, hit_dy, rows_box)
 
 
 def lift_contexts(h, level, out_e, out_row, out_c, out_dx, out_dy, out_box,
@@ -3531,48 +2801,7 @@ def lift_contexts(h, level, out_e, out_row, out_c, out_dx, out_dy, out_box,
     placement questions (`qe`, `qbox`). `level` is int64 per cell, `n_rows`
     the intruder row count. Returns (cell, row, c, dx, dy, [x0, y0, x1, y1])
     as views over owned columns."""
-    wide = out_box[0].dtype == _np.int64
-    cdef const int64_t[::1] lv = level
-    cdef const int64_t[::1] oe = out_e
-    cdef const int64_t[::1] orow = out_row
-    cdef const int64_t[::1] oc = out_c
-    cdef const int64_t[::1] q = qe
-    cdef const int64_t[::1] x64
-    cdef const int64_t[::1] y64
-    cdef const int32_t[::1] x32
-    cdef const int32_t[::1] y32
-    cdef Placements[int64_t] h64
-    cdef Placements[int32_t] h32
-    cdef Boxes[int64_t] ob64, qb64
-    cdef Boxes[int32_t] ob32, qb32
-    cdef _Owned64 cell = _Owned64()
-    cdef _Owned64 row = _Owned64()
-    cdef _Owned64 cls = _Owned64()
-    cdef _Owned64 dx64 = _Owned64()
-    cdef _Owned64 dy64 = _Owned64()
-    cdef _Owned32 dx32 = _Owned32()
-    cdef _Owned32 dy32 = _Owned32()
-    cdef _OwnedBox64 b64 = _OwnedBox64()
-    cdef _OwnedBox32 b32 = _OwnedBox32()
-    if wide:
-        _placements64(&h64, h)
-        x64 = out_dx; y64 = out_dy
-        _boxes64(&ob64, out_box, None)
-        _boxes64(&qb64, qbox, None)
-        contexts[int64_t](h64, _p64(lv), _p64(oe), _p64(orow), _p64(oc), _p64(x64),
-                          _p64(y64), ob64, <size_t>oe.shape[0], _p64(q), qb64,
-                          <size_t>q.shape[0], <int64_t>int(n_rows), cell.v, row.v,
-                          cls.v, dx64.v, dy64.v, &b64.v[0])
-        return cell.array(), row.array(), cls.array(), dx64.array(), dy64.array(), b64.arrays()
-    _placements32(&h32, h)
-    x32 = out_dx; y32 = out_dy
-    _boxes32(&ob32, out_box, None)
-    _boxes32(&qb32, qbox, None)
-    contexts[int32_t](h32, _p64(lv), _p64(oe), _p64(orow), _p64(oc), _p32(x32),
-                      _p32(y32), ob32, <size_t>oe.shape[0], _p64(q), qb32,
-                      <size_t>q.shape[0], <int64_t>int(n_rows), cell.v, row.v,
-                      cls.v, dx32.v, dy32.v, &b32.v[0])
-    return cell.array(), row.array(), cls.array(), dx32.array(), dy32.array(), b32.arrays()
+    return _walk_contexts(h, level, out_e, out_row, out_c, out_dx, out_dy, out_box, qe, qbox, n_rows)
 
 
 def lift_touched(x, y, sizes, cell, cx_cell, cx_box, n_cells):
@@ -3580,29 +2809,7 @@ def lift_touched(x, y, sizes, cell, cx_cell, cx_box, n_cells):
     (the touched test): `x`, `y` the rings' vertices at the run width,
     `sizes` int64 per ring, `cell` int64 per ring, the region as
     (`cx_cell`, `cx_box`). Returns a bool array per ring."""
-    wide = x.dtype == _np.int64
-    cdef const int64_t[::1] sz = sizes
-    cdef const int64_t[::1] cl = cell
-    cdef const int64_t[::1] x64
-    cdef const int64_t[::1] y64
-    cdef const int32_t[::1] x32
-    cdef const int32_t[::1] y32
-    cdef Boxes[int64_t] c64
-    cdef Boxes[int32_t] c32
-    out = _np.zeros(int(sz.shape[0]), dtype=_np.bool_)
-    cdef uint8_t[::1] ov = out.view(_np.uint8)
-    cdef uint8_t* op = &ov[0] if ov.shape[0] else NULL
-    if wide:
-        x64 = x; y64 = y
-        _boxes64(&c64, cx_box, cx_cell)
-        touched[int64_t](_p64(x64), _p64(y64), _p64(sz), _p64(cl),
-                         <size_t>sz.shape[0], c64, <int64_t>int(n_cells), op)
-        return out
-    x32 = x; y32 = y
-    _boxes32(&c32, cx_box, cx_cell)
-    touched[int32_t](_p32(x32), _p32(y32), _p64(sz), _p64(cl),
-                     <size_t>sz.shape[0], c32, <int64_t>int(n_cells), op)
-    return out
+    return _walk_touched(x, y, sizes, cell, cx_cell, cx_box, n_cells)
 
 
 # ---------------------------------------------------------- placement tree
@@ -3656,19 +2863,7 @@ def linear_entries(angle, mag, mirror):
     built for the host and for a device take theirs from here, so a rotated
     vertex rounds alike on every path. O(rows); 32 B per row returned.
     """
-    cdef const double[::1] av = _np.ascontiguousarray(angle, dtype=_np.float64)
-    cdef const double[::1] mv = _np.ascontiguousarray(mag, dtype=_np.float64)
-    cdef const uint8_t[::1] rv = _np.ascontiguousarray(mirror, dtype=_np.uint8)
-    cdef size_t n = av.shape[0]
-    if <size_t>mv.shape[0] != n or <size_t>rv.shape[0] != n:
-        raise ValueError("linear_entries: angle, mag and mirror differ in length")
-    out = _np.empty((4, n), dtype=_np.float64)
-    cdef double[:, ::1] ov = out
-    if n:
-        with nogil:
-            linear_entries_columns(&av[0], &mv[0], &rv[0], n, &ov[0, 0],
-                                   &ov[1, 0], &ov[2, 0], &ov[3, 0])
-    return out[0], out[1], out[2], out[3]
+    return _walk_linear_entries(angle, mag, mirror, False)
 
 
 cdef extern from "io/layout_probe_profile.hpp" namespace "davinci::hierarchy":
@@ -3722,8 +2917,6 @@ cdef extern from "io/layout_probe_profile.hpp" namespace "davinci::hierarchy":
 
     cdef cppclass NeighbourProfileCache:
         NeighbourProfileCache() except +
-        HierProfile get(const LayoutDatabase&, const ProfileTreeView&,
-                        vector[uint32_t], HierProfileOptions, double&) except + nogil
 
 
 cdef extern from "hierarchy/placement_tree.hpp" namespace "davinci::hierarchy" nogil:
@@ -3748,6 +2941,8 @@ cdef extern from "hierarchy/placement_tree.hpp" namespace "davinci::hierarchy" n
                               const int64_t* cell_of,
                               size_t variant_count) except +
         vector[LinearPart] nonorthogonal_parts() except +
+        cpp_bool has_nonorthogonal_parts() noexcept
+        vector[int64_t] klayout_cell_box(uint32_t top_cell) except +
         uint64_t closure_misses()
         cpp_bool row_variants_are_identity(const uint32_t*, size_t) except +
         const vector[uint64_t]& frame_ptr()
@@ -3783,8 +2978,6 @@ cdef extern from "hierarchy/placement_tree.hpp" namespace "davinci::hierarchy" n
         void fill(T* out_x, T* out_y, int64_t* out_size,
                   int64_t* out_source, int threads)
         void move_each_image(int64_t vx, int64_t vy) except +
-    vector[uint8_t] cells_resolved_in_own_frame[T](
-        const PlacementTreeC& tree, const LayerRings[T]& rings) except +
 
 
 cdef extern from "hierarchy/deep_scalar.hpp" namespace "davinci::hierarchy":
@@ -3802,182 +2995,7 @@ cdef extern from "hierarchy/deep_scalar.hpp" namespace "davinci::hierarchy":
                                            ScalarOperation) except +
 
 
-cdef extern from "hierarchy/deep_scalar.hpp" namespace "davinci::hierarchy" nogil:
-    vector[int64_t] c_scalar_row_measures "davinci::hierarchy::scalar_row_measures"[T](
-        const T*, const T*, size_t, const int64_t*, const int64_t*, size_t, ScalarOperation) except +
-    DeepScalarResult c_scalar_weighted_sum "davinci::hierarchy::scalar_weighted_sum"(
-        const vector[int64_t]&, const vector[uint32_t]&, const vector[double]&, const vector[uint64_t]&, cpp_bool) except +
-
-
-def native_ring_measures(x, y, starts, sizes):
-    """Batch doubled areas through the existing checked native row kernel."""
-    xa, ya = _np.ascontiguousarray(x), _np.ascontiguousarray(y)
-    if xa.ndim != 1 or ya.ndim != 1 or xa.size != ya.size or xa.dtype != ya.dtype:
-        raise ValueError("row-measure coordinate columns differ")
-    cdef const int64_t[::1] ss = _np.ascontiguousarray(starts, dtype=_np.int64)
-    cdef const int64_t[::1] nn = _np.ascontiguousarray(sizes, dtype=_np.int64)
-    if ss.shape[0] != nn.shape[0]:
-        raise ValueError("row-measure windows differ in length")
-    cdef size_t rows = nn.shape[0], vertices = xa.size
-    cdef const int64_t* sp = &ss[0] if rows else NULL
-    cdef const int64_t* nptr = &nn[0] if rows else NULL
-    cdef const int32_t[::1] xx32, yy32
-    cdef const int64_t[::1] xx64, yy64
-    cdef const int32_t* xp32 = NULL
-    cdef const int32_t* yp32 = NULL
-    cdef const int64_t* xp64 = NULL
-    cdef const int64_t* yp64 = NULL
-    cdef vector[int64_t] answer
-    if xa.dtype == _np.int32:
-        xx32, yy32 = xa, ya
-        if vertices:
-            xp32, yp32 = &xx32[0], &yy32[0]
-        with nogil:
-            answer = c_scalar_row_measures[int32_t](xp32, yp32, vertices, sp, nptr, rows, ScalarOperation.Area)
-    elif xa.dtype == _np.int64:
-        xx64, yy64 = xa, ya
-        if vertices:
-            xp64, yp64 = &xx64[0], &yy64[0]
-        with nogil:
-            answer = c_scalar_row_measures[int64_t](xp64, yp64, vertices, sp, nptr, rows, ScalarOperation.Area)
-    else:
-        raise TypeError("row measures need int32 or int64 coordinates")
-    return _copy_i64(answer)
-
-
-def native_weighted_total(measures, cells, weights):
-    """Use the existing exact/fractional native scalar reduction."""
-    cdef const int64_t[::1] mm = _np.ascontiguousarray(measures, dtype=_np.int64)
-    cdef const uint32_t[::1] cc = _np.ascontiguousarray(cells, dtype=_np.uint32)
-    cdef const double[::1] ww = _np.ascontiguousarray(weights, dtype=_np.float64)
-    if mm.shape[0] != cc.shape[0]:
-        raise ValueError("weighted rows differ in length")
-    cdef vector[int64_t] values
-    cdef vector[uint32_t] owners
-    cdef vector[double] factors
-    cdef vector[uint64_t] odd
-    cdef Py_ssize_t i
-    for i in range(mm.shape[0]):
-        if cc[i] >= ww.shape[0]:
-            raise ValueError("weighted cell outside plan")
-        values.push_back(mm[i])
-        owners.push_back(cc[i])
-    for i in range(ww.shape[0]):
-        factors.push_back(ww[i])
-    cdef DeepScalarResult answer
-    with nogil:
-        answer = c_scalar_weighted_sum(values, owners, factors, odd, False)
-    return int(answer.integer_text.decode("ascii")) if not answer.integer_text.empty() else int(answer.value)
-
-
-cdef WindowSet* _window_set(boxes) except NULL:
-    """Closed boxes as a new ``WindowSet`` (the caller deletes it).
-
-    ``boxes`` is anything numpy reads as ``(k, 4)`` integers ``x0, y0, x1,
-    y1`` (k may be 0); a box past int64 raises OverflowError, any other shape
-    ValueError. The set copies the boxes (32 B each) and indexes them.
-    """
-    arr = _np.ascontiguousarray(_np.asarray(boxes, dtype=_np.int64).reshape(-1, 4))
-    cdef const int64_t[:, ::1] view = arr
-    cdef size_t count = <size_t>arr.shape[0]
-    cdef const CoordBox* first = NULL
-    if count:
-        # CoordBox is four int64 in this order: a row of the array is one
-        first = <const CoordBox*>&view[0, 0]
-    return new WindowSet(first, count)
-
-
-cdef object _u32_as_i64(const vector[uint32_t]& v):
-    """A uint32 column as a fresh int64 array (the plan's index type)."""
-    return _view_u32(v, None).astype(_np.int64)
-
-
-def _check_projection(double extent, uint64_t rings, uint64_t vertices,
-                      int coordinate_bytes, dict limits):
-    """Refuse a projection the route cannot hold exactly, before allocating.
-
-    Parameters
-    ----------
-    extent : float
-        ``LayerExpansion::extent_bound()``: a bound on every coordinate and
-        intermediate value the flatten forms.
-    rings, vertices : int
-        The planned answer's size (already checked to fit 63 bits).
-    coordinate_bytes : int
-        4 on an int32 run, 8 on an int64 one.
-    limits : dict
-        ``coordinate`` (the largest magnitude the width holds) and
-        ``budget`` (bytes the answer may take; -1 for no limit).
-
-    Raises
-    ------
-    OverflowError
-        When the bound -- grown by a relative 2**-40 and two dbu for its own
-        float rounding -- passes the coordinate limit, or is not a number.
-    MemoryError
-        When the answer's bytes pass the budget.
-
-    Notes
-    -----
-    THE CORE HAS ALREADY REFUSED a bound past the run's width (every
-    flatten, ``LayerExpansion``'s constructor); the limit here is the
-    caller's own and may be tighter -- the C++ route's +-2**60 on an int64
-    run. ``limits`` without ``coordinate`` checks the budget alone.
-
-    THE BYTES ARE PYTHON INTEGERS: two coordinate columns and one int64
-    size per ring, a product that cannot wrap here.
-    """
-    coordinate = limits.get("coordinate")
-    if coordinate is not None and \
-            not extent * (1.0 + 2.0 ** -40) + 2.0 <= coordinate:
-        raise OverflowError(
-            f"project: the flat projection may reach |coordinate| "
-            f"{extent:.6g}, past the run width's {coordinate:.6g}")
-    needed = 2 * int(vertices) * coordinate_bytes \
-        + 8 * int(rings) * limits.get("ring_columns", 1)
-    if 0 <= limits["budget"] < needed:
-        raise MemoryError(
-            f"flatten: the flat projection takes {needed} bytes, over the "
-            f"budget of {limits['budget']}")
-
-
-def _ring_columns(x, y, start, size, owner_variant, what):
-    """One layer's ring columns in the types the core reads, lengths checked.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        ``(x, y, start, size, owner_variant)``: x and y contiguous at one
-        width, int64 start and size, uint32 owners -- views where the
-        caller's columns already are that.
-
-    Raises
-    ------
-    ValueError
-        For x and y of two lengths, or start / size / owners not one per
-        ring.
-
-    Notes
-    -----
-    ONLY THE LENGTHS HERE. Each ring's window (start, size) and owner are
-    checked in the core, ring by ring and without forming start + size,
-    which wraps in int64 for a crafted pair near 2**62: the check here
-    once did exactly that, passed, and the walk read 2**62 elements past
-    the columns (review finding B1).
-    """
-    x = _np.ascontiguousarray(x)
-    y = _np.ascontiguousarray(y, dtype=x.dtype)
-    start = _np.ascontiguousarray(start, dtype=_np.int64)
-    size = _np.ascontiguousarray(size, dtype=_np.int64)
-    owner_variant = _np.ascontiguousarray(owner_variant, dtype=_np.uint32)
-    n = size.shape[0]
-    if start.shape[0] != n or owner_variant.shape[0] != n:
-        raise ValueError(f"{what}: start, size and owner need one entry "
-                         f"per ring")
-    if y.shape[0] != x.shape[0]:
-        raise ValueError(f"{what}: x and y hold {x.shape[0]} and "
-                         f"{y.shape[0]} vertices")
-    return x, y, start, size, owner_variant
+include "_port_deep_scalar.pxi"
 
 
 def _thread_count(int threads):
@@ -4001,16 +3019,6 @@ cdef extern from "io/layout_probe_tree_view.hpp" namespace "davinci::hierarchy":
         PlacementTreeProfileView(const PlacementTreeC& tree,
                                  const LayoutDatabase& database)
 
-    HierProfile hierarchy_profile(const LayoutDatabase& database,
-                                  const ProfileTreeView& tree,
-                                  HierProfileOptions options) except + nogil
-    HierProfile neighbour_checks_c "davinci::hierarchy::neighbour_checks"(
-                                 const LayoutDatabase& database,
-                                 const ProfileTreeView& tree,
-                                 const vector[uint32_t]& layer_keys,
-                                 HierProfileOptions options) except + nogil
-
-
 # --- route select ---
 cdef extern from "io/route_select.hpp" namespace "davinci::io":
     cdef cppclass RouteCounts:
@@ -4029,54 +3037,7 @@ cdef extern from "io/route_select.hpp" namespace "davinci::io":
         RouteCounts counts()
 
 
-# Copy retained arrays and preserve whether co-occurrence counts are complete.
-cdef object _profile_dict(const HierProfile& p, bint neighbours):
-    """A HierProfile as NumPy copies (see PlacementTree.hier_profile)."""
-    cdef size_t L = p.keys.size()
-    cdef size_t D = p.depth + 1
-    out = {
-        "keys": _np.array(_view_u32(p.keys, None), dtype=_np.uint32),
-        "reaches": _copy_i64(p.reaches),
-        "depth": int(p.depth),
-        "mult_profile": _np.array(_view_u64(p.mult_profile, None)).reshape(L, 6),
-        "unit_profile": _np.array(_view_u64(p.unit_profile, None)).reshape(L, 4),
-        "depth_profile": _np.array(_view_u64(p.depth_profile, None)).reshape(L, D),
-        "array_flat_polygons": _np.array(_view_u64(p.array_flat_polygons, None)),
-        "lc_offsets": _np.array(_view_u64(p.lc_offsets, None)),
-        "lc_cell": _np.array(_view_u32(p.lc_cell, None), dtype=_np.uint32),
-        "lc_sub_polygons": _np.array(_view_u64(p.lc_sub_polygons, None)),
-        "lc_sub_box": _copy_i64(p.lc_sub_box).reshape(-1, 4),
-        "lc_class": _np.array(_view_u8(p.lc_class, None), dtype=_np.uint8),
-        "lc_fill": _copy_f32(p.lc_fill),
-        "lc_chip_share": _copy_f32(p.lc_chip_share),
-        "chip_box": [int(p.chip_box[0]), int(p.chip_box[1]),
-                     int(p.chip_box[2]), int(p.chip_box[3])],
-        "rows_visited": int(p.rows_visited),
-    }
-    if neighbours:
-        R = p.reach_count
-        out["iso_flat_polygons"] = _np.array(
-            _view_u64(p.iso_flat_polygons, None)).reshape(L, R)
-        out["unit_saving"] = _np.array(_view_u64(p.unit_saving, None)).reshape(L, R)
-        out["lc_gap"] = _copy_i64(p.lc_gap)
-        out["box_pairs_tested"] = int(p.box_pairs_tested)
-        out["grids"] = int(p.grids)
-        out["grid_bytes"] = int(p.grid_bytes)
-        out["grid_shapes"] = int(p.grid_shapes)
-    else:
-        out["cell_box"] = _copy_i64(p.cell_box).reshape(-1, 4)
-        out["pseudo_parent"] = _np.array(_view_u32(p.pseudo_parent, None), dtype=_np.uint32)
-        out["pseudo_child"] = _np.array(_view_u32(p.pseudo_child, None), dtype=_np.uint32)
-        out["pseudo_nx"] = _np.array(_view_u32(p.pseudo_nx, None), dtype=_np.uint32)
-        out["pseudo_ny"] = _np.array(_view_u32(p.pseudo_ny, None), dtype=_np.uint32)
-        out["pseudo_pitch_x"] = _copy_i64(p.pseudo_pitch_x)
-        out["pseudo_pitch_y"] = _copy_i64(p.pseudo_pitch_y)
-        out["pairs_complete"] = bool(p.pairs_complete)
-        out["pair_a"] = _np.array(_view_u32(p.pair_a, None), dtype=_np.uint32)
-        out["pair_b"] = _np.array(_view_u32(p.pair_b, None), dtype=_np.uint32)
-        out["pair_cells"] = _np.array(_view_u64(p.pair_cells, None))
-        out["pair_occurrences"] = _np.array(_view_u64(p.pair_occurrences, None))
-    return out
+include "_port_tree_profile.pxi"
 
 
 cdef object _neighbour_dict(const HierProfile& p, double seconds):
@@ -4113,18 +3074,21 @@ cdef extern from "hierarchy/row_frames.hpp" namespace "davinci::hierarchy":
         AreaRatio
         Aspect
         RelativeHeight
-    cdef cppclass FrameRows[T]:
-        cpp_bool generated
-        vector[int64_t] positions
-        vector[T] x, y
-        vector[int64_t] sizes
-        vector[uint32_t] owners
-    FrameRows[T] filter_frame_rows[T](const PlacementTreeC&, const LayerRings[T]&,
-                                      FrameMeasure, const FrameWindow&, uint32_t, uint64_t) except +
 
-    pair[FrameRows[T], FrameRows[T]] partition_frame_checks[T](
-        const PlacementTreeC&, const LayerRings[T]&, const LayerRings[T]&,
-        int64_t, cpp_bool, uint64_t) except +
+
+include "_port_tree_frames.pxi"
+include "_port_tree_projection.pxi"
+
+
+cdef extern from "hierarchy/extent_columns.hpp" namespace "davinci::hierarchy":
+    cppclass CellBoxInputs:
+        TypedSpan boxes[5]
+        TypedSpan variants[4]
+    CellBoxInputs cell_box_inputs(const LayoutDatabase&) except +
+    vector[int64_t] placed_cell_box(const PlacementTreeC&, const TypedSpan*, int64_t) except +
+
+
+include "_port_p2_tree.pxi"
 
 
 cdef class PlacementTree:
@@ -4219,23 +3183,15 @@ cdef class PlacementTree:
 
     def levels(self):
         """int64 longest-path level per cell, over the live edges."""
-        cdef const vector[uint16_t]* lv = &self._tree.levels()
-        cdef size_t n = lv.size()
-        out = _np.empty(n, dtype=_np.int64)
-        cdef int64_t[::1] o = out
-        cdef size_t i
-        for i in range(n):
-            o[i] = lv[0][i]
-        return out
+        return numpy_column_v1(None, tree_levels_column(self._tree[0])).export()
 
     def reached(self):
         """bool per cell: whether the top reaches it."""
-        return _view_u8(self._tree.reached(), None).astype(_np.bool_)
+        return _export_tree_column(tree_reached_column(self._tree[0])).view(_np.bool_)
 
     def multiplicity(self):
         """int64 flat count per cell; the top is one."""
-        return _view_u64(self._tree.multiplicity(),
-                         None).view(_np.int64).copy()
+        return numpy_column_v1(None, tree_multiplicity_column(self._tree[0])).export()
 
     def read_layer_totals(self, uint32_t key):
         """Return four scalar probe totals without exporting any cell column."""
@@ -4315,7 +3271,6 @@ cdef class PlacementTree:
             ``pairs_complete`` is false, pair rows and counts are a partial
             prefix and must not be treated as complete co-occurrence totals.
         """
-        import time
         cdef Layout layout = self._held()
         cdef HierProfileOptions options
         options.fill_min = fill_min
@@ -4326,16 +3281,10 @@ cdef class PlacementTree:
             raise ValueError("max_pairs must fit uint32")
         options.max_pairs = <uint32_t>max_pairs
         cdef HierProfile p
-        cdef PlacementTreeProfileView* view = new PlacementTreeProfileView(
-            self._tree[0], layout._db[0])
-        t0 = time.perf_counter()
-        try:
-            with nogil:
-                p = hierarchy_profile(layout._db[0], view[0], options)
-        finally:
-            del view
-        seconds = time.perf_counter() - t0
-        out = _profile_dict(p, False)
+        cdef double seconds = 0
+        with nogil:
+            p = tree_profile(layout._db[0], self._tree[0], options, seconds)
+        out = _profile_dict(p)
         out["seconds"] = seconds
         return out
 
@@ -4364,20 +3313,17 @@ cdef class PlacementTree:
         cdef Layout layout = self._held()
         cdef HierProfileOptions options
         # Scalar argument parsing preserves the accepted integer spellings.
-        cdef vector[uint32_t] keys_c = (int(value) for value in layer_keys)
-        options.reaches = (int(value) for value in reaches_dbu)
+        cdef vector[uint32_t] keys_c = _profile_parameters(layer_keys, <uint32_t>0)
+        options.reaches = _profile_parameters(reaches_dbu, <int64_t>0)
         options.fill_min = fill_min
         options.large_share = large_share
         options.sprawl_extent = sprawl_extent
         options.grid_tiles = <uint32_t>grid_tiles
         cdef HierProfile p
-        cdef PlacementTreeProfileView* view = new PlacementTreeProfileView(self._tree[0], layout._db[0])
         cdef double seconds = 0
-        try:
-            with nogil:
-                p = self._neighbour_cache.get(layout._db[0], view[0], keys_c, options, seconds)
-        finally:
-            del view
+        with nogil:
+            p = tree_neighbours(layout._db[0], self._tree[0], self._neighbour_cache[0],
+                                keys_c, options, seconds)
         return _neighbour_dict(p, seconds)
 
 
@@ -4394,11 +3340,16 @@ cdef class PlacementTree:
             longest placement path from the top) and ``depth`` (int, the
             deepest level). Copies. O(cells).
         """
+        if type(self) is not PlacementTree:
+            # Subclasses may override either of the public column exports.
+            return {"multiplicity": self.multiplicity(), "overflow": bool(self._tree.multiplicity_overflowed()),
+                    "level": self.levels(), "depth": int(self._tree.max_level())}
+        cdef TreeMultiplicity columns = frame_multiplicity(self._tree[0])
         return {
-            "multiplicity": self.multiplicity(),
-            "overflow": bool(self._tree.multiplicity_overflowed()),
-            "level": self.levels(),
-            "depth": int(self._tree.max_level()),
+            "multiplicity": numpy_column_v1(None, columns.count).export(),
+            "overflow": bool(columns.overflow),
+            "level": numpy_column_v1(None, columns.level).export(),
+            "depth": int(columns.depth),
         }
 
     def cell_frames(self):
@@ -4412,7 +3363,7 @@ cdef class PlacementTree:
             under any other angle or a magnification; 0 for a cell the top
             does not reach.
         """
-        return _view_u8(self._tree.cell_frames(), None).copy()
+        return _export_tree_column(copy_cell_frames(self._tree[0]))
 
     def frames_of_variants(self, variants):
         """The frames the rows stored under ``variants`` are placed in.
@@ -4440,15 +3391,9 @@ cdef class PlacementTree:
         O(variants) in C++; nothing is allocated past the id column's
         uint32 copy (none when it is uint32 and contiguous already).
         """
-        # THE LAYOUT IS HELD for the whole call: the C++ side reads the
-        # layout's variant registry, and the tree keeps the layout weakly
-        # (RuntimeError once it was closed, as every other walk says).
         cdef Layout layout = self._held()
-        cdef const uint32_t[::1] v = _np.ascontiguousarray(variants,
-                                                           dtype=_np.uint32)
-        if v.shape[0] == 0:
-            return 0
-        return int(self._tree.frames_of_variants(&v[0], <size_t>v.shape[0]))
+        cdef const uint32_t[::1] v = _aligned_deep_argument(_deep_column(variants, _np.uint32))
+        return int(self._tree.frames_of_variants(&v[0] if v.shape[0] else NULL, v.shape[0]))
 
     def frame_classes(self):
         """The occurrence class CSR, including orthogonal axis classes.
@@ -4487,91 +3432,18 @@ cdef class PlacementTree:
             processing, verdict reduction and restricted walking is native.
         """
         held = self._held()
-        x, y, start, size, owner_variant = _ring_columns(
-            x, y, start, size, owner_variant, "frame_filter")
-        names = {"area": 0, "perimeter": 1, "bbox_width": 2,
-                 "bbox_height": 3, "bbox_min": 4, "bbox_max": 5,
-                 "area_ratio": 6, "aspect": 7, "relative_height": 8}
-        cdef int code = names[measure]
-        cdef FrameWindow win
-        lo, hi, inclusive, negate = window
-        if lo is not None:
-            win.lo_num = str(lo.numerator).encode()
-            win.lo_den = str(lo.denominator).encode()
-        if hi is not None:
-            win.hi_num = str(hi.numerator).encode()
-            win.hi_den = str(hi.denominator).encode()
-        win.inclusive = inclusive
-        win.negate = negate
-        if x.dtype == _np.int32:
-            return self._frame32(x, y, start, size, owner_variant, code, win,
-                                 top_variant)
-        if x.dtype == _np.int64:
-            return self._frame64(x, y, start, size, owner_variant, code, win,
-                                 top_variant)
-        raise TypeError("frame_filter: coordinates must be int32 or int64")
-
-    cdef object _frame32(self, const int32_t[::1] x, const int32_t[::1] y,
-                              const int64_t[::1] start, const int64_t[::1] size,
-                              const uint32_t[::1] owner, int measure,
-                              FrameWindow window, uint32_t top_variant):
-        # Bind checked contiguous columns; native code owns all row work.
-        cdef LayerRings[int32_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
+        columns = _deep_ring_inputs(x, y, start, size, owner_variant, "frame_filter")
+        cdef int code = _frame_measures[measure]
+        cdef FrameWindow win = _frame_window(window)
+        cdef bint narrow = columns[0].dtype == _np.int32
+        if not narrow and columns[0].dtype != _np.int64:
+            raise TypeError("frame_filter: coordinates must be int32 or int64")
+        cdef FrameInput rows = _frame_input(columns, narrow)
         from davinci.placement import _memory_box_bytes
 
         cdef uint64_t budget = _memory_box_bytes()
-        cdef FrameRows[int32_t] got
-        if not self._tree.row_variants_are_identity(rings.owner_variant, rings.ring_count):
-            return None
-        got = filter_frame_rows[int32_t](self._tree[0], rings,
-                                         <FrameMeasure>measure, window, top_variant, budget)
-        return {"pruned": bool(self._tree.nonorthogonal_parts().size()),
-                "generated": bool(got.generated),
-                "positions": _copy_i64(got.positions),
-                "x": _np.array(_span(None, got.x.data(), got.x.size(), 4,
-                                      b"i", _np.int32)),
-                "y": _np.array(_span(None, got.y.data(), got.y.size(), 4,
-                                      b"i", _np.int32)),
-                "sizes": _copy_i64(got.sizes),
-                "owners": _view_u32(got.owners, None).copy()}
-
-    cdef object _frame64(self, const int64_t[::1] x, const int64_t[::1] y,
-                              const int64_t[::1] start, const int64_t[::1] size,
-                              const uint32_t[::1] owner, int measure,
-                              FrameWindow window, uint32_t top_variant):
-        # Bind checked contiguous columns; native code owns all row work.
-        cdef LayerRings[int64_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
-        from davinci.placement import _memory_box_bytes
-
-        cdef uint64_t budget = _memory_box_bytes()
-        cdef FrameRows[int64_t] got
-        if not self._tree.row_variants_are_identity(rings.owner_variant, rings.ring_count):
-            return None
-        got = filter_frame_rows[int64_t](self._tree[0], rings,
-                                         <FrameMeasure>measure, window, top_variant, budget)
-        return {"pruned": bool(self._tree.nonorthogonal_parts().size()),
-                "generated": bool(got.generated),
-                "positions": _copy_i64(got.positions),
-                "x": _np.array(_span(None, got.x.data(), got.x.size(), 8,
-                                      b"q", _np.int64)),
-                "y": _np.array(_span(None, got.y.data(), got.y.size(), 8,
-                                      b"q", _np.int64)),
-                "sizes": _copy_i64(got.sizes),
-                "owners": _view_u32(got.owners, None).copy()}
+        return _frame_export(filter_frame_input(self._tree[0], rows, narrow, <FrameMeasure>code,
+                                                win, top_variant, budget), True)
 
     def check_partition(self, first, second, int64_t distance, bint square=False):
         """Return a native local patch and regular positions for both operands.
@@ -4591,94 +3463,26 @@ cdef class PlacementTree:
             Two patch dictionaries, or None for unsupported own variants.
         """
         held = self._held()
-        first = _ring_columns(*first, "check_partition")
-        if second is None:
-            second = tuple(c[:0] for c in first)
-        else:
-            second = _ring_columns(*second, "check_partition")
-        if first[0].dtype != second[0].dtype:
-            raise TypeError("check_partition: operands need one coordinate width")
-        if first[0].dtype == _np.int32:
-            return self._checks32(first[0], first[1], first[2], first[3], first[4],
-                                  second[0], second[1], second[2], second[3], second[4], distance, square)
-        if first[0].dtype == _np.int64:
-            return self._checks64(first[0], first[1], first[2], first[3], first[4],
-                                  second[0], second[1], second[2], second[3], second[4], distance, square)
-        raise TypeError("check_partition: coordinates must be int32 or int64")
-
-    cdef object _checks32(self, const int32_t[::1] ax, const int32_t[::1] ay,
-                               const int64_t[::1] ast, const int64_t[::1] az,
-                               const uint32_t[::1] ao, const int32_t[::1] bx,
-                               const int32_t[::1] by, const int64_t[::1] bst,
-                               const int64_t[::1] bz, const uint32_t[::1] bo,
-                               int64_t distance, bint square):
-        # Checked contiguous columns; all seeds, walks and row work are native.
-        cdef LayerRings[int32_t] a, b
-        a.x = &ax[0] if ax.shape[0] else NULL
-        a.y = &ay[0] if ay.shape[0] else NULL
-        a.start = &ast[0] if ast.shape[0] else NULL
-        a.size = &az[0] if az.shape[0] else NULL
-        a.owner_variant = &ao[0] if ao.shape[0] else NULL
-        a.ring_count = az.shape[0]
-        a.vertex_count = ax.shape[0]
-        b.x = &bx[0] if bx.shape[0] else NULL
-        b.y = &by[0] if by.shape[0] else NULL
-        b.start = &bst[0] if bst.shape[0] else NULL
-        b.size = &bz[0] if bz.shape[0] else NULL
-        b.owner_variant = &bo[0] if bo.shape[0] else NULL
-        b.ring_count = bz.shape[0]
-        b.vertex_count = bx.shape[0]
-        if not self._tree.row_variants_are_identity(a.owner_variant, a.ring_count) or not self._tree.row_variants_are_identity(b.owner_variant, b.ring_count):
+        first = _deep_ring_inputs(*first, "check_partition")
+        if second is not None:
+            second = _deep_ring_inputs(*second, "check_partition")
+            if first[0].dtype != second[0].dtype:
+                raise TypeError("check_partition: operands need one coordinate width")
+        cdef bint narrow = first[0].dtype == _np.int32
+        if not narrow and first[0].dtype != _np.int64:
+            raise TypeError("check_partition: coordinates must be int32 or int64")
+        cdef FrameInput a = _frame_input(first, narrow)
+        cdef FrameInput b
+        if second is not None:
+            b = _frame_input(second, narrow)
+        if not check_frame_owners(self._tree[0], a, b):
             return None
         from davinci.placement import _memory_box_bytes
 
         cdef uint64_t budget = _memory_box_bytes()
-        cdef pair[FrameRows[int32_t], FrameRows[int32_t]] got = partition_frame_checks[int32_t](self._tree[0], a, b, distance, square, budget)
-        return self._check_view32(got.first), self._check_view32(got.second)
-
-    cdef object _check_view32(self, FrameRows[int32_t]& got):
-        # Copy the native answer once at the interface; no retained engine data.
-        return {"generated": bool(got.generated), "positions": _copy_i64(got.positions),
-                "x": _np.array(_span(None, got.x.data(), got.x.size(), 4, b"i", _np.int32)),
-                "y": _np.array(_span(None, got.y.data(), got.y.size(), 4, b"i", _np.int32)),
-                "sizes": _copy_i64(got.sizes)}
-
-    cdef object _checks64(self, const int64_t[::1] ax, const int64_t[::1] ay,
-                               const int64_t[::1] ast, const int64_t[::1] az,
-                               const uint32_t[::1] ao, const int64_t[::1] bx,
-                               const int64_t[::1] by, const int64_t[::1] bst,
-                               const int64_t[::1] bz, const uint32_t[::1] bo,
-                               int64_t distance, bint square):
-        # Checked contiguous columns; all seeds, walks and row work are native.
-        cdef LayerRings[int64_t] a, b
-        a.x = &ax[0] if ax.shape[0] else NULL
-        a.y = &ay[0] if ay.shape[0] else NULL
-        a.start = &ast[0] if ast.shape[0] else NULL
-        a.size = &az[0] if az.shape[0] else NULL
-        a.owner_variant = &ao[0] if ao.shape[0] else NULL
-        a.ring_count = az.shape[0]
-        a.vertex_count = ax.shape[0]
-        b.x = &bx[0] if bx.shape[0] else NULL
-        b.y = &by[0] if by.shape[0] else NULL
-        b.start = &bst[0] if bst.shape[0] else NULL
-        b.size = &bz[0] if bz.shape[0] else NULL
-        b.owner_variant = &bo[0] if bo.shape[0] else NULL
-        b.ring_count = bz.shape[0]
-        b.vertex_count = bx.shape[0]
-        if not self._tree.row_variants_are_identity(a.owner_variant, a.ring_count) or not self._tree.row_variants_are_identity(b.owner_variant, b.ring_count):
-            return None
-        from davinci.placement import _memory_box_bytes
-
-        cdef uint64_t budget = _memory_box_bytes()
-        cdef pair[FrameRows[int64_t], FrameRows[int64_t]] got = partition_frame_checks[int64_t](self._tree[0], a, b, distance, square, budget)
-        return self._check_view64(got.first), self._check_view64(got.second)
-
-    cdef object _check_view64(self, FrameRows[int64_t]& got):
-        # Copy the native answer once at the interface; no retained engine data.
-        return {"generated": bool(got.generated), "positions": _copy_i64(got.positions),
-                "x": _np.array(_span(None, got.x.data(), got.x.size(), 8, b"q", _np.int64)),
-                "y": _np.array(_span(None, got.y.data(), got.y.size(), 8, b"q", _np.int64)),
-                "sizes": _copy_i64(got.sizes)}
+        cdef pair[FrameColumns, FrameColumns] result = check_frame_inputs(
+            self._tree[0], a, b, narrow, distance, square, budget)
+        return _frame_export(result.first, False), _frame_export(result.second, False)
 
     def own_frame_cells(self, x, y, start, size, owner_variant):
         """The cells a merged read resolves in their own frame.
@@ -4706,46 +3510,14 @@ cdef class PlacementTree:
             For a ring naming no variant.
         """
         held = self._held()
-        x, y, start, size, owner_variant = _ring_columns(
-            x, y, start, size, owner_variant, "own_frame_cells")
-        if x.dtype == _np.int64:
-            return self._own_frame64(x, y, start, size, owner_variant)
-        if x.dtype == _np.int32:
-            return self._own_frame32(x, y, start, size, owner_variant)
-        raise TypeError(f"own_frame_cells: coordinates must be int32 or "
-                        f"int64, not {x.dtype}")
-
-    cdef object _own_frame32(self, const int32_t[::1] x, const int32_t[::1] y,
-                             const int64_t[::1] start, const int64_t[::1] size,
-                             const uint32_t[::1] owner):
-        # own_frame_cells() at an int32 run: the rings by pointer.
-        cdef LayerRings[int32_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
-        cdef vector[uint8_t] got = cells_resolved_in_own_frame[int32_t](
-            self._tree[0], rings)
-        return _view_u8(got, None).astype(_np.bool_)
-
-    cdef object _own_frame64(self, const int64_t[::1] x, const int64_t[::1] y,
-                             const int64_t[::1] start, const int64_t[::1] size,
-                             const uint32_t[::1] owner):
-        # own_frame_cells() at an int64 run: as _own_frame32.
-        cdef LayerRings[int64_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
-        cdef vector[uint8_t] got = cells_resolved_in_own_frame[int64_t](
-            self._tree[0], rings)
-        return _view_u8(got, None).astype(_np.bool_)
+        columns = _deep_ring_inputs(x, y, start, size, owner_variant, "own_frame_cells")
+        dtype = columns[0].dtype
+        cdef bint narrow = dtype == _np.int32
+        if not narrow and dtype != _np.int64:
+            raise TypeError(f"own_frame_cells: coordinates must be int32 or int64, not {dtype}")
+        cdef FrameInput rows = _frame_input(columns, narrow)
+        cdef TypedSpan cells = own_frame_column(self._tree[0], rows, narrow)
+        return _export_tree_column(cells).view(_np.bool_)
 
     def scalar_reduce(self, x, y, start, size, owner_variant, operation):
         """Reduce valid identity-owned rows to a scalar/box, without tensors.
@@ -4760,7 +3532,7 @@ cdef class PlacementTree:
         passed by pointer; conversion can copy a noncontiguous input column.
         """
         held = self._held()
-        x, y, start, size, owner_variant = _ring_columns(
+        columns = _deep_ring_inputs(
             x, y, start, size, owner_variant, "scalar_reduce")
         cdef ScalarOperation op
         if operation == "bbox":
@@ -4773,6 +3545,7 @@ cdef class PlacementTree:
             op = ScalarOperation.Perimeter
         else:
             raise ValueError("scalar_reduce: unknown operation")
+        x, y, start, size, owner_variant = columns
         if x.dtype == _np.int32:
             return self._scalar32(x, y, start, size, owner_variant, op)
         if x.dtype == _np.int64:
@@ -4827,8 +3600,7 @@ cdef class PlacementTree:
         tuple of numpy.ndarray
             int64 ``(parent, child)``, in the open's edge-list order.
         """
-        return (_u32_as_i64(self._tree.live_edge_parent()),
-                _u32_as_i64(self._tree.live_edge_child()))
+        return _tree_indices(live_edges(self._tree[0]))
 
     def live_rows(self):
         """The placement rows whose parent the top reaches.
@@ -4839,10 +3611,7 @@ cdef class PlacementTree:
             int64 ``(single rows, lattice rows)``, ascending; None when
             every row is live.
         """
-        if self._tree.all_reached():
-            return None
-        return (_u32_as_i64(self._tree.live_single_rows()),
-                _u32_as_i64(self._tree.live_lattice_rows()))
+        return _tree_indices(live_rows(self._tree[0]))
 
     def carries(self, content):
         """Which cells carry a layer anywhere below them.
@@ -4857,14 +3626,58 @@ cdef class PlacementTree:
         numpy.ndarray
             bool per cell.
         """
-        flags = _np.ascontiguousarray(content, dtype=_np.uint8)
+        flags = _deep_column(content, _np.uint8)
         if flags.shape[0] != self._tree.cell_count():
             raise ValueError("carries: one flag per cell expected")
         cdef const uint8_t[::1] f = flags
-        cdef vector[uint8_t] got = self._tree.carries(
-            &f[0] if f.shape[0] else NULL)
-        return _np.asarray(<uint8_t[:got.size()]>got.data()).astype(
-            _np.bool_) if got.size() else _np.zeros(0, dtype=_np.bool_)
+        return _export_tree_column(carries(self._tree[0], &f[0] if f.shape[0] else NULL)).view(_np.bool_)
+
+    def klayout_box(self, int64_t top_cell):
+        """The reference's cell box of one cell -- what its DRC ``extent`` answers.
+
+        Parameters
+        ----------
+        top_cell : int
+            The cell id (the run's top for a layout's extent).
+
+        Returns
+        -------
+        tuple or None
+            ``(x0, y0, x1, y1)`` in dbu, or None when nothing is beneath the
+            cell.
+
+        Notes
+        -----
+        BY PROBING. The cell's box over every layer and text beneath it is
+        built the reference's way from the per-cell boxes the open already
+        holds (hierarchy/klayout_extent.cpp): no layer is read, no shape is
+        built. O(cells + placements).
+        """
+        held = self._held()
+        if top_cell < 0 or top_cell >= self._tree.cell_count():
+            raise ValueError("klayout_box: cell outside the layout")
+        cdef vector[int64_t] result = self._tree.klayout_cell_box(<uint32_t>top_cell)
+        if result.empty():
+            return None
+        return result[0], result[1], result[2], result[3]
+
+    def _pinned_cell_extent(self, tuple seed, int64_t top_cell):
+        """Sweep a native cell-box seed and return its chosen top's four bounds."""
+        held = self._held()
+        if len(seed) != 11:
+            raise ValueError("invalid cell box seed")
+        cdef TypedSpan spans[11]
+        cdef _PinnedColumn column
+        cdef size_t i
+        for i in range(11):
+            column = seed[i]
+            if column is None:
+                raise TypeError("expected a native column")
+            spans[i] = column.span
+        cdef vector[int64_t] result = placed_cell_box(self._tree[0], spans, top_cell)
+        if result.empty():
+            return None
+        return result[0], result[1], result[2], result[3]
 
     def variant_boxes(self, box, has, matrix, identity_of_cell, cell_of):
         """Every variant's box with everything beneath it, in place.
@@ -4884,45 +3697,29 @@ cdef class PlacementTree:
             variant; ``cell_of`` sets how many variants are walked.
         """
         held = self._held()
-        cdef const int64_t[::1] ident = _np.ascontiguousarray(
-            identity_of_cell, dtype=_np.int64)
-        cdef const int64_t[::1] owner = _np.ascontiguousarray(
-            cell_of, dtype=_np.int64)
-        cdef uint8_t[::1] hv = has
+        cdef const int64_t[::1] ident = _aligned_deep_argument(_deep_column(identity_of_cell, _np.int64))
+        cdef const int64_t[::1] owner = _aligned_deep_argument(_deep_column(cell_of, _np.int64))
+        cdef uint8_t[::1] hv = _box_argument(has)
         cdef size_t n = owner.shape[0]
-        cdef int k
-        # The LENGTHS here; every index VALUE the sweep dereferences (a cell
-        # per variant, an identity variant per cell, both ends of a row) is
-        # checked in the core before it is used.
         if ident.shape[0] != self._tree.cell_count() or hv.shape[0] < n \
-                or any(c.shape[0] < n for c in box) \
-                or any(m.shape[0] < n for m in matrix):
-            raise ValueError("variant_boxes: columns shorter than the "
-                             "variant count")
-        cdef int64_t[::1] i64
-        cdef double[::1] f64
-        cdef int64_t* ib[4]
-        cdef int64_t* im[4]
-        cdef double* fb[4]
-        cdef double* fm[4]
-        if n == 0:
-            return
-        if box[0].dtype == _np.int64:
-            for k in range(4):
-                i64 = box[k]
-                ib[k] = &i64[0]
-                i64 = matrix[k]
-                im[k] = &i64[0]
-            self._tree.variant_boxes[int64_t](ib, &hv[0], im, &ident[0],
-                                              &owner[0], n)
-            return
-        for k in range(4):
-            f64 = box[k]
-            fb[k] = &f64[0]
-            f64 = matrix[k]
-            fm[k] = &f64[0]
-        self._tree.variant_boxes[double](fb, &hv[0], fm, &ident[0],
-                                         &owner[0], n)
+                or any(_box_length(c) < n for c in box) \
+                or any(_box_length(m) < n for m in matrix):
+            raise ValueError("variant_boxes: columns shorter than the variant count")
+        if n:
+            if _box_argument(box[0]).dtype == _np.int64:
+                _variant_sweep(self._tree[0], box, matrix, hv, ident, owner, <int64_t>0)
+            else:
+                _variant_sweep(self._tree[0], box, matrix, hv, ident, owner, <double>0)
+
+    def _frame_has_bends(self):
+        """Whether the chosen tree contains a nonorthogonal linear part."""
+        return bool(self._tree.has_nonorthogonal_parts())
+
+    def _frame_live_rows(self):
+        """Pin the filtered single and array placement indices for the frame resolver."""
+        cdef IndexColumns pair = live_rows(self._tree[0])
+        if not pair.all:
+            return numpy_column_v1(None, pair.first), numpy_column_v1(None, pair.second)
 
     def nonorthogonal_parts(self):
         """The distinct non-orthogonal linear parts the top composes.
@@ -4934,17 +3731,16 @@ cdef class PlacementTree:
             -- the columns :func:`linear_entries` takes; the tree holds
             those entries for each part.
         """
-        cdef vector[LinearPart] parts = self._tree.nonorthogonal_parts()
-        cdef size_t n = parts.size()
-        cdef size_t i
-        angle = _np.empty(n, dtype=_np.float64)
-        mag = _np.empty(n, dtype=_np.float64)
-        mirror = _np.empty(n, dtype=_np.bool_)
-        for i in range(n):
-            angle[i] = parts[i].angle_degrees
-            mag[i] = parts[i].magnification
-            mirror[i] = parts[i].mirror
-        return {"angle": angle, "mag": mag, "mirror": mirror}
+        cdef PartColumns parts = nonorthogonal_parts(self._tree[0])
+        return {"angle": _export_tree_column(parts.angle), "mag": _export_tree_column(parts.mag),
+                "mirror": _export_tree_column(parts.mirror)}
+
+    def _expand_p2(self, _PinnedColumn x not None, _PinnedColumn y not None,
+                   _PinnedColumn start not None, _PinnedColumn size not None,
+                   _PinnedColumn owner not None, *, bint with_source=False, int threads=1, budget=None):
+        """Project pinned P2 columns using this layout's placement tree."""
+        held = self._held()
+        return _p2_tree_projection(self._tree[0], x, y, start, size, owner, with_source, threads, budget)
 
     def expand(self, x, y, start, size, owner_variant, bint with_source=False,
                int threads=1, window=None, budget=None, bint host=False,
@@ -5003,27 +3799,17 @@ cdef class PlacementTree:
         MemoryError
             When the answer would take more than ``budget`` bytes.
         """
-        cdef WindowSet* wp = NULL
         held = self._held()
-        x, y, start, size, owner_variant = _ring_columns(
-            x, y, start, size, owner_variant, "expand")
+        columns = _deep_ring_inputs(x, y, start, size, owner_variant, "expand")
+        cdef WindowSet* wp = NULL
         if window is not None:
             wp = _window_set([[int(v) for v in window]])
-        limits = None if budget is None else {
-            "budget": int(budget), "ring_columns": 2 if with_source else 1}
         try:
-            if x.dtype == _np.int64:
-                return self._expand64(x, y, start, size, owner_variant,
-                                      with_source, _thread_count(threads), wp,
-                                      limits, host, NULL, edge_rows, move)
-            if x.dtype == _np.int32:
-                return self._expand32(x, y, start, size, owner_variant,
-                                      with_source, _thread_count(threads), wp,
-                                      limits, host, NULL, edge_rows, move)
+            budget = None if budget is None else int(budget)
+            return _project_columns(self._tree[0], columns, wp, None, threads, budget,
+                                    False, with_source, edge_rows, move)
         finally:
             del wp
-        raise TypeError(f"expand: coordinates must be int32 or int64, "
-                        f"not {x.dtype}")
 
     def project(self, x, y, start, size, owner_variant, int threads=1,
                 budget=None, hole=None, windows=None):
@@ -5084,178 +3870,25 @@ cdef class PlacementTree:
         windows' index (``WindowSet``), then the kept rings.
         """
         held = self._held()
-        x, y, start, size, owner_variant = _ring_columns(
-            x, y, start, size, owner_variant, "project")
+        columns = _deep_ring_inputs(x, y, start, size, owner_variant, "project")
         cdef const uint8_t[::1] hole_view
-        cdef const uint8_t* hole_ptr = NULL
         cdef WindowSet* wp = NULL
         if hole is not None:
-            hole = _np.ascontiguousarray(hole, dtype=_np.uint8)
-            if hole.shape[0] != size.shape[0]:
+            hole = _deep_column(hole, _np.uint8)
+            if hole.shape[0] != columns[3].shape[0]:
                 raise ValueError("project: one hole mark per ring")
             if hole.shape[0]:
                 hole_view = hole
-                hole_ptr = &hole_view[0]
-        limits = {"budget": -1 if budget is None else int(budget)}
+        budget = None if budget is None else int(budget)
         if windows is not None:
             wp = _window_set(windows)
         try:
-            if x.dtype == _np.int64:
-                limits["coordinate"] = float(1 << 60)
-                return self._expand64(x, y, start, size, owner_variant, False,
-                                      _thread_count(threads), wp, limits,
-                                      True, hole_ptr)
-            if x.dtype == _np.int32:
-                limits["coordinate"] = float((1 << 31) - 1)
-                return self._expand32(x, y, start, size, owner_variant, False,
-                                      _thread_count(threads), wp, limits,
-                                      True, hole_ptr)
+            return _project_columns(self._tree[0], columns, wp, hole, threads, budget,
+                                    True, False, False, None)
         finally:
             del wp
-        raise TypeError(f"project: coordinates must be int32 or int64, "
-                        f"not {x.dtype}")
 
-    cdef object _expand32(self, const int32_t[::1] x, const int32_t[::1] y,
-                          const int64_t[::1] start, const int64_t[::1] size,
-                          const uint32_t[::1] owner, bint with_source,
-                          int threads, const WindowSet* windows, dict limits,
-                          bint as_numpy, const uint8_t* hole=NULL,
-                          bint edge_rows=False, object move=None):
-        # expand() / project() at an int32 run: plan (and count, windowed)
-        # -- the core checks every ring and refuses what would wrap -- then,
-        # past _check_projection's budget, allocate the answer (NumPy
-        # columns) at its exact size and fill it in place, then release the
-        # plan.
-        #
-        # THE FILL KEEPS THE GIL. Its OpenMP workers still run in parallel,
-        # but no other Python thread can read a layer meanwhile: a read
-        # interns variants and may promote the run's width, and either one
-        # reallocates columns the walk is reading (a use-after-free, found by
-        # review under ASan with a second reading thread).
-        cdef LayerRings[int32_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.hole = hole
-        rings.edge_rows = edge_rows
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
-        cdef LayerExpansion[int32_t]* ex = NULL
-        with nogil:
-            ex = new LayerExpansion[int32_t](self._tree[0], rings, windows, threads)
-        if move is not None:
-            try:
-                ex.move_each_image(int(move[0]), int(move[1]))
-            except BaseException:
-                del ex
-                raise
-        cdef int32_t[::1] vx
-        cdef int32_t[::1] vy
-        cdef int64_t[::1] vs
-        cdef int64_t[::1] vsrc
-        cdef int32_t* px = NULL
-        cdef int32_t* py = NULL
-        cdef int64_t* ps = NULL
-        cdef int64_t* psrc = NULL
-        try:
-            if limits is not None:
-                _check_projection(ex.extent_bound(), ex.ring_total(),
-                                  ex.vertex_total(), 4, limits)
-            out_x = _np.empty(int(ex.vertex_total()), dtype=_np.int32)
-            out_y = _np.empty(int(ex.vertex_total()), dtype=_np.int32)
-            out_s = _np.empty(int(ex.ring_total()), dtype=_np.int64)
-            if out_x.shape[0]:
-                vx = out_x
-                vy = out_y
-                px = &vx[0]
-                py = &vy[0]
-            out_src = (_np.empty(int(ex.ring_total()), dtype=_np.int64)
-                       if with_source else None)
-            if out_s.shape[0]:
-                vs = out_s
-                ps = &vs[0]
-                if with_source:
-                    vsrc = out_src
-                    psrc = &vsrc[0]
-            with nogil:
-                ex.fill(px, py, ps, psrc, threads)
-            if with_source:
-                return (out_s, out_x, out_y, out_src)
-            if windows != NULL and limits is not None \
-                    and "coordinate" in limits:
-                # project()'s windowed form also says how many rings
-                # the whole projection holds
-                return (out_s, out_x, out_y, int(ex.unwindowed_ring_total()))
-            return (out_s, out_x, out_y)
-        finally:
-            del ex
 
-    cdef object _expand64(self, const int64_t[::1] x, const int64_t[::1] y,
-                          const int64_t[::1] start, const int64_t[::1] size,
-                          const uint32_t[::1] owner, bint with_source,
-                          int threads, const WindowSet* windows, dict limits,
-                          bint as_numpy, const uint8_t* hole=NULL,
-                          bint edge_rows=False, object move=None):
-        # expand() / project() at an int64 run: the int32 body above, at 64
-        # bits (the fill keeps the GIL there too).
-        cdef LayerRings[int64_t] rings
-        rings.x = &x[0] if x.shape[0] else NULL
-        rings.y = &y[0] if y.shape[0] else NULL
-        rings.start = &start[0] if start.shape[0] else NULL
-        rings.size = &size[0] if size.shape[0] else NULL
-        rings.owner_variant = &owner[0] if owner.shape[0] else NULL
-        rings.hole = hole
-        rings.edge_rows = edge_rows
-        rings.ring_count = <size_t>size.shape[0]
-        rings.vertex_count = <size_t>x.shape[0]
-        cdef LayerExpansion[int64_t]* ex = NULL
-        with nogil:
-            ex = new LayerExpansion[int64_t](self._tree[0], rings, windows, threads)
-        if move is not None:
-            try:
-                ex.move_each_image(int(move[0]), int(move[1]))
-            except BaseException:
-                del ex
-                raise
-        cdef int64_t[::1] vx
-        cdef int64_t[::1] vy
-        cdef int64_t[::1] vs
-        cdef int64_t[::1] vsrc
-        cdef int64_t* px = NULL
-        cdef int64_t* py = NULL
-        cdef int64_t* ps = NULL
-        cdef int64_t* psrc = NULL
-        try:
-            if limits is not None:
-                _check_projection(ex.extent_bound(), ex.ring_total(),
-                                  ex.vertex_total(), 8, limits)
-            out_x = _np.empty(int(ex.vertex_total()), dtype=_np.int64)
-            out_y = _np.empty(int(ex.vertex_total()), dtype=_np.int64)
-            out_s = _np.empty(int(ex.ring_total()), dtype=_np.int64)
-            if out_x.shape[0]:
-                vx = out_x
-                vy = out_y
-                px = &vx[0]
-                py = &vy[0]
-            out_src = (_np.empty(int(ex.ring_total()), dtype=_np.int64)
-                       if with_source else None)
-            if out_s.shape[0]:
-                vs = out_s
-                ps = &vs[0]
-                if with_source:
-                    vsrc = out_src
-                    psrc = &vsrc[0]
-            with nogil:
-                ex.fill(px, py, ps, psrc, threads)
-            if with_source:
-                return (out_s, out_x, out_y, out_src)
-            if windows != NULL and limits is not None \
-                    and "coordinate" in limits:
-                # project()'s windowed form also says how many rings
-                # the whole projection holds
-                return (out_s, out_x, out_y, int(ex.unwindowed_ring_total()))
-            return (out_s, out_x, out_y)
-        finally:
-            del ex
+include "_port_hierarchy_core.pxi"
+include "_port_p3_projection.pxi"
+include "_port_placement_core.pxi"

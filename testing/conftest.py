@@ -103,14 +103,26 @@ selects the OpenCL backend internally.
 import os
 import sys
 
+# NO BYTE CODE IN THE TREE. The redirection below (sys.pycache_prefix, and
+# PYTHONPYCACHEPREFIX for every interpreter the run starts) comes from
+# _runtemp, so _runtemp itself is imported without writing any. What it
+# cannot cover is THIS file: pytest compiles and caches a conftest before a
+# line of it runs, beside it in __pycache__ unless the interpreter was
+# started with a prefix. Whether it was is recorded here; the end of the
+# session removes that one file (_drop_own_byte_code).
+_PREFIX_AT_START = bool(sys.pycache_prefix)
+_WRITE_BYTE_CODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+
 # FIRST: the run's root and the byte-code cache's redirection are chosen
 # when this module is imported, before any test module is -- see
 # testing/_runtemp.py (pytest puts this folder on the path to import
 # this conftest, so the module beside it imports by name).
-import _runtemp
-from _runtemp import WORKER as _WORKER
+import _runtemp  # noqa: E402
+from _runtemp import WORKER as _WORKER  # noqa: E402
 
-import pytest
+sys.dont_write_bytecode = _WRITE_BYTE_CODE
+
+import pytest  # noqa: E402
 
 pytest_plugins = ("hiercorpus.selection",)
 
@@ -326,6 +338,33 @@ def pytest_xdist_auto_num_workers(config):
     return workers
 
 
+def _name_the_path(config, settings, switch):
+    """Set the gpu switch for the whole run, in-process and for subprocesses.
+
+    Parameters
+    ----------
+    config : pytest.Config
+        The session config (the previous values are restored at its cleanup).
+    settings : davinci.settings.Settings
+        The process-wide settings.
+    switch : str
+        ``"off"`` (the CPU path) or ``"on"`` (the GPU path).
+    """
+    before, seeded = settings.gpu, os.environ.get("DAVINCI_GPU")
+    settings.gpu = switch
+    os.environ["DAVINCI_GPU"] = switch
+
+    def restore():
+        """Put the switch and its environment back."""
+        settings.gpu = before
+        if seeded is None:
+            os.environ.pop("DAVINCI_GPU", None)
+        else:
+            os.environ["DAVINCI_GPU"] = seeded
+
+    config.add_cleanup(restore)
+
+
 def pytest_configure(config):
     """Point the temp directory outside the tree; check the device.
 
@@ -374,6 +413,14 @@ def pytest_configure(config):
     before = settings.device
     settings.device = config.getoption("--device")
     config.add_cleanup(lambda: setattr(settings, "device", before))
+    # THE PATH UNDER TEST IS NAMED, never left to "auto": the engine's
+    # defaults (device "auto", gpu "auto") put eligible work on a GPU
+    # wherever the machine has one, and CI's runners sit beside one. A CPU
+    # run tests the CPU path with the gpu switch "off" (no device library is
+    # opened, every command stays on the host); a GPU run tests the GPU path
+    # with "on". The environment carries the switch to every subprocess a
+    # test starts. A test of "auto" itself names it.
+    _name_the_path(config, settings, "on" if config.getoption("--device") == "gpu" else "off")
     # EVERY TEST OF A DEVICE RUN IS TRACED -- see testing/_devicetrace.py.
     # The module sits beside this file, which pytest puts on the path
     # when it imports this conftest; a cpu run neither imports nor
@@ -606,7 +653,34 @@ def pytest_sessionfinish(session, exitstatus):
     shuts the workers down, and their folders are only free once it has.
     """
     _runtemp.clear_run_temp(session, exitstatus)
+    _drop_own_byte_code()
     _check_fast_budget(session, exitstatus)
+
+
+def _drop_own_byte_code():
+    """Remove the byte code pytest wrote for this file into the tree, and its folder if empty.
+
+    Notes
+    -----
+    ONLY IN A PROCESS STARTED WITHOUT A PREFIX, and only there that file:
+    pytest compiled this conftest before it could redirect anything
+    (``<this folder>/__pycache__/conftest.<interpreter>-pytest-<version>.pyc``).
+    Every interpreter the run starts inherits PYTHONPYCACHEPREFIX
+    (testing/_runtemp.py), so a worker of a parallel run, or a test's own
+    pytest, never writes one. Called at the very end of the session
+    (``trylast``): in a parallel run the workers are gone by then. The folder
+    goes only when nothing else is left in it. O(1).
+    """
+    if _PREFIX_AT_START or _WORKER:
+        return
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__pycache__")
+    tail = "c" if __debug__ else "o"
+    name = f"conftest.{sys.implementation.cache_tag}-pytest-{pytest.__version__}.py{tail}"
+    for path, remove in ((os.path.join(folder, name), os.remove), (folder, os.rmdir)):
+        try:
+            remove(path)
+        except OSError:
+            pass  # absent, or the folder holds something else: left as it is
 
 
 def _check_fast_budget(session, exitstatus):

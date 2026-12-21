@@ -80,6 +80,7 @@ _ZERO_DISTANCE_WORDS = ("never", "touching", "collinear_touching",
                         "overlapping", "always")
 
 
+# Interface: a record of the parsed call that every caller reads by attribute.
 class _Plan:
     """One distance call the kernels can answer exactly, in their terms.
 
@@ -186,6 +187,7 @@ def _projection_window(proj, dbu):
     return max(0, lo), -1 if hi is None else max(0, hi)
 
 
+# Interface: parses and validates the caller's option objects (the shared public parser).
 def plan_distance_check(layer, where, args, kwargs, nets=False):
     """The kernels' reading of one distance call, or None to fall back.
 
@@ -263,6 +265,7 @@ def plan_distance_check(layer, where, args, kwargs, nets=False):
     return plan
 
 
+# Interface: reads the layer objects' own slots, which are Python state.
 def _known_empty(layer):
     """Whether a route polygon layer is empty, decided without building its region.
 
@@ -301,6 +304,7 @@ def _known_empty(layer):
     return type(layer) is CppLayer and source is not None and _holds_no_rows(source)
 
 
+# Interface: builds and registers the answer layer object around the native columns.
 def _pair_layer(like, columns, symmetric):
     """A registered edge-pair owner viewing the kernels' marker columns.
 
@@ -322,13 +326,13 @@ def _pair_layer(like, columns, symmetric):
     from davinci.arrays import EdgePairArray
     from davinci.layer import Layer
 
-    # NUMPY VIEWS of the block (no copy), as a polygon answer of the route
-    # holds its columns: the readers read them as numpy
-    cols = [columns[c] for c in range(8)]  # loop-ok: eight
-    sym = _kernel.port_p4_symmetry(int(columns.shape[1]), bool(symmetric))
-    out = Layer("edge_pair", like._layer, like._datatype,
-                edge_pair_array=EdgePairArray(*cols, symmetric=sym),
-                layout=like._layout)
+    if isinstance(columns, _kernel.PairRows):
+        array = EdgePairArray._from_native(columns)
+    else:
+        cols = [columns[c] for c in range(8)]  # loop-ok: eight endpoint columns
+        sym = _kernel.port_p4_symmetry(int(columns.shape[1]), bool(symmetric), _native=True)
+        array = EdgePairArray(*cols, symmetric=sym)
+    out = Layer("edge_pair", like._layer, like._datatype, edge_pair_array=array, layout=like._layout)
     out._register(like._layout.store, is_original=False)
     return out
 
@@ -368,13 +372,13 @@ def _near_partner(region, partner, reach, sloped_reach):
     from the polygons along the ring. The test reads the edge boxes, never
     the partner's box: a seal ring's box is the whole die. Memory: 1 B per
     receiver path and 40 B per partner edge, transient; the kept copy, at
-    most a quarter of the receiver.
+    most a quarter of the receiver. One native call decides and selects
+    (``commands::near_partner``); the receiver itself comes back unchanged
+    when it decides nothing.
     """
-    mine = region.vertex_count()
-    if partner.vertex_count() * _FEW_PARTNERS > mine:
-        return region
-    near = region.near_partner_edges(partner, reach, sloped_reach, mine // 4)
-    return region if near is None else near
+    from davinci import _kernel
+
+    return _kernel.distance_near_partner(region, partner, reach, sloped_reach, _FEW_PARTNERS)
 
 
 #: A two-layer check of a whole read's deferred rectangle edges against a small
@@ -394,6 +398,7 @@ _CLUSTER_ROUNDS = 32
 _CLUSTER_MOST_SHARE = 4
 
 
+# Interface: reads the edge layer object's slots, which are Python state.
 def _whole_rectangle_read(edges):
     """The polygon view of an edge layer that is a whole read's deferred rectangle edges, or None.
 
@@ -425,6 +430,7 @@ def _whole_rectangle_read(edges):
     return source if projected_deep(object.__getattribute__(source, "_hbase")) else None
 
 
+# Binding: one native call.
 def _grown_edge_windows(edges, reach):
     """Every edge's closed box, grown by ``reach``, as projection windows.
 
@@ -437,15 +443,15 @@ def _grown_edge_windows(edges, reach):
 
     Returns
     -------
-    numpy.ndarray
-        ``(n, 4)`` int64 ``x0, y0, x1, y1``. Memory: 32 B per edge, and the
-        edges' rows (16 B each) while they are read.
+    _PinnedColumn
+        Four consecutive int64 coordinates per closed box in edge order.
     """
     from davinci import _kernel
 
-    return _kernel.port_p4_edge_windows_rows(edges, reach)
+    return _kernel.port_p4_edge_windows_rows(edges, reach, _native=True)
 
 
+# Binding: one native call.
 def _grown_edge_boxes(partner, reach, sloped_reach):
     """Every edge's box of a merged region, grown by the reach of a check.
 
@@ -458,16 +464,17 @@ def _grown_edge_boxes(partner, reach, sloped_reach):
 
     Returns
     -------
-    numpy.ndarray
-        ``(edges, 4)`` int64 closed boxes ``x0, y0, x1, y1`` (the boxes
-        ``Region.near_partner_edges`` grows; holes read as rings of their
-        own, never keyholed). 32 B per edge.
+    _PinnedColumn
+        Four consecutive int64 coordinates per closed box. Hole rings
+        contribute their own edges in the region's stored order.
     """
     from davinci import _kernel
 
-    return _kernel.port_p4_edge_windows(partner, reach, sloped_reach)
+    return _kernel.port_p4_edge_windows(partner, reach, sloped_reach, _native=True)
 
 
+# Interface: the round driver of a fixpoint. Each round is one whole-column native call (the windowed
+# projection of the placement hook, then ``port_p4_ring_boxes``); only three count comparisons lie between.
 def _read_near_clusters(layer, partner, reach, sloped_reach):
     """The merge of only those clusters of a deep read's rows that a partner edge can reach, or None.
 
@@ -542,7 +549,7 @@ def _read_near_clusters(layer, partner, reach, sloped_reach):
             # closed: every row touching a kept row's box is kept
             return _kernel.Region.from_spans(_key(layer), x, y, sizes, clockwise=True)
         kept = count
-        windows = _kernel.port_p4_ring_boxes(x, y, sizes)
+        windows = _kernel.port_p4_ring_boxes(x, y, sizes, _native=True)
     return None
 
 
@@ -556,6 +563,7 @@ class CppChecksMixin:
     #: reaches (``_FEW_PARTNERS``; 0: always ask).
     _few_partners = _FEW_PARTNERS
 
+    # Interface: routes on the layers' Python state (kinds, nets, flags, counters) and builds the answer layer.
     def _cpp_empty_partner(self, name, other, args, kwargs):
         """A check's answer for a known empty operand, or None.
 
@@ -747,21 +755,22 @@ class CppChecksMixin:
                     return _near_partner(near, partner, reach, sloped_reach)
             return _near_partner(self._cpp_region(), partner, reach, sloped_reach)
         _sync_threads()
-        rows = self._handle.count()
-        if partner.count() * self._few_partners > rows:
+        handle = self._handle
+        # one native call: many partners, most rows reached, or the reached rows
+        state, reached = _kernel.distance_reached_rows(
+            handle, partner, self._few_partners, reach, sloped_reach, not near_edges_only)
+        if state == 0:
             # many partners: they reach most rows
             return self._cpp_region()
-        reached = self._handle.rows_in_reach(
-            partner, reach, rows // 2, whole_clusters=not near_edges_only,
-            sloped_reach=sloped_reach)
-        if 2 * len(reached) > rows:
+        if state == 1:
             # most rows are reached: the whole merge, kept for later commands
             return _near_partner(self._cpp_region(), partner, reach, sloped_reach)
         # the reached rows merged as they are held, holes as paths of their
         # own: a merge of their stitched rings could fill a hole whose
         # corners touch other holes
-        return self._handle.select(reached).merged()
+        return handle.select(reached).merged()
 
+    # Interface: routes between two calls on the plan's attributes.
     def _cpp_partner_of(self, other, plan, near_edges_only):
         """The merged partner a two-layer check reads.
 
@@ -793,6 +802,7 @@ class CppChecksMixin:
                 return theirs
         return region_of(other)
 
+    # Interface: routes on this layer's small-beside and reached-part calls; the grown boxes are one native call.
     def _cpp_partner_in_reach(self, other, d, square):
         """A large partner of a two-layer check, merged only where this small layer can pair with it.
 
@@ -846,6 +856,7 @@ class CppChecksMixin:
         boxes = _kernel.port_p4_grown_boxes(mine, reach)
         return self._cpp_reached_part(other, boxes)
 
+    # Interface: routes on layer kinds and the plan, then one native call (``distance_pairs``) and the answer layer.
     def _cpp_distance(self, where, other, args, kwargs):
         """One distance command on the C++ route, or its interface's refusal.
 
@@ -889,14 +900,14 @@ class CppChecksMixin:
             return self._cpp_fallback(where, *lead, *args, **kwargs)
         import numpy as np
 
-        from davinci._cppgpu import device_pairs, wants_device
+        from davinci._cppgpu import _route_device_pairs, wants_device
 
         wide = _width(self._layout) == np.int64
         if not plan.negative and wants_device(mine, theirs, plan.pool):
             # A GPU RUN'S LARGE CHECK: the same operands, offered to the C++
             # kernels' device lane (davinci._cppgpu); None when the check is
             # not one the lane takes, and the C++ kernels answer below
-            columns = device_pairs(name, plan, mine, theirs, wide)
+            columns = _route_device_pairs(name, plan, mine, theirs, wide)
             if columns is not None:
                 count_route(where)
                 return _pair_layer(self, columns, plan.symmetric)
@@ -910,6 +921,7 @@ class CppChecksMixin:
         count_route(where)
         return _pair_layer(self, columns, plan.symmetric)
 
+    # Interface: routes on net records and the plan, then one native call (``port_p4_net_pairs``) and the answer layer.
     def _cpp_net_distance(self, where, name, other, args, kwargs):
         """A property-constrained self or two-layer check of net answers, or None.
 
@@ -965,10 +977,10 @@ class CppChecksMixin:
             # Raw distance semantics are refused by the public interface.
             return None
         # None: a merge whose nets could not be read (NetRegion.merged)
-        mine_side = mine_rec.merged(_key(self))
+        mine_side = mine_rec.merged(_key(self), owned=True)
         if mine_side is None:
             return None
-        theirs_side = theirs_rec.merged(_key(other)) if two_layer else (None, None)
+        theirs_side = theirs_rec.merged(_key(other), owned=True) if two_layer else (None, None)
         if theirs_side is None:
             return None
         (mine, mine_nets), (theirs, theirs_nets) = mine_side, theirs_side
@@ -976,13 +988,19 @@ class CppChecksMixin:
 
         wide = _width(self._layout) == np.int64
         from davinci import _kernel
+        from davinci._cppgpu import net_check_budget
 
-        columns, nets = _kernel.port_p4_net_pairs(mine, theirs, plan, mine_nets, theirs_nets, wide)
+        # a GPU run's large check is offered to the device lane, under its net constraint
+        # (the rows are the C++ kernels' either way)
+        budget = net_check_budget(mine, theirs, plan) if plan.net_match != "any" else 0
+        pairs, nets = _kernel.port_p4_net_pairs(mine, theirs, plan, mine_nets, theirs_nets, wide, owned=True,
+                                                lane_budget=budget)
         count_route(where)
-        result = _pair_layer(self, columns, plan.symmetric)
+        result = _pair_layer(self, pairs, plan.symmetric)
         result._net = nets
         return result
 
+    # Interface: routes on the plan, then one native call (``self_pairs``) and the answer layer.
     def _cpp_edge_width(self, where, args, kwargs):
         """``width`` or ``space`` of an edge receiver through compiled kernels.
 
@@ -1036,6 +1054,7 @@ class CppChecksMixin:
         count_route(where)
         return _pair_layer(self, columns, False)
 
+    # Interface: the ordered chain of the special answers, each on layer state; no data of its own.
     def _cpp_routed_apart(self, name, where, other, args, kwargs):
         """The answer of a check routed by its own method, or None.
 
@@ -1108,6 +1127,7 @@ class CppChecksMixin:
             return self._cpp_edge_two_layer(name, where, other, args, kwargs)
         return None
 
+    # Interface: routes on the deferred read's slots and one share test, between native windows, projection and check calls.
     def _cpp_near_rectangle_edges(self, name, where, other, args, kwargs):
         """A two-layer check of a whole read's deferred rectangle edges, over the rectangles near the partner, or None.
 
@@ -1182,6 +1202,7 @@ class CppChecksMixin:
         _cpphier._ANSWERED[f"{name}: rectangle edges near the partner"] += 1
         return CppLayer.adopt(near)._cpp_distance(where, partner, args, kwargs)
 
+    # Interface: routes on the plan, then one native call (``two_layer_pairs``) and the answer layer.
     def _cpp_edge_two_layer(self, name, where, other, args, kwargs):
         """A two-layer check of an EDGE receiver against an EDGE partner.
 
@@ -1325,6 +1346,8 @@ class CppChecksMixin:
         """
         return self._cpp_distance("enclosed", other, args, kwargs)
 
+    # Interface: routes on the layer kind and raw state, converts the enlargement, and calls one native batch
+    # (``port_p4_pair_polygons``); the fallback and the answer layer are other bodies.
     def polygons(self, e=0):
         """Each edge pair as the polygon between its two edges, on the C++ route.
 
@@ -1341,23 +1364,16 @@ class CppChecksMixin:
 
         Notes
         -----
-        THE SAME INTEGERS, PER PAIR: ``_kernel.pair_polygons`` is the
-        reference's normalisation, exact rounding and hull walks in C++, and
-        the rings are merged by the geometry core. A receiver that holds no
-        pairs, a raw one, an enlargement or coordinate past the kernel's proven
-        window, or rings past the run's width go to
-        ``EdgePairConversionMixin.polygons``, which answers or refuses in its
-        own words.
+        The native pair batch applies the reference's normalisation, exact
+        rounding and hull walks. The geometry core merges the surviving rings.
+        Raw receivers, other layer kinds, and values outside the kernel or
+        output width use ``EdgePairConversionMixin.polygons``.
 
         WHY IT IS ROUTED: the GF180 decks write ``.polygons(0.001)`` after
-        every enclosure check. Memory: the eight
-        pair columns widened to int64 and the rings, at most four vertices
-        a pair.
+        every enclosure check. The batch widens narrow inputs to int64 and
+        emits at most four raw vertices per pair.
         """
-        import numpy as np
-
         from davinci import _kernel
-        from davinci.cpproute import _key
 
         if self.lay_type.removesuffix("_ref") != "edge_pair" or self.is_raw():
             return self._cpp_fallback("polygons", e)
@@ -1365,29 +1381,17 @@ class CppChecksMixin:
         from davinci._native_builders import length_dbu
 
         dist = length_dbu(e, self._dbu(), "polygons")
-        # ON THE HOST: a GPU run's large check answers its pairs on the device.
-        cols = tuple(np.asarray(c.cpu() if hasattr(c, "cpu") else c)  # loop-ok: eight
-                     for c in (array.a_x1, array.a_y1, array.a_x2, array.a_y2,
-                               array.b_x1, array.b_y1, array.b_x2, array.b_y2))
-        got = _kernel.pair_polygons(cols[:4], cols[4:], int(dist))
+        got = _kernel.port_p4_pair_polygons(array, dist, self)
         if got is None:
             return self._cpp_fallback("polygons", e)
-        x, y, sizes, _keep = got
-        width = cols[0].dtype
-        if width != np.int64 and x.shape[0]:
-            info = np.iinfo(width)
-            if min(int(x.min()), int(y.min())) < info.min \
-                    or max(int(x.max()), int(y.max())) > info.max:
-                return self._cpp_fallback("polygons", e)
-        region = _kernel.Region.from_rings(_key(self), x, y, sizes, merge=True)
+        region, raw_rows = got
         out = self._cpp_answer("polygons", region)
-        # THE ROWS BEFORE THE MERGE, kept for `raw()` as a generated layer
-        # keeps them: GF180 NAT.6 reads each marker alone.
-        object.__setattr__(out, "_raw_rows",
-                           (x.astype(width), y.astype(width), sizes))
+        object.__setattr__(out, "_raw_rows", raw_rows)
         return out
 
 
+# Interface: builds the two regions from the patch dicts and passes the parsed options to the one native call
+# (``distance_pairs``); no column work lies between the calls.
 def _frame_flat_pairs(layer, other, options, key):
     """Run the route's flat kernel on the native affected patch.
 
@@ -1414,6 +1418,8 @@ def _frame_flat_pairs(layer, other, options, key):
                                options.shielded, options.whole_edges, layer["x"].dtype.itemsize == 8)
 
 
+# Interface: chains other packages' native calls (remainder, plan, frame columns, regular distance) around two
+# scalar reach values from the parsed options, and builds the answer layer.
 def _frame_regular_pairs(first, second, a, b, options):
     """Check remaining rows deep on their native retained regular plan.
 
@@ -1428,22 +1434,23 @@ def _frame_regular_pairs(first, second, a, b, options):
         Expanded, deduplicated regular edge pairs, without a global flat copy.
     """
     from davinci import _cppresolve, _kernel
-    from davinci._port_p7_cmds import frame_columns as frame_row_columns
 
     mine = _cppresolve.regular_remainder(first, a)
     theirs = None if second is None else _cppresolve.regular_remainder(second, b)
-    plan = _cppresolve.operand_plan(mine, theirs)
+    plan = _cppresolve.operand_plan(mine, theirs, owned=True)
     if not plan.get("_regular", True):
         raise NotImplementedError("regular check: a retained placement bends its frame")
-    other = None if theirs is None else frame_row_columns(theirs)
+    other = None if theirs is None else _kernel.frame_columns(theirs)
     reach = options.d + 2
     if options.metric == "square":
         reach = math.isqrt(2 * options.d * options.d) + 3
-    columns = _kernel.regular_distance(plan, frame_row_columns(mine), other,
-                                       options, (first.layer << 16) | first.datatype, reach)
+    columns = _kernel.regular_distance(plan, _kernel.frame_columns(mine), other,
+                                       options, (first.layer << 16) | first.datatype, reach, _native=True)
     return _pair_layer(first, columns, options.symmetric)
 
 
+# Interface: routes the partition's answers (regular rows, generated patch) and joins the two pair layers with one
+# native call (``join_check_pairs``); the order of the links is the contract.
 def _frame_distance(layer, name, other, args, kwargs):
     """Route a check on an irregular layout through a local flat patch.
 
@@ -1474,6 +1481,6 @@ def _frame_distance(layer, name, other, args, kwargs):
         return regular
     columns = _frame_flat_pairs(a, b if two else None, options, (first.layer << 16) | first.datatype)
     local = _pair_layer(first, columns, options.symmetric)
-    columns = _kernel.join_check_pairs(local.edge_pair_array, regular.edge_pair_array, options.symmetric)
+    columns = _kernel.join_check_pairs(local.edge_pair_array, regular.edge_pair_array, options.symmetric, _native=True)
     count_route(name)
     return _pair_layer(layer, columns, options.symmetric)

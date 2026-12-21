@@ -328,7 +328,7 @@ def edge_expression_scene(request, scene, tmp_path_factory):
 
 def _placed(edges):
     """An edge layer's placed (top-frame) edges: a deep edge owner's projection, else the layer."""
-    from davinci._port_p8_cmds import deep_edge_report_source
+    from davinci._core import _deep_edge_report_source as deep_edge_report_source
 
     placed = deep_edge_report_source(edges, None)
     return edges if placed is None else placed

@@ -16,9 +16,9 @@
 """``second_edges`` -- the second edge of every pair, as an owning edge layer.
 
 The twin of ``first_edges``: the OTHER layer's edge for a two-layer
-check, the GREATER edge for a symmetric one. ``test_cmd_first_edges``
-carries the reasoning; this file replays the stored answers and pins
-the half that differs.
+check, for a one-layer one the edge the reference's box scanner reports
+second (decision 349). ``test_cmd_first_edges`` carries the reasoning;
+this file replays the stored answers and pins the half that differs.
 """
 
 import numpy as np
@@ -52,10 +52,12 @@ class TestTheResult:
                    for i in range(pairs.size))
         assert pc.edges_of(pairs.second_edges()) == b
 
-    def test_a_symmetric_check_answers_the_greater_edge(self, case):
+    def test_a_symmetric_check_answers_the_pairs_second_edge(self, case):
         pairs = case["a"].isolated(0.5)
-        rows = cp.pairs_of(pairs)
-        assert pc.edges_of(pairs.second_edges()) == sorted(r[5:] for r in rows)
+        arr = pairs.edge_pair_array
+        b = sorted([int(arr.b_x1[i]), int(arr.b_y1[i]), int(arr.b_x2[i]), int(arr.b_y2[i])]
+                   for i in range(pairs.size))
+        assert pc.edges_of(pairs.second_edges()) == b
         assert pairs.second_edges().size == pairs.size == 7
 
     def test_it_is_an_owning_edge_layer_over_the_pair_rows(self, case):

@@ -42,11 +42,13 @@ THREE KINDS OF ANSWER, because the reference holds three things:
 * a ``first_edges`` / ``second_edges`` record is an edge multiset with
   direction, and a ``split`` that says what the two engines can agree
   on: ``receiver`` (a two-layer check: exact), ``reported`` (a symmetric
-  check: davinci answers the LESSER edge, the fixture's ``expected``,
-  derived from the reference's own pair report; the reference's own
-  first is its scanner's and is kept beside it as ``klayout``) and
-  ``scanner`` (a single-layer EDGE-receiver check: scanner order on
-  both engines, only the union is comparable).
+  check: the reference's own first, its box scanner's, kept as
+  ``klayout`` -- davinci answers exactly that for a pair of one
+  polygon's edges, the reference's single-polygon scanner order
+  (decision 349); ``expected`` is the lesser edge of each reported pair,
+  davinci's answer before 1.4.0) and ``scanner`` (a single-layer
+  EDGE-receiver check: scanner order on both engines, only the union is
+  comparable).
 
 A FOURTH FIXTURE PINS THE KERNEL ALONE. ``data/polygons/
 klayout_0_30_9_pairs.json`` is 1,034 HAND-BUILT pairs -- every
@@ -71,6 +73,13 @@ import _cmdedges as ce
 import _cmdpairs as cp
 
 DATA = cp.DATA
+
+#: The producers whose symmetric pairs are pairs of ONE polygon's edges -- the reference's single-polygon checks
+#: (run_single_polygon_check), whose first edge davinci answers exactly (checks/pipeline.cpp, one_polygon_order).
+#: A space or isolated pair of two polygons keeps the polygon met first, first; the reference's own choice there
+#: follows its local processor's visiting order (the owner, 15 Dec: "for space, it should randomly pick one and
+#: give the other"), so only the union is compared for those.
+ONE_POLYGON = ("width", "notch")
 CONTAINERS = cp.CONTAINERS
 FILENAME = cp.FILENAME
 PAIR_TABLE = os.path.join(DATA, "polygons", "klayout_0_30_9_pairs.json")
@@ -394,8 +403,10 @@ def assert_record(record, layers, adjudicated=None):
         return
     got = edges_of(layer)
     assert len(got) == record["count"], f"{category}: {len(got)} edges"
-    if record["split"] in ("receiver", "reported"):
+    if record["split"] == "receiver":
         assert got == record["expected"], f"{category}: the {conv} differ"
+    elif record["split"] == "reported" and record["producer"] in ONE_POLYGON:
+        assert got == record["klayout"], f"{category}: the {conv} differ from the reference's own"
     other = "second_edges" if conv == "first_edges" else "first_edges"
     twin = call(dict(record, conversion=other, conv_args=[]), layers)
     both = sorted(got + edges_of(twin), key=json.dumps)

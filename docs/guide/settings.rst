@@ -5,11 +5,13 @@ Settings
 
 Everything that configures a run is an attribute of one object,
 ``davinci.settings``. This page is the whole surface: every setting, its
-default and its effect. Five defaults may come from the environment, because a
+default and its effect. Six defaults may come from the environment, because a
 deck run is a process its runner starts and the deck names none of them:
-``DAVINCI_DEVICE``, ``DAVINCI_GPU_DISTANCE_MIN_EDGES``,
-``DAVINCI_GPU``, ``DAVINCI_GPU_DEVICES`` and ``DAVINCI_MACHINE_PROBE``;
-assigning the attribute still wins (:ref:`usage-environment-variables`). Set the attributes
+``DAVINCI_DEVICE``, ``DAVINCI_GPU_DISTANCE_MIN_EDGES``, ``DAVINCI_GPU``,
+``DAVINCI_GPU_DEVICES``, ``DAVINCI_MAX_GPU_MEMORY_GB`` and ``DAVINCI_MACHINE_PROBE``;
+assigning the attribute still wins (:ref:`usage-environment-variables`); a deck's auto
+setup assigns ``device`` from the runner's ``--device``, so ``DAVINCI_DEVICE`` does not
+reach a deck run. Set the attributes
 before opening a layout; a change takes effect for the work started after it.
 
 .. contents:: On this page
@@ -18,7 +20,7 @@ before opening a layout; a change takes effect for the work started after it.
 
 .. testcleanup:: *
 
-   davinci.settings.device = "cpu"
+   davinci.settings.device = "auto"
    davinci.settings.threads = None
    davinci.settings.max_memory_gb = None
    davinci.settings.temp_dir = None
@@ -31,7 +33,7 @@ The defaults
 
    >>> s = davinci.settings
    >>> s.device, s.threads, s.max_memory_gb
-   ('cpu', None, None)
+   ('auto', None, None)
    >>> s.mode, s.flat_ratio_force_flattening
    ('deep', 0.9)
    >>> print(s.temp_dir, s.memory_headroom())
@@ -43,7 +45,7 @@ A deck sets what it knows better:
 
    import davinci
 
-   davinci.settings.device = "gpu"            # or "cpu" (the default)
+   davinci.settings.device = "cpu"            # or "gpu"; "auto" is the default
    davinci.settings.max_threads = 16          # a ceiling, not a request
    davinci.settings.max_memory_gb = 8         # a box, never a grant
    davinci.settings.temp_dir = "/fast/scratch"
@@ -58,21 +60,21 @@ Every setting
      - Default
      - Meaning
    * - :attr:`~davinci.Settings.device`
-     - ``"cpu"``, or ``DAVINCI_DEVICE``
-     - ``"cpu"``, ``"gpu"`` or ``"auto"``, for the whole run. ``"auto"``
-       resolves to the CPU for now and says so once in the log. The word is
+     - ``"auto"``, or ``DAVINCI_DEVICE``
+     - ``"auto"``, ``"cpu"`` or ``"gpu"``, for the whole run. The word is
        ``"gpu"``: ``"cuda"`` is **refused**, so the public vocabulary does
-       not name one vendor. A GPU
-       run uses the device only where the lane's cached measurements predict
-       a saving: every command answers on the host, as on a CPU run; the
-       one-layer distance checks (``space``,
-       ``isolated``) may run on the C++ kernels' OpenCL device lane from
+       not name one vendor. A run that may use the device (``"auto"`` or
+       ``"gpu"``, :attr:`~davinci.Settings.gpu` not ``"off"``) uses it only
+       where the lane's cached measurements predict a saving, with the same
+       answers: every command answers on the host, as on a CPU run; the
+       one-layer distance checks (``space``, ``isolated``) may run on the C++
+       kernels' OpenCL device lane from
        :attr:`~davinci.Settings.gpu_distance_min_edges` up, and a large net
-       extraction may join its rings there (:doc:`hardware` is the page on
-       what the device does and does not speed up). On a machine where
-       no GPU is reachable such a run computes on the host and logs a warning.
-       The setting is read when a command runs, so a change takes effect on
-       the next command.
+       extraction may join its rings there (:doc:`hardware`). Without a
+       reachable GPU an ``"auto"`` run is a CPU run and a ``"gpu"`` run logs
+       a warning; ``"cpu"`` keeps every command on the host. The setting is
+       read when a command runs, so a change takes effect on the next
+       command.
    * - :attr:`~davinci.Settings.gpu_distance_min_edges`
      - ``0``
      - An optional user restriction: the smallest size -- edges of a distance
@@ -126,11 +128,11 @@ Every setting
        :attr:`~davinci.Settings.machine_probe`
      - ``"auto"``, ``None``, ``None``, ``"cached"``
      - Inputs of the resource planner ``davinci.machine.resources()``: the GPU
-       policy (``"auto"``, ``"on"``, ``"off"``; ``DAVINCI_GPU``), device
-       selectors (``DAVINCI_GPU_DEVICES``), a positive per-device GiB ceiling,
-       and how the machine is probed (``"cached"``, ``"measure"``, ``"skip"``;
-       ``DAVINCI_MACHINE_PROBE``). They do not turn on GPU execution:
-       :attr:`~davinci.Settings.device` does.
+       switch (``"auto"``, ``"on"``, ``"off"``; ``DAVINCI_GPU``), device
+       selectors (``DAVINCI_GPU_DEVICES``), a positive per-device GiB ceiling (``DAVINCI_MAX_GPU_MEMORY_GB``),
+       and the probe mode (``"cached"``, ``"measure"``, ``"skip"``; ``DAVINCI_MACHINE_PROBE``).
+       The switch also gates GPU execution: ``"off"`` keeps every command on the host whatever
+       :attr:`~davinci.Settings.device` says (the tests' CPU path), ``"on"`` asks for the GPU.
    * - :attr:`~davinci.Settings.flat_ratio_force_flattening`
      - ``0.9``
      - The router of :ref:`usage-the-flatness-ratio-and-how-a-command-routes-on-it`:
@@ -229,7 +231,7 @@ stops glibc raising its mmap threshold, which then stays at 128 KiB and makes
 every larger block a fresh mapping, which was measured slower on deck runs, so
 it is fixed at the size glibc's own adjustment reaches. The effect of the two
 thresholds on peak memory and time was measured when they were chosen and was
-not re-measured for 1.3.1.
+not re-measured since.
 
 ``DAVINCI_MALLOC_TRIM_THRESHOLD`` and ``DAVINCI_MALLOC_MMAP_THRESHOLD`` override
 them before the import: a byte count, or ``0`` to leave that threshold to the C
@@ -266,7 +268,7 @@ Sized to every core, there is always a slow share, and the program pays for it
 once per operation. The answer does not depend on the pool size; the time
 does. The engine's rule is two thirds of the cores, a point chosen from
 measurements of a large merge when the rule was set; the thread-count timings
-were not re-measured for 1.3.1, so measure on your own machine before you
+were not re-measured since, so measure on your own machine before you
 size the pool for speed. Two thirds **of what**:
 
 - usable CPUs are the process affinity count, limited by the cgroup v2 CPU
@@ -308,23 +310,30 @@ OpenMP runtime.
 
 .. note::
 
-   ``max_threads`` and ``max_memory_gb`` are the two knobs a deck runner
-   plumbs from its command line: the IHP ``run_drc.py`` takes
-   ``--max_threads`` and ``--max_memory_gb`` and splits them across the
-   tables it runs at once (``--table_jobs``). :doc:`../tuning/index` is the
-   page on choosing them for a machine.
+   ``max_threads`` and ``max_memory_gb`` are the settings a deck
+   runner's auto setup sets from the run's plan
+   (``davinci.machine.plan_run``) and shares across the tables it runs
+   at once (``device`` it sets from the runner's ``--device``, ``"auto"``
+   unless given); a ``--max_threads`` or ``--max_memory_gb`` given to the runner
+   is named in its ``[PLAN]`` line, not used. :doc:`../tuning/index` is the
+   page on bounding a run on a machine.
 
 .. _usage-environment-variables:
 
 Environment variables
 ---------------------
 
-Configuration is ``davinci.settings``. Only the first five variables below are
+Configuration is ``davinci.settings``. Only the first six variables below are
 a supported interface: they are the defaults of settings, read when the package
 is imported, so a deck run can change them without a deck edit; assigning the
-setting still wins. The other variables the engine reads (found by searching
-the 1.3.1 source for ``DAVINCI_``) are listed too, so that nothing it reads is
-hidden. The GPU lane switches decide where a GPU run's lane computes and where
+setting still wins (a deck's auto setup assigns ``device`` from the runner's
+``--device``). The other variables the engine reads (found by searching
+the 1.3.1 source for ``DAVINCI_``) are listed too. Davinci 1.4.0 also reads
+device-lane and test knobs not described here: ``DAVINCI_GPU_ROUTE``,
+``DAVINCI_CUDA_UVM_FORM``, ``DAVINCI_DENSITY_WINDOWS_HOST``,
+``DAVINCI_LANE_DENSITY_MIN_CELLS``, ``DAVINCI_LANE_MERGE_MIN_BOXES``,
+``DAVINCI_LANE_TANDEM_SHARE``, ``DAVINCI_LANE_UNION_HOST`` and
+``DAVINCI_LANE_UNION_MIN_BOXES``. The GPU lane switches decide where a GPU run's lane computes and where
 it caches, not the answer. The diagnostics write to stderr and change no
 answer, except ``DAVINCI_NATIVE_STRICT=1``,
 which makes a guarded call raise; the implementation-study switches have no
@@ -341,7 +350,7 @@ test-only and internal ones are not for a run.
    * - ``DAVINCI_DEVICE``
      - supported
      - ``python/davinci/settings.py``
-     - Default of ``device``: ``cpu``, ``gpu`` or ``auto``.
+     - Default of ``device``: ``auto`` (unset), ``cpu`` or ``gpu``.
    * - ``DAVINCI_GPU_DISTANCE_MIN_EDGES``
      - supported
      - ``python/davinci/settings.py``
@@ -354,6 +363,10 @@ test-only and internal ones are not for a run.
      - supported
      - ``python/davinci/settings.py``
      - Default of ``gpu_devices``.
+   * - ``DAVINCI_MAX_GPU_MEMORY_GB``
+     - supported
+     - ``python/davinci/settings.py``
+     - Default of ``max_gpu_memory_gb``: a positive number of GiB (a job's share of a shared GPU).
    * - ``DAVINCI_MACHINE_PROBE``
      - supported
      - ``python/davinci/settings.py``
@@ -396,6 +409,18 @@ test-only and internal ones are not for a run.
      - ``python/davinci/_core.pyx``
      - The C library heap's two thresholds, read at import (see
        `The heap's thresholds`_).
+   * - ``DAVINCI_COMMAND_PROFILE``
+     - diagnostic (default off)
+     - once at import
+     - ``1`` makes every outermost routed command emit a ``[CMD]`` line through
+       the native run logger: its name, wall seconds, the growth of the
+       device lane's counters during it (calls, markers, net joins, relation
+       calls, merge clusters), the process's resident MiB before and after it
+       and its resident high-water mark after it, with the process id, so a
+       deck run's output -- its table workers included -- carries a
+       per-command time and memory profile. ``python -m testing.gpu_checks
+       profile`` runs a deck with it and aggregates the lines. Off, nothing is
+       timed.
    * - ``DAVINCI_FLAT_LOG``
      - diagnostic (default on)
      - once at import
@@ -404,7 +429,9 @@ test-only and internal ones are not for a run.
        through the native run logger to stderr, with layer, triggering command,
        reason, stored rows, layout cells, flat polygons and vertices, estimated
        retained region bytes, build wall seconds, resident MiB before/after and
-       process id. Cache hits emit nothing. Region bytes use the route's
+       process id; a deep command's resolve that copied rows into their
+       groups' frames emits one too, with the halo, the contact pairs and the
+       lattice rows it grouped on after the memory. Cache hits emit nothing. Region bytes use the route's
        estimate (16 bytes per vertex plus 64 per polygon); host bytes count
        the projection's coordinate and size columns. ``davinci.cpproute.log_summary()``
        logs ``[ROUTE]`` counts for C++ answers, hand-backs and refusals, plus
@@ -497,12 +524,14 @@ test-only and internal ones are not for a run.
      - ``0`` or ``false`` switches the consuming union off.
    * - ``DAVINCI_LANE_CALIBRATION_DIVISOR``, ``DAVINCI_LANE_HAND_BACK``,
        ``DAVINCI_LANE_NET_HAND_BACK``, ``DAVINCI_LANE_FAIL_READ_BACK``,
-       ``DAVINCI_LANE_WORK_GROUP``, ``DAVINCI_LANE_KERNEL_FILE``
+       ``DAVINCI_LANE_WORK_GROUP``, ``DAVINCI_LANE_KERNEL_FILE``,
+       ``DAVINCI_LANE_RUN_COSTS``
      - tests only
      - ``src/kernel/checks/lane/``
      - Switches the test suite uses to exercise the device lane (smaller
        calibration workloads, forced hand-backs and failures, a fixed work
-       group, a kernel source file). Not for a run.
+       group, a kernel source file, fixed cost lines for an automatic run's
+       CPU/GPU split, per route with ``space/<route>=...``). Not for a run.
    * - ``DAVINCI_MACHINE_TASK``
      - internal
      - ``src/kernel/machine/isolated_call.hpp``

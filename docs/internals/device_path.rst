@@ -4,16 +4,17 @@ The device path
 C++ reads the layout and holds the hierarchy, and the commands are answered
 in C++ as well -- the geometry core in ``davinci._kernel`` (:doc:`cpp_route`).
 The device is a property of the run, not a second code path:
-:attr:`davinci.Settings.device` is ``"cpu"``, ``"gpu"`` or ``"auto"`` (which
-resolves to the CPU), and the answer must not depend on which. On a GPU run
-the C++ kernels use the device through their **OpenCL lane**, only where it
-is measured faster, and the CPU answers everything else exactly as on a CPU
-run.
+:attr:`davinci.Settings.device` is ``"cpu"``, ``"gpu"`` or ``"auto"`` (the
+default: the machine's GPU where the lane has an exact path for the call and
+its measured admission gives it the call, the CPU otherwise), and the answer
+must not depend on which. On a GPU run the C++ kernels use the device through
+their **device lane** (OpenCL, or the CUDA driver on a card the build compiled
+for), and the CPU answers everything else exactly as on a CPU run.
 
 This page is the device half: what a contributor changing the lane must
 know -- what the lane computes, how it is chosen and admitted, how memory and
-threads are budgeted, the arithmetic rules, and how the tests prove the device
-did the work.
+threads are budgeted, the arithmetic rules, how the tests prove the device
+did the work, and -- at the end -- what runs where today, measured, and why.
 
 .. contents:: On this page
    :local:
@@ -201,6 +202,74 @@ service reserve (two cores, four from 48 cores up) -- measured rather than
 chosen, because every parallel operation ends on a barrier and costs what its
 slowest share costs. A pool the host application already sized is adopted and
 never raised (:doc:`../tuning/index`).
+
+The CUDA routes and unified memory
+----------------------------------
+
+The CUDA routes (``src/kernel/port/runtime/cuda_lane.cpp``) answer the OpenCL
+entry points the lane calls over the CUDA driver API, opened with ``dlopen``;
+the kernels are the lane's OpenCL C source compiled by the package build with
+``nvcc`` behind ``lane/cuda_prelude.cuh`` (``python/_cudabuild.py``), one fatbin
+per program named by its source, so route 2 (``cuda``) and route 3
+(``cuda-uvm``) load the SAME kernels. Only where the buffers live differs, and
+how the host fills and reads them:
+
+* **route 2**: device memory (``cuMemAlloc``); the host packs each chunk into a
+  pinned half (``cuMemHostAlloc``) while the other half is copied, both ways;
+* **route 3**, in memory forms, each a device of route 3's platform (one per
+  card and form, its form in its name and identity) that the lane measures
+  like any route -- unset, ``advised`` and ``staged``, plus ``mapped`` and
+  ``system`` on ATS hardware only (the card reads host memory through the
+  host's page tables: ``mapped`` and ``system`` leave buffers in host memory,
+  which pays only there); ``DAVINCI_CUDA_UVM_FORM`` names one alone, on any
+  card that has it: ``managed``
+  (``cuMemAllocManaged``, no hints: every first touch of a page on the card is a
+  fault); ``staged`` (managed, and placed: ``cuMemAdvise`` SetPreferredLocation
+  the card for the working buffers, prefetched there with ``cuMemPrefetchAsync``
+  on the lane's stream before a copy, fill or kernel first touches them;
+  the staging halves preferred on the host with SetAccessedBy the card);
+  ``advised`` (placed as ``staged``, and the transfers IN PLACE:
+  ``stream_to_device`` maps the buffer -- the map prefetches the range to the
+  host first, one bulk migration instead of a fault per page -- the host writes
+  the inputs into it, and the unmap prefetches the range to the card before the
+  kernel; ``stream_from_device`` maps for reading, which prefetches the range to
+  the host first, and the host drains it in place; only the range a map took
+  goes back to the card at the next use; no pinned halves. Read-mostly advice
+  is not used: the host rewrites the inputs every call, and a write to a
+  read-duplicated page faults to collapse the duplicates, page by page);
+  ``mapped`` (as ``advised``, except that a buffer the host writes -- an input --
+  is advised SetPreferredLocation the host and SetAccessedBy the card at its
+  first write map and is never prefetched again: the card reads it over the bus
+  where it lies, the host writes it without a fault);
+  ``system`` (HMM zero-copy: the buffers are page-aligned host memory from
+  ``aligned_alloc``, which the card reads and writes through the host's page
+  tables; a copy or fill on them is the host's, after the queue drains; a
+  release waits for the context with ``cuCtxSynchronize``).
+
+The driver's placement calls are bound optionally, the CUDA 12.2+ forms first
+(``cuMemAdvise_v2``, ``cuMemPrefetchAsync_v2``, which take a ``CUmemLocation``;
+CUDA 13's headers name them without the suffix), else the older forms that
+take a device ordinal; a driver with neither still opens route 2, and route 3
+is then not offered. Route 3 is offered on a card when the package build
+recorded it built (``cuda-routes.txt``, second line), the card has managed
+memory, concurrent managed access and pageable memory access, and the driver
+exports what the form needs (``unified_refusal``); otherwise
+``cuda::unified_reason()`` says why, in the lane's choice report and in a
+configure that names ``cuda-uvm``. The form is part of the device's identity
+(``build_options``), so each form is calibrated and cached on its own, and
+``"auto"`` takes route 3, and its form, only by the measured cost and the host-memory rank
+(the migration rule: exact, not a minute slower on a full chip, within the
+memory budget).
+
+EXACTNESS is by construction: the kernels, their launch shapes and the
+host's re-derivation are the same on every route; managed and HMM memory are
+coherent (a prefetch or an advice changes where a page lives, never its
+bytes), every map is blocking (the queue drains before the host touches a
+buffer), and a host-side copy or fill on system memory runs after the queue
+drains, so the order of the queue holds as on device memory.
+``testing/gpu/test_routes.py`` holds every route and every route-3 form to the
+CPU's rows on the card; ``testing/unit/test_cuda_uvm_routes.py`` holds the
+build's and the run time's decisions on any machine.
 
 The arithmetic contract
 -----------------------
@@ -408,5 +477,155 @@ CPU recovery as proof of device exactness. Ordering and validation remain inside
 the device calibration timer; device benefit must survive their cost.
 
 With deferred setup, ``lane_ready`` means that eligible cached measurements exist;
-it does not assert that a context is open. ``lane_device`` continues to describe
+it does not assert that a context is open. On a run that keeps every command on the
+host (``settings.device = "cpu"`` or ``settings.gpu = "off"``) ``lane_ready`` sets
+nothing up for any caller -- no evidence read, no measuring child -- and reports only
+a lane configured explicitly in the process (a test's or a calibration's). ``lane_device`` continues to describe
 CPU execution until native admission opens the device.
+
+What runs where, and why
+------------------------
+
+The rule (1.4.0): an exact device path -- every device row or pair re-derived on
+the host with the CPU's own rules, so the answer is the CPU's byte for byte --
+goes into ``"auto"`` even where it is not faster, unless a full chip is slower
+by a minute or more, or its memory breaks the optimization curve (at the same
+speed a run may not hold more memory; more only as it gets faster). What a
+whole run gains or pays is measured on five reference designs and on the per-operation calibration; a kernel's
+own gain never settles the question, because device start-up, transfers and
+the host's re-derivation are part of the call. Below are those
+measurements' conclusions, as of 1.4.0; the ``profile`` GPU check
+(:doc:`../building`) gives any deck run's per-command share.
+
+.. list-table:: The command families on the lane
+   :header-rows: 1
+   :widths: 14 30 56
+
+   * - Family
+     - On the device (``"auto"``)
+     - On the CPU, and why
+   * - Distance checks
+     - One-layer ``space`` / ``isolated``; two-layer ``separation``,
+       ``enclosing``, ``overlap``, ``enclosed`` (flat, and the deep pass's
+       large problems); ``width`` / ``notch``; every kind under ``props_eq`` /
+       ``props_ne`` between ``nets`` answers. Every marker re-derived by the CPU pair rules.
+     - ``whole_edges``, ``negative`` and edge-id answers (other row forms);
+       coordinates past +-2**29; deep problems of cells placed in a turned
+       or mirrored orientation (the one-polygon leading-part order is the
+       placement frame's); calls under the measured crossover.
+   * - Connectivity
+     - The net extraction's joins (``connect``, antenna, net-aware checks)
+       where the device path holds no more host memory than the host join
+       (two layers live at a time against every layer's columns for the
+       whole extraction); the device decides pairs, the host re-derives each.
+     - Extractions whose device path would hold more memory (long chains of
+       layers); the unions; the antenna's per-net areas and perimeters
+       (sums at memory bandwidth).
+   * - Booleans and merges
+     - The merges' box-cluster labelling (min-index labels, exact by
+       construction); the Manhattan union on a compressed grid where every
+       edge is axis-parallel.
+     - ``and`` / ``not`` / ``or`` / ``xor`` and the sizer: the sweep's
+       integer exactness has no cheaper re-derivation than the sweep itself;
+       the compressed-grid union showed no gain to generalize from.
+   * - Relations
+     - ``interacting`` / ``not_interacting`` between merged layers (counted
+       or not) through the nets' join: ring pairs sharing a point, each
+       re-derived and classed on the host, the polygon pairs decided by an
+       outline meeting or the odd parity of a ring's first-vertex holders,
+       layers with holes included (their device path holds the int32 columns
+       of every vertex and the pairs' arrays,
+       where the CPU's streamed relation holds 40 B per receiver edge and
+       nothing per argument polygon; the whole-chip run stays under its
+       base's memory with them). Where the device relation is no faster
+       than the CPU's, it is still taken by the rule above. ``not_outside`` / ``outside`` / ``overlapping``
+       (uncounted) between merged layers: the same join proposes the polygon
+       pairs sharing a point and the CPU's area test decides only the
+       receiver polygons in a pair (sharing area is sharing a point, and that
+       test answers "shares" only for a polygon holding a point of the
+       argument), so the rows are the CPU's. A run (named or not) takes it
+       only where the join -- 8 B a vertex and about 80 B a ring of both
+       layers -- holds no more host memory than the area test (about 45 B an
+       argument polygon, no copy of either layer), and refuses it before
+       building anything otherwise: rare on a deck's layers, so mostly
+       explicit lanes (tests) take it. ``inside`` of a merged
+       rectilinear receiver takes its candidates (the polygons sharing area
+       with the argument) the same way; the rest of it stays the CPU's.
+     - ``covering`` / counted ``overlapping`` and ``inside`` of a receiver
+       with a sloped edge: their own cover and containment tests per pair (a
+       device path would pair the join's candidates with them, as above); ``with_length`` and the edge
+       filters: a pass at memory bandwidth, the transfer costs more than the
+       check. Raw (unmerged) layers: the count semantics are per stored ring.
+   * - Density, sizing, angle, grid, scale
+     - Density's overlapping windows (a step a fraction of the size, as
+       IHP's 800 / 400 um): cut into cells (pitch gcd(step, size)), the
+       cells' twice areas scanned on the host, the windows summed from them
+       on the device -- a summed-area table and four corners per window, in
+       the nets' lane program (so the CUDA build compiles it too) wherever
+       that lane is already open (the merges' rule, no context opened for
+       it), else by an installed math router where its calibration picks a
+       device (``WindowSum2D``, OpenCL only; no deck run installs one).
+       Exact by construction: integer cells, sums modulo 2**64 inside a
+       bound the host proves (the cells' magnitudes sum within int64).
+     - The density scan itself: it integrates every edge into the windows it
+       opens into (no per-tile grid), a pass over the edges at memory
+       bandwidth, and its grids are small (143 windows on a 35 mm2 IHP chip;
+       GF180's deck has only global ratios), so the window sum is no
+       workload. Angle: edge bounds are integer cross products (exact on a
+       device, a pass at memory bandwidth), corner angles and the edge
+       fallback take ``atan2`` in double / long double (no exact device
+       form). On-grid: an integer remainder per vertex (a pass at memory
+       bandwidth). Scale: one IEEE product and a round per coordinate (a
+       column pass). The sizer: double offsets, then the exact boolean
+       (above).
+
+**A whole chip.** Three things bound the device's share of a deck run with, say, four
+table workers. One worker of the four holds
+the card (the device lock, so that the run pays one context), so three quarters of
+the work cannot reach it, and which worker asks first decides what the device
+sees. A deck forks a fresh worker per table, so
+each worker that takes the card pays the lane's start-up again (a small part of what a device call
+costs; the rest is the call itself on the worker's few threads). The
+deep route answers most checks as
+cell problems far under the measured crossover,
+so a few dozen calls of several hundred reach the lane. And a device call
+re-derives every row on the host, so a marker-dense check keeps the CPU's marker
+work and adds the device's own: it cannot gain. The run's feedback stops such a
+path: it judges each device call against the CPU's cost for the same call as the
+run itself measured it -- a line fitted to the run's host-answered calls of that
+operation and kind (``src/kernel/checks/lane/run_learning.hpp``: seconds = fixed
++ slope x the calibration line's variable work, or the edges of a relation; used
+once three calls span a factor two with a positive slope, the calibration's
+prediction before that) -- learned apart for the deep pass's problems (each on
+one thread inside a parallel region). The stops and the lines are shared by every
+table worker of the run through one page mapped when the engine loads: a worker's
+first device call is judged by what the run's earlier workers measured, and the
+workers after the first loss no longer pay a start-up to lose again. A relation in a worker whose card
+another process holds is declined before it builds its device columns. The migration rule keeps these paths in ``"auto"`` (a full chip is slower by
+seconds, not a minute); the memory they add is the context's.
+
+**What the routes cost.** Opening a device costs the process its context --
+about 0.2 GiB of host memory on either route -- so an automatic run opens a card through its slots (one lock file
+per holder, as many as the machine has processor threads, the card's room
+divided among the live holders at each call) and keeps it on the route whose
+process holds the least host memory unless a heavier route is 1.5x faster on
+the call: the CUDA route with
+the data on the card over OpenCL (the loader, every installed vendor's
+implementation and the program's just-in-time compiler). The pinned staging is 2 MiB a half, 18 MiB a process for both
+operations.
+
+**For later versions.** (1) The relation path's host memory: read the vertices
+through the layer's own int64 points instead of int32 column copies, and bound
+the pairs' arrays by streaming the join's answer. (2) ``covering`` (and counted
+``overlapping``) as device candidates plus the CPU's cover test (``not_outside``,
+``outside``, ``overlapping`` and ``inside``'s area step take the join's candidates
+already). (3) A run where several table workers share
+one card without each paying a context (a device service process) would let the
+GPU take more than one worker's share of a deck run; today one of the deck's
+workers holds the card and the others answer on the CPU. (4) The deep pass's
+small problems batched into one lane call, so the device's per-call cost is paid
+once per pass and its per-edge cost reaches every edge. (5) Done in 1.4.0 (above): the run feedback learns the CPU's real
+per-call time from the run's own host calls; it may also take the learned line
+into the admission itself, the device side learned the same way, so the first
+losing call is not made. (6) The ``profile`` check on the full chips, per
+release, to re-rank the candidates by measured share.

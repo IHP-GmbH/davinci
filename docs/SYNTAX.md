@@ -57,6 +57,16 @@ one polygon. The engine can cache a merged region or rebuild it after eviction.
 Polygon membership (`in_` and `not_in`) uses each operand's own semantics.
 `join` concatenates stored rows, which may overlap until a later merge. The distance checks read their receiver merged too.
 
+**The merge snaps as the reference does.** Before the union, every crossing of
+two edges is rounded to the grid (nearest, a tie downwards) and cut into every
+sloped edge whose line passes through the unit pixel around it; a vertex lying
+within half a dbu of a sloped edge (its distance under 0.5 dbu where an end of
+that edge lies on the vertex's own edge, or where the edge has such a cut
+already) is cut into the edge too, so the merged boundary passes through the
+vertex instead of keeping the edge whole. Horizontal and vertical edges are
+never moved: their cuts are exactly on them. The rule, read from the
+reference's edge processor, is written out in `src/kernel/geometry/merge_snap.hpp`.
+
 **Properties, not calls.** Most of the surface is called; these are read as attributes,
 without parentheses:
 
@@ -133,12 +143,12 @@ property commands, density, fill, and the measurements. Outside that list,
 `output` writes through the native report, the two interaction-map/group
 finding calls use the compiled p5 kernels, and the `from_*` constructors
 register geometry. The group merge is routed; `evaluate` runs its native
-property program. On a GPU run the
+property program. On a run that may use a GPU (`"auto"`, the default, or `"gpu"`) the
 one-layer distance checks and large net extractions may use the C++ kernels'
 OpenCL device lane; everything else runs on the CPU as on a CPU run.
 
 **How the C++ route holds a polygon read.** The read is kept at its stored rows —
-each answered once in its own cell — only when the router admits it: in 1.3.1
+each answered once in its own cell — only when the router admits it: in Davinci 1.4.0
 it must project to at least 250,000 placed rows, at least 3 placed rows per
 stored row, and at most half of its placed rows may need to go flat (rows whose
 placed images cross or abut another's, projected and merged once beside the
@@ -240,7 +250,8 @@ layout = davinci.Layout("design.gds", "TOP")     # name the top cell
 | `.read_labels(layer, texttype)` | Read one label layer; refuses under a global transform. |
 | `.global_transform(rotation, magnification, mirror, dx, dy)` | Set — or, called bare, reset — a transform every subsequent read applies. |
 | `.layers` · `.label_layers` | The `(layer, datatype)` pairs the file actually holds, and the label ones. **Properties**, no parentheses. |
-| `.extent` | The placed bounding box of the whole design — **a property**, returning a `Box`. `layout.extent.to_polygon_set()` turns it into a layer, which is what a density deck wants. |
+| `.extent` | The reference's `extent` — **a property**, returning a `Box`: the chosen top cell's box over **every** layer and text of the file, read or not (texts as their points, children through their placements, arrays included), built by **probing** the boxes the open already holds — no layer is read and no read moves it; empty for a top with nothing beneath it. `layout.extent.to_polygon_set()` is the chip rectangle a density or antenna deck divides by (`CHIP = extent.sized(0.0)`). Under `global_transform` the box is carried as the reference carries its extent. |
+| `.file_extent` | The same box as `.extent` (its 1.3.x name). |
 | `.netter()` / `.connectivity()` | A fresh netter. Both names work; `netter` is the reference's. |
 | `.dbu` | Database units per micron. An **integer** — see the note below. |
 | `.top_cell` · `.cell_count` | The settled top cell's name, and how many cells the layout holds. |
@@ -555,13 +566,31 @@ The distance checks and `ongrid` return edge-pair layers (a check expression wit
 | command | answers |
 |---|---|
 | `polygons(e=0)` | Each pair as the polygon between its two edges, enlarged by `e`. |
-| `first_edges()` | The first edge of every pair, as an edge layer. |
+| `first_edges()` | The first edge of every pair, as an edge layer -- the reference's `first_edges`, with its meaning (below). |
 | `second_edges()` | The second edge of every pair. |
 | `to_edges()` | Both edges of every pair as one edge layer, the first then the second, pair by pair: the reference's `edges` on an edge-pair collection, the order-free spelling of a pair. |
 | `with_distance` / `without_distance` | The pairs whose edge-to-edge distance is in a window. |
 | `with_internal_angle` / `without_internal_angle` | The pairs whose edges enclose an angle in a window. |
 | `with_length(*bounds, both=False)` | The pairs whose length falls in a window; `both=True` requires both edges to qualify. |
 | `is_edge_pairs()` | Whether this layer holds edge-pair rows. |
+
+**Which edge is first** is the reference's choice, so `first_edges()` and
+`second_edges()` select the same edges as in KLayout 0.30.9:
+
+- a **two-layer** check (`separation`, `overlap`, `enclosing`, `enclosed`, ...) puts
+  the edge of the layer the check is called on first and the other layer's edge
+  second;
+- a **one-layer** check (`width`, `space`, `notch`, `isolated`) between two edges
+  of **one polygon** puts first the edge that comes earlier in the polygon's
+  stored edge order (its contour starts at the lowest, then leftmost point; above
+  100 edges the reference's own box-scanner order, which Davinci replays);
+- a one-layer pair of **two polygons** puts first the edge of the polygon met
+  first (`docs/KNOWN_DIFFERENCES.md`, KI-ORD-01: KLayout's choice there follows its
+  internal processing order).
+
+A layout placed turned or mirrored at right angles is checked in the top frame,
+which is KLayout's flat answer; KLayout's deep mode picks in the cell's frame
+(KI-ORD-02).
 
 **`.polygons()` discards a zero-width answer.** A zero enclosure is a real edge
 pair of zero area, so `.polygons()` drops it while the pair itself is there. When
@@ -980,9 +1009,20 @@ whichever report was declared last, which is why it is not threaded through ever
 values and only the first has to be a shape; KLayout's marker browser shows the text
 values stacked under the marker. `notes` takes, per row of the layer: `None` (no
 text -- also how a deck suppresses the block a density result carries by default),
-the name of a STRING property column, a callable `row -> sequence of str`, one
-sequence of str per row, or -- for a one-row output such as a global density marker
--- the row's lines themselves. `rows=` subsets the notes as it subsets the geometry,
+the name of a STRING property column, one sequence of str per row, or -- for a
+one-row output such as a global density marker -- the row's lines themselves. A
+callable is refused. `notes_format="..."` (instead of `notes=`) writes one line per
+row from the row's own values, filled in C++: a printf-style line whose every
+placeholder names its value, `%(name)<flags><width>.<precision><conversion>` --
+flags `-+ #0`, conversions `d i` (a number's integer part), `f F e E g G` and `s`
+(text), `%%` a percent sign. A name is a property column of the layer, else `row`
+(the row's position in the layer), else a measure of the row in microns: `left`,
+`bottom`, `right`, `top` on every kind, `area` (um^2) on polygons, `length` on edges,
+`distance` on edge pairs (the shortest distance between the two edges). A row whose
+named property is absent gets no line; an unknown name or a conversion that does not
+fit its value raises before anything is written, naming the placeholder:
+`width.output("M1.1", "min width", notes_format="width %(distance).3f um at
+(%(left).3f, %(bottom).3f)")`. `rows=` subsets the notes as it subsets the geometry,
 and a count that matches neither raises. The text is escaped exactly as KLayout's own
 writer escapes it (`text: '...'`, backslash and quote escaped, control and non-ASCII
 bytes as octal), so the file reads back whole. `davinci.writer.density_notes.
@@ -1007,22 +1047,22 @@ process). The full page — every default, its effect and the environment — is
 [`guide/settings.rst`](guide/settings.rst); this table agrees with it.
 
 ```python
-davinci.settings.device = "cpu"       # "cpu" (default), "gpu", or "auto"
+davinci.settings.device = "cpu"       # "auto" (default), "cpu", or "gpu"
 davinci.settings.max_threads = 8      # hard ceiling
 davinci.settings.max_memory_gb = 16   # memory budget, GiB
 ```
 
 | setting | controls |
 |---|---|
-| `device` | Run device: `"cpu"` (default), `"gpu"`, or `"auto"`, which resolves to the CPU and logs that choice. `DAVINCI_DEVICE` sets the default; an assignment wins. |
-| `gpu_distance_min_edges` | On a GPU run, the merged operand size (edges) from which a one-layer distance check (`space`, `isolated`) is offered to the C++ kernels' OpenCL device lane, whose measured crossover and start-up policy then decides; default `0` (no fixed size cutoff), `None` keeps every distance check on the host. `DAVINCI_GPU_DISTANCE_MIN_EDGES` sets the default (`none` for never). |
+| `device` | Run device: `"auto"` (default: the OpenCL GPU where it is measured faster, the CPU everywhere else, the same answers; a CPU run on a machine without a usable GPU), `"cpu"` (every command on the host) or `"gpu"` (asks for the device: every eligible distance check and net join goes to it, whatever the measured costs predict; a warning once when none is usable). `DAVINCI_DEVICE` sets the default; an assignment wins. |
+| `gpu_distance_min_edges` | On a run that may use the device, the merged operand size (edges) from which a one-layer distance check (`space`, `isolated`) is offered to the C++ kernels' OpenCL device lane, whose measured crossover and start-up policy then decides; default `0` (no fixed size cutoff), `None` keeps every distance check on the host. `DAVINCI_GPU_DISTANCE_MIN_EDGES` sets the default (`none` for never). |
 | `threads` | Explicit pool size, or `None` (default) for the engine's choice; capped by `max_threads`. One OpenMP pool serves the C++ kernels. |
 | `max_threads` | Hard ceiling on the pool, or `None`. |
 | `max_memory_gb` | Memory budget in GiB that participating projections, batches and caches are planned under — not a hard limit (a command can grow past it between checks); `None` (default) uses machine headroom. `memory_headroom()` reports the bytes left under it. |
 | `memory_ceiling_gb` | A deprecated spelling of `max_memory_gb`, kept for existing decks without a warning; new code uses `max_memory_gb`. |
 | `temp_dir` | Directory for the engine's intermediate spill files; `resolve_temp_dir()` names the one in use. |
 | `mode` | Compatibility hierarchy-semantics setting. `"deep"` is the only value; `"flat"` raises `NotImplementedError`, anything else `ValueError`. |
-| `gpu`, `gpu_devices`, `max_gpu_memory_gb`, `machine_probe` | Inputs of the resource planner `davinci.machine.resources()`: GPU policy `"auto"` (default), `"on"` or `"off"`; device selectors or `None`; a positive per-device GiB ceiling or `None`; machine probe `"cached"` (default), `"measure"` or `"skip"`. `DAVINCI_GPU`, `DAVINCI_GPU_DEVICES` and `DAVINCI_MACHINE_PROBE` set the defaults. They do not turn on GPU execution: that is `device`. `gpu_devices` also restricts the OpenCL lane's candidate devices when `DAVINCI_OPENCL_DEVICE` is unset. |
+| `gpu`, `gpu_devices`, `max_gpu_memory_gb`, `machine_probe` | Inputs of the resource planner `davinci.machine.resources()`: GPU policy `"auto"` (default), `"on"` or `"off"`; device selectors or `None`; a positive per-device GiB ceiling or `None`; machine probe `"cached"` (default), `"measure"` or `"skip"`. `DAVINCI_GPU`, `DAVINCI_GPU_DEVICES`, `DAVINCI_MAX_GPU_MEMORY_GB` and `DAVINCI_MACHINE_PROBE` set the defaults. The switch `gpu` also gates GPU execution: `"off"` opens no device library and keeps every command on the host whatever `device` says, `"on"` asks for the GPU; the tests and CI name their path with it (`"off"` CPU, `"on"` GPU). `gpu_devices` also restricts the OpenCL lane's candidate devices when `DAVINCI_OPENCL_DEVICE` is unset. |
 | `flat_ratio_force_flattening` | The materialisation threshold of the command bodies that route on it (`as_flat()` among them; not every C++ command): flatness strictly above it flattens and runs the flat kernel, at or below it runs the deep form. Default `0.9`, band `[0.0, 1.0)`. |
 
 **`mode` and `flat_ratio_force_flattening` are different things.** `mode` is

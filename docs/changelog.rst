@@ -8,8 +8,213 @@ setting or report format changes incompatibly, MINOR when commands or
 settings are added, and PATCH for fixes only. Changes made since the latest
 release are listed under *Unreleased* until the next release takes them.
 
-Unreleased
-----------
+1.4.0 (2026-12-16)
+------------------
+
+**KLayout 0.30.9**
+
+- The reference is KLayout 0.30.9 again (it was 0.30.14 from 2026-11-29): the suite's ``klayout`` wheel is pinned to
+  0.30.9, the decks' CI uses the 0.30.9 binary, and every rule of the IHP SG13G2 and GF180MCU decks was compared
+  with the reference decks under KLayout 0.30.9, marker by marker, on full chips and on the decks' test layouts.
+  What still differs, and why, is listed in ``docs/KNOWN_DIFFERENCES.md``.
+- ``sized``: the straight-vertex band and ``with_internal_angle``'s perpendicular pair are KLayout 0.30.9's (the
+  0.30.13 behaviour followed on 2026-11-29 is gone).
+- ``first_edges`` / ``second_edges``: the first edge of a one-polygon pair (``width``, ``notch``) is the one
+  KLayout's box scanner reports first -- the polygon's stored edge order up to 100 edges, the scanner's own sweep
+  above; a two-layer pair keeps the receiver's edge first.
+- A comparison's edges (``width(..., filtering_option="!=")`` and the like) are top-cell answers in a hierarchical
+  report; edge ``in_`` / ``not_in`` read both operands merged, as KLayout does.
+
+**GPU**
+
+- ``settings.device`` defaults to ``"auto"`` (it was ``"cpu"``): a run uses the
+  machine's OpenCL GPU wherever the device lane is measured faster and the CPU
+  everywhere else, with the same answers either way. On a machine without a
+  usable OpenCL GPU an ``"auto"`` run is a CPU run, and says so at debug level
+  only. ``"gpu"`` still asks for the device and ``"cpu"`` keeps the host.
+- ``settings.gpu`` (default ``"auto"``, ``DAVINCI_GPU``, or the ``--gpu`` switch
+  of ``davinci.machine.add_resource_arguments``) now
+  also gates GPU execution: ``"off"`` opens no device library and keeps every
+  command on the host whatever the device word; ``"on"`` asks for the GPU.
+- ``run_setup()`` reports ``"auto"`` for an ``"auto"`` run (it reported the CPU).
+- The device lane's measurements are per engine build, and a new build no longer
+  waits for an explicit ``DAVINCI_OPENCL_RECALIBRATE=1``: the first automatic
+  run on a machine with an OpenCL GPU measures it once, in a child process (so
+  the run's own processes never open the driver to measure), under a lock in
+  the lane's cache folder; a measurement that leaves no evidence is not retried
+  for that build.
+- The processes of an automatic run share a card through its SLOTS: lock files
+  in the lane's cache folder, one per holder (as many as the machine has
+  processor threads), each held until its process exits with the holder's pid
+  inside; the card's memory (three quarters of it, ``max_gpu_memory_gb`` at
+  most) is divided among the live holders at each call, so a deck run's table
+  workers all use the card and together stay within its share. A process that
+  finds every slot held answers on the CPU and asks again at its next call.
+  (A run opened each device from one process at a time before.)
+- ``settings.device = "gpu"`` (or ``settings.gpu = "on"``) now FORCES the lane:
+  every eligible distance check and net join of the run goes to its fastest
+  exact device, whatever the measured costs predict, and a measured loss stops
+  nothing for it (the lane's report keeps the measured device and CPU seconds of
+  the last call); the memory budgets, the fork rule and the rejected (inexact)
+  devices still hold. ``"auto"`` keeps the measured payback in charge.
+- An automatic run holds a card through the route whose process pays the least
+  host memory unless a heavier route is at least 1.5x faster on the call (the
+  optimization curve): the CUDA route with the data on the card opens one
+  library, while the OpenCL route loads the loader, every installed vendor's
+  implementation (a CPU implementation brings its compiler) and the program's
+  just-in-time compiler, about 0.2 GiB.
+  ``DAVINCI_LANE_RUN_COSTS`` (tests) takes ``space/<route>=...`` entries that
+  set one route's cost lines apart.
+- The lane's pinned staging halves are 2 MiB (they were 8): a process holding
+  the card pins 18 MiB for both operations instead of 72, with the same
+  overlap of the host's work and the copies.
+- ``DAVINCI_COMMAND_PROFILE=1`` (diagnostic) makes every outermost routed
+  command log a ``[CMD]`` line -- its seconds and the device lane's counters it
+  moved -- and ``python -m testing.gpu_checks profile --deck DIR --design PATH``
+  runs a deck on a design per gpu switch and prints the per-command profile
+  with the lane's share. The line also carries the process's resident MiB
+  before and after the command and its resident high-water mark after it, and
+  the profile prints both per command, so a run's memory peak is attributed.
+- A deep command's resolve (a merge, union, labelled merge or sizing on a
+  hierarchical layer) logs a ``[FLAT]`` line when it copied rows into their
+  groups' frames -- rows in, copies out, the halo, the contact pairs and the
+  lattice rows it grouped on, seconds and resident memory -- so a run shows
+  where its hierarchy turned into placed copies, and how far.
+- The machine probe records each OpenCL device's launch facts: the largest
+  work-group, local memory, preferred and native int/long vector widths, and on
+  NVIDIA the compute capability and warp size. ``install.sh`` writes them to
+  ``machine-profile.json`` and measures the device lane once for the installed
+  build. The lane's one-group scan takes the widest work-group the device and
+  its local memory allow, and the lane's device description names the limits.
+- The machine probe records each CUDA device's compute capability, launch limits
+  (threads per block, shared memory per block, warp size) and unified memory:
+  whether its kernels read pageable host memory (HMM), managed memory and concurrent managed access. ``install.sh`` writes
+  them to ``machine-profile.json`` beside the OpenCL facts: they decide between
+  the CUDA compute route with unified memory and the one without.
+- An automatic run's net extraction goes to the device only where its device
+  path holds no more host memory (every layer's ring columns and touching pairs
+  for the whole extraction) than the host join (two layers at a time): at the
+  same speed a run may not hold more memory. Its admission is asked before any
+  of those columns is built. Explicit device runs are unchanged.
+- **Every distance check on the device lane.** Besides the one-layer ``space``
+  and ``isolated``, the lane now answers the two-layer ``separation``,
+  ``enclosing``, ``overlap`` and ``enclosed`` (flat, and the deep ``enclosed``
+  pass's large problems), a polygon's own ``width`` and ``notch``, and every
+  one-layer or two-layer check under ``props_eq`` / ``props_ne`` between
+  ``nets`` answers (a shield of the partner's own net hides nothing, as on the
+  CPU). The rows are the CPU kernels' byte for byte, order included: the host
+  re-derives every device row's marker with the CPU pair rules and checks its
+  nets, and recomputes a call on the CPU if one fails. ``lane_counters()``
+  counts ``two_layer_calls``, ``own_polygon_calls`` and ``net_check_calls``.
+  ``python -m testing.gpu_checks distance`` and ``nets`` time them against the
+  CPU kernels.
+- **``interacting`` on the device lane.** ``interacting`` / ``not_interacting``
+  (counted or not) between two merged polygon layers, of at least 16,384 rings
+  together, finds the ring pairs sharing a point with the net extraction's
+  device join -- every pair the device decides re-derived on the host with the
+  exact test -- and decides the polygon pairs from them (an outline meeting,
+  or a ring's first vertex inside an odd number of the other polygon's rings:
+  a polygon lying in another's hole is inside two), counted per receiver
+  polygon: the same polygons as on the CPU, holes included. An unmerged
+  (``raw``) layer, a coordinate past ±2\ :sup:`29` and a smaller selection
+  stay on the CPU, and a selection too small for the device sets no device up.
+  ``lane_counters()`` counts ``relation_calls`` and ``relation_pairs``;
+  ``DAVINCI_GPU_ROUTE`` ``relations`` names them.
+- **``not_outside`` / ``outside`` / ``overlapping`` on the device lane.** Between
+  two merged polygon layers the same join proposes the polygon pairs sharing a
+  point; only the receiver polygons in such a pair are decided, by the CPU's own
+  area test (the argument read whole), and every other polygon shares no area:
+  the same rows as on the CPU. ``inside`` / ``not_inside`` of a merged
+  rectilinear receiver take their candidates (the receiver polygons sharing
+  area with the argument) the same way. A run takes it only where the join holds
+  no more host memory than the area test (the optimization curve, named or not),
+  and refuses it before building anything otherwise; the area test holds no copy
+  of either layer, so that is rare. Tests and calibrations (an explicit lane)
+  take it wherever the lane admits it.
+- Every exact device path is taken by ``"auto"`` wherever the run's
+  measurements give the device the call, even where it is not faster.
+- The test suite and CI name the path they test: a ``--device=cpu`` run sets the
+  gpu switch ``"off"``, a ``--device=gpu`` run ``"on"``, and CI sets
+  ``DAVINCI_GPU=off`` for every job.
+- **Six compute routes.** The device lane reaches a device by one of four device
+  routes -- 1 OpenCL on a GPU, 2 CUDA (buffers in the card's memory), 3 CUDA
+  with unified memory (managed memory; only on a card that reads pageable host
+  memory), 5 OpenCL on a CPU device -- and the tandem (4: the CPU pipeline and the
+  device on one check at once); the native C++ kernels are route 6. Every route
+  answers the CPU kernels' rows. ``"auto"`` measures every route the machine
+  offers and takes, per operation, the fastest exact one; ``DAVINCI_GPU_ROUTE``
+  (``opencl``, ``cuda``, ``cuda-uvm``, ``tandem``, ``opencl-cpu``, ``cpu``)
+  narrows them, and the tandem runs only where it is named.
+- **The merges' device work.** ``clusters`` (a merge's touching boxes labelled
+  on the device, from 65,536 boxes) and ``union`` (a coalesced cluster of
+  rectangles unioned on its compressed grid on the device, answered where the
+  CPU's union is canonical: one ring, or one ring and one hole) run wherever the
+  process already holds the device lane (no device is opened for them), and
+  where ``DAVINCI_GPU_ROUTE`` names them (``merges`` for both). Both answer the
+  CPU's merge exactly. ``python -m testing.gpu_checks merges`` measures them.
+- **Density's window sums on the device.** Overlapping density windows (a
+  step a fraction of the size) are summed from cells on the device: in the
+  nets' lane program (OpenCL and CUDA) wherever the process already holds that
+  lane, as the merges' work, else by an installed math router
+  (``davinci.machine.math_router().install()``, OpenCL) where its calibration
+  picks a device for that many cells. The answer is the CPU scan's exactly
+  (integer cells, modulo-2\ :sup:`64` sums inside a bound the host proves); a
+  run with neither scans as before. ``_kernel.port_p6_routed_stats()`` counts
+  routed, device and declined scans.
+- **The build compiles the CUDA routes' kernels for the machine's cards.** Before
+  it compiles, the build looks for the CUDA toolkit's ``nvcc`` and the cards'
+  compute capabilities (``DAVINCI_NVCC``, ``DAVINCI_CUDA_ARCH``), then compiles
+  the lane's kernels -- the same OpenCL C source, through a prelude -- with
+  ``--fmad=false`` for each card's exact architecture and installs them beside
+  the extension; the package's ``cuda-routes.txt`` says what it built, or why
+  not. A machine without the toolkit or a card builds without the CUDA routes.
+- Route 3 (``cuda-uvm``, CUDA with unified memory) is a build decision of its own --
+  the second line of ``cuda-routes.txt``: built where a card has managed memory with
+  concurrent access and reads pageable host memory (HMM) and the driver exports
+  ``cuMemAdvise`` / ``cuMemPrefetchAsync``, else why not (``DAVINCI_CUDA_UVM``) -- and
+  places its memory: each form (``advised``, ``staged``; ``mapped`` and ``system``
+  only on ATS hardware unless named; ``DAVINCI_CUDA_UVM_FORM`` names one) is a device
+  the lane measures, with the same kernels and answers as route 2.
+- An automatic run keeps one route per card (a second route's context would cost
+  the process host memory for a noise-level gain): where one operation holds a
+  card, the other takes the same route unless another saves a third more; the
+  device lock is the card's, whatever route reaches it.
+- ``settings.max_gpu_memory_gb`` now bounds the device memory the lane holds (it
+  only shaped the resource report before); a process that holds its GPU alone
+  keeps up to an eighth of that room between calls (at most 4 GiB) instead of
+  256 MiB. The resource planner takes a card that only CUDA reaches.
+- ``settings.max_gpu_memory_gb`` takes its default from ``DAVINCI_MAX_GPU_MEMORY_GB``
+  (a positive number of GiB), so a scheduler that shares one GPU between jobs
+  gives each its share without a script edit; an assignment still wins, and a
+  value that is not a positive number is refused, naming the variable.
+- ``python -m testing.gpu_checks routes`` measures every route and prints the
+  lane's choice report; ``--route`` runs the GPU checks on one route.
+- An automatic run judges each device call against the CPU's real cost: each
+  operation (and each kind of distance check) learns a line from the run's own
+  host-answered calls, scaled as the calibration's prediction, and a device
+  call slower than it stops that path for the rest of the run. The relations
+  (``interacting`` / ``not_interacting`` on the device) are timed and stopped
+  the same way. The stops and the learned lines are shared by every table
+  worker of a deck run (one page mapped at load), so a device path that loses
+  stops on a whole chip.
+- A relation in a table worker whose card another process holds is declined
+  before it builds anything for the device (its polygon groups and an int32
+  copy of every vertex); it ran that work and was refused afterwards.
+
+**Run plan**
+
+- ``davinci.machine.plan_run(tables)`` plans a rule-deck run from the machine:
+  as many rule tables at once as the threads the process may use (its CPU
+  affinity within a cgroup's CPU quota), never more than its tables nor than
+  its memory holds at 256 MiB a table; the run's threads, shared by a deck's
+  table scheduler; the memory budget its tables' measured admission keeps their
+  peaks under (the memory the process may still use, within a cgroup limit,
+  less the reserve); the GPU, shared by the table workers; and any NPU,
+  reported only. Its ``[PLAN]`` line is what a deck run logs. The IHP SG13G2
+  and GF180MCU rule decks call it in their auto setup (``--auto``, their
+  default, which no switch turns off): the plan wins
+  over a ``--table_jobs``, ``--mp``, ``--max_threads`` or ``--max_memory_gb``
+  given, which the ``[PLAN]`` line names as overridden.
 
 **Build**
 
@@ -19,6 +224,18 @@ Unreleased
 - Every source compiles with ``-ffp-contract=off`` (before, only the core
   extension and the distance checks did), so a native build on a CPU with
   fused multiply-add computes what a generic build computes.
+- A tuned build, ``DAVINCI_TUNE=1`` (``install.sh --tune``; off by default),
+  reads the machine: the CPU ``-march=native`` stands for, by name (on a hybrid
+  CPU "native" also carries the core the compiler runs on), link-time
+  optimisation with GCC, its jobs per link from this machine's MEASURED LTO
+  memory (``install.sh --tune`` measures each tuned build's whole-program step
+  and jobs into ``~/.cache/davinci/machine/lto-memory.json`` and sizes the next
+  build from it and the memory available then; first build and plain builds:
+  every usable CPU; ``DAVINCI_LTO_JOBS=N`` decides, ``0`` switches it off), and
+  ``-fno-semantic-interposition -fno-plt -fno-math-errno`` with
+  ``-Wl,-O1 -Wl,-Bsymbolic-functions``. ``-ffp-contract=off`` and the distance
+  kernels' ``-fwrapv`` stay, so it must answer exactly as the default build; it
+  becomes the default only once measured faster.
 
 **Installer**
 
@@ -72,6 +289,179 @@ Unreleased
   coordinate bounds checks when converting edge pairs to polygons.
 - The photonics timings above cover 18 input-file and layer-pair cases
   across 16 named designs. Each case has equal weight in the averages.
+
+**Changed**
+
+- A union's cluster is split by what can share a point. The exact boolean
+  clusters its items by touching boxes, and in a union of two merged operands
+  a box is a poor witness: a power mesh's box covers every fill square of its
+  metal, so on basilisk's Metal1 the mesh (16.9 M vertices) and all 545,992
+  squares were one cluster and one single-threaded Clipper2 call of 51 s with
+  29 threads idle, though no square touches drawn metal. Now each A polygon of
+  such a cluster is paired with the B polygons an edge of it reaches or that
+  lie inside it, the pairs are joined into groups, and each group is a task:
+  a group of one side is copied as it stands, a mixed one is one Clipper2
+  call over that group alone. The answer is unchanged: polygons of different
+  groups share no point, so the cluster's union is its groups' unions.
+- A join whose two operands hold their merged regions reads their union as its
+  merged view when one holds at most 1/8 of the other's polygons (it was
+  1/64). The IHP metal fill rules' ``metal_drw.join(metal_filler)`` -- the
+  drawn metal and the fill merged once in the parent of the table workers --
+  merged 10.8 M rows on basilisk's Metal1 for the view (48 s, +7 GiB at the
+  worker's peak) because the share refused the pair (0.053); now the union,
+  its clusters split as above, copies every polygon of both that touches
+  nothing of the other. A join whose operands are not both held still merges
+  its rows when a command first reads them.
+- A shrink (``sized`` by a negative offset) of a merged layer holding more
+  than 262,144 polygons is answered in batches of that many polygons. A
+  shrink's work is per polygon -- each polygon's answer lies inside it, apart
+  from every other's -- so the batches give the same rows, with the transient
+  memory of one batch instead of the whole layer's (about 1 KB per polygon:
+  the swept rings, their owners, the per-polygon unions). On basilisk's
+  Metal1 (10.3 M merged polygons) the wide-line opening's first step,
+  ``metal1_drw.sized(-0.15)``, held 9.5 GiB above its answer at the peak,
+  which was the metal1 table's peak.
+- The deep net extraction reads each layer's copies on demand: the C++ join
+  (``net_components``) takes a callable per layer with the layer's ring count
+  known upfront, calls it just before the layer's first join and drops what it
+  answered after the layer's last, so a chain stack holds two or three layers'
+  copies at a time instead of every layer's. The copies of the 26 layers of the
+  IHP deck's stack on basilisk (217 M rings, 10.9 GiB) were expanded together
+  before the first join and held through all 52; the labels are the same.
+- ``Layout.extent`` is the reference's ``extent``: the chosen top cell's box
+  over every layer and text of the file, read or not, built by PROBING --
+  from the per-cell boxes the open takes while it walks the file (a GDS
+  boundary's points, a path's outline box, an OASIS record's box over its
+  repetition, a text's point), carried up the placements by the reference's
+  own rules: a path bounded with square ends even when round, a placement
+  off the quarter turn or magnified carrying each layer's box by its four
+  rounded corners, the displacement and an array's lattice added after. No
+  layer is read and no read moves it; asking costs a walk of the cells
+  (milliseconds on the largest corpus chips). It equals KLayout 0.30.9's
+  top-cell box on all 480 full chips and the 364 deck test-layout tops of the
+  release test set. ``file_extent`` is the same box (its 1.3.x name). The
+  decks' density and antenna chip rectangle -- ``CHIP = extent.sized(0.0)``
+  where the reference has it -- is this box (on IHP rdiv the chip box began
+  at (0,0) instead of (14.024,3.798) when it was the layers read).
+- The deep net extraction drops a layer's box tree after the last join that
+  searches the layer; a layer that only asks the joins that follow keeps its
+  vertex offsets and edge indexes (about 12 B a ring instead of 54). The IHP
+  deck's 70.9 M contacts on basilisk are searched by their self join alone and
+  then ask eight more joins: 3.8 GB less from the second join on.
+- A layer that asks every cross join it has gets its box tree for its self
+  join alone, and that self join runs where the fewest bytes of other layers
+  are live: before its first cross join, between two of them, or after the
+  last. The IHP antenna deck's contacts on basilisk had their tree (3.8 GB)
+  built first, beside the poly and gate trees searched later and all three
+  layers' copies; last, the extraction's peak falls from 17.4 to 14.4 GB on
+  that stack. In the deck's full connectivity the same contacts meet metal1
+  last, which lives on into the via1 join, so there the self join stays first.
+- The deep net extraction's box tree is built from one copy of a layer's
+  ring boxes: the boxes become the leaf boxes and are permuted in place, so
+  the build no longer holds them twice (32 B a ring more). The IHP deck's
+  70.9 M contacts on basilisk build their tree 2.3 GB lighter, metal1 1.2 GB.
+- The per-net totals (``antenna_check``, ``evaluate_nets``) read a layer's
+  plain columns where they lie: the sweep copied every wide coordinate, the
+  sizes and the labels before measuring (the IHP antenna deck's diode totals
+  on basilisk, 41 M rings with int64 coordinates, held 3.3 GB of copies in a
+  5 GB transient; the contacts' totals 1.1 GB).
+- A deep layer's flat copies are expanded as int32 coordinates when its
+  stored rows fit int32: the placement tree writes the copies at the width it
+  reads the rows at, so a derived layer (its columns int64) was expanded into
+  int64 copies, 16 B a vertex where the read layers' copies take 8 (the IHP
+  antenna deck's diode layer on basilisk, 165 M vertices: 2.6 GB, now 1.3).
+  Rows that fit do not make every placed copy fit: the tree refuses a
+  projection past int32 before it writes anything (the report writer's
+  projection now refuses it too, as the layer expansion always did), and the
+  rows are expanded wide again.
+- The stored row kept for each flat copy of a deep layer (what tells a torn
+  row from a whole one at the next extension) is kept as int32 where the rows
+  fit, 4 bytes a copy instead of 8: the IHP antenna deck's stack on basilisk
+  keeps 275 M copies' rows, 2.1 GB as int64, for the whole life of its
+  extraction record.
+- The deep net extraction's box tree keeps an int32 layer's ring boxes as
+  16-byte boxes (32 before): the leaves of the IHP deck's 70.9 M contacts on
+  basilisk weigh 1.1 GB instead of 2.3 while their tree stands, metal1's
+  0.6 GB instead of 1.2.
+- A layer swept for its per-net totals (``antenna_check``, ``evaluate_nets``
+  on a deep stack) is read once and not kept expanded: the IHP antenna deck's
+  first two checks left the contacts, the gate and the field poly expanded
+  (5.5 GB on basilisk) until the first extension dropped them, read by
+  nothing in between.
+- The CPU calibration's isolated helper is given room for its image and its
+  OpenMP team's stacks besides the measurement's bytes (as the math router's
+  helper is): with the bytes alone a 48-thread team outgrew the ceiling, libgomp
+  ended the helper on every run (``libgomp: Thread creation failed: Resource
+  temporarily unavailable`` in every deck run's log, before the ``[PLAN]`` line)
+  and the host calibration was skipped. The helper's threads also share one
+  malloc arena (glibc reserves 64 MiB of address space per thread's arena,
+  which the ceiling counts). The measurement itself is unchanged.
+- The merged regions a read keeps beside the one it reads last are bounded by
+  a share of the process's memory box -- the tightest of the machine's
+  physical memory, the cgroup's limit and ``settings.max_memory_gb`` (a deck's
+  table runner sets it to a worker's room), over 8 -- read at each build. It
+  was a fixed 2 GiB, which basilisk's Metal1 region (about 2.2 GB) exceeded by
+  itself: it went as soon as another read's region was recorded and was merged
+  again by the next command that needed it, in every table worker. A region
+  the parent process built before a deck's table workers were forked is never
+  released by a worker: its pages are the parent's, copy-on-write, so the
+  release freed nothing and the worker merged the same rows again.
+- The reads no longer keep a running box of what was read (it was
+  ``Layout.extent`` for part of the cycle; the extent is now the reference's,
+  above). A box carried past 64 bits by a magnified placement is refused
+  with ``OverflowError``; one past 32 bits is answered as a 64-bit box.
+- ``output(notes=<callable>)`` is refused (``TypeError``): a marker's text is
+  no longer made by Python code per row. Write the line with the new
+  ``notes_format=`` keyword (``Layer.output``, ``Report.add_output``): a
+  printf-style line, ``"width %(distance).3f um at (%(left).3f,
+  %(bottom).3f)"``, whose placeholders name a property column of the layer,
+  ``row``, or a measure of the row in microns (``left``, ``bottom``,
+  ``right``, ``top``; ``area`` on polygons, ``length`` on edges,
+  ``distance`` on edge pairs), filled in C++. ``notes="name"`` still names a
+  string property column.
+- An expression binds engine data only (``evaluate``, ``selected_if``,
+  ``split_if``, ``davinci.expressions.Program.run``): every value a program
+  may name is admitted once as a native column before it binds, and a
+  context's properties and measures must be the engine's own (a
+  ``davinci.props.Props`` store; a layer's measures or a dict). A
+  ``Deferred`` context value, another property store or mapping, or another
+  context object is refused (``TypeError``), and a value that cannot be
+  converted is refused even when the program does not name it.
+- A column the engine casts to int64 or uint32 -- cell, owner and variant
+  ids, ring sizes, row indexes, coordinates -- is checked in the same native
+  pass: a value the type cannot hold (an unsigned 64 bit value past int64; a
+  negative value, or one past 2**32 - 1, for uint32) raises
+  ``OverflowError`` naming the column (``"owner holds a value outside
+  uint32"``). It was wrapped silently, as NumPy's ``astype`` wraps.
+
+**Fixes**
+
+- ``sized``: a growth of a polygon with a sloped edge is KLayout 0.30.9's
+  exactly. Its contours are sized as the reference sizes them (its contour
+  algorithm, operation for operation: the 45-degree-preserving normals, the
+  straight band, the mode's corner run-on, a constructed point rounded half
+  away from zero), each polygon's sized contours are merged on their own and
+  the polygons' answers merged together, as the reference's sizing filter
+  does. The 36 sloped growths of the strict growth test that missed the
+  reference by 1 to 626 dbu^2 are its answers now; rectilinear polygons and
+  shrinks are sized as before.
+- Labels read under a chosen top cell (``Layout(..., top_cell=...)``): a
+  label in a cell that top never places has no image under it, as a polygon
+  in such a cell is never read. Placing them stopped with an internal error
+  ("flatten: content cell never reached by the composition") before.
+- A layout kept open no longer holds a file descriptor: the reader closes it once
+  the file is mapped (the mapping holds the file). A process holding a few hundred
+  layouts reached the default limit of 1,024 descriptors ("Too many open files").
+- A run that keeps every command on the host (``settings.device = "cpu"`` or
+  ``settings.gpu = "off"``) sets no device lane up for any caller, the direct callers
+  of the lane's admission included; a lane configured explicitly is still used.
+
+**Tests**
+
+- A test run leaves no byte code in the checkout (``PYTHONPYCACHEPREFIX`` for every
+  interpreter it starts; the conftest's own cache entry removed at the end), and the
+  scaling guards all time through the shared helper (two absolute wall-time bounds
+  kept beside their guards).
 
 1.3.1 (2026-11-19)
 ------------------

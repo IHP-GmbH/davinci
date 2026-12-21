@@ -132,7 +132,7 @@ layer, the ratio and what to do instead — rather than answering approximately.
 
 **Follow a command to its kernel.** Start with `_cppops.ROUTED_COMMANDS` and
 `_port_routes` in the Python package to find the adapter. Follow its call
-through `_kernel.pyx` or the included binding to the C++ body under
+through `_kernel.pyx`, its `_kernel_<part>.pyx` parts or the `.pxi` binding they include, to the C++ body under
 `src/kernel`. The route counters in `davinci.cpproute` report which commands
 ran. Check a changed kernel against the previous answer on the same fixtures.
 

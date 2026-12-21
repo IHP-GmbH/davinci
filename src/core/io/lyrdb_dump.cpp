@@ -8,7 +8,8 @@
  * (at your option) any later version.
  */
 
-#include "io/lyrdb_dump.hpp"
+#include "io/report_dispatch.hpp"
+#include "io/lyrdb_format_probe.hpp"
 
 #include "common/log.hpp"
 #include "common/region_failure.hpp"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <omp.h>
 #include <stdexcept>
 #include <string>
@@ -33,6 +35,8 @@
 namespace davinci::io {
 
 namespace {
+
+using detail::append_micron;
 
 struct FileCloser {
     void operator()(std::FILE* fp) const noexcept { if (fp) std::fclose(fp); }
@@ -168,106 +172,6 @@ void append_item_notes(std::string& out, const ItemNotes& notes, size_t k,
     int digits = 0;
     for (int64_t reach = 1; digits < 18 && reach / 10 < dbu; reach *= 10) ++digits;
     return digits;
-}
-
-// Format a database-unit coordinate as microns WITHOUT floating point. dbu is
-// an integer, so quotient and remainder are exact and the decimal expansion is
-// just those two printed side by side -- no rounding, and no float anywhere
-// near a coordinate on its way into a report (R1). `compact` drops fractional
-// trailing zeros but never a significant digit, producing the same rational.
-//
-// WRITTEN BACKWARDS INTO A STACK BUFFER, then appended once. Three things
-// that cost more than the arithmetic are gone:
-//
-//   std::to_string built and destroyed a std::string for the whole part of
-//   every coordinate -- two per vertex, and a polygon report holds millions.
-//
-//   The fractional loop recomputed 10^scale with an inner multiply loop for
-//   each digit, so a dbu of 1000 multiplied to reach a power it had just
-//   passed. Dividing by ten as it walks right to left needs none of them.
-//
-//   Every character went in through push_back, a capacity check apiece. One
-//   append per coordinate replaces up to twenty-two of them.
-//
-// The magnitude is taken in UNSIGNED, so the most negative int64 negates
-// without the undefined behaviour that -value would have had.
-void append_micron(std::string& out, int64_t value, int64_t dbu, int digits,
-                   bool compact = false) {
-    const uint64_t magnitude = value < 0
-        ? (~static_cast<uint64_t>(value) + 1u)
-        : static_cast<uint64_t>(value);
-    const uint64_t unit = static_cast<uint64_t>(dbu);
-
-    // 20 digits of whole part, a point, 18 of fraction (the most a dbu that
-    // fits int64 can ask for) and a sign -- 40. 48 leaves the check to the
-    // reader rather than to the run.
-    char buffer[48];
-    char* const end = buffer + sizeof(buffer);
-    char* value_end = end;
-    char* p = end;
-
-    if (digits > 0) {
-        // THE REMAINDER IS A FRACTION OF ONE DATABASE UNIT, NOT A DECIMAL ONE.
-        // At dbu 0.005 there are 200 units to the micron, so a remainder of
-        // 186 means 186/200 = .930, not .186. Peeling decimal digits off the
-        // remainder directly is only correct when the unit IS a power of ten,
-        // which is why a corpus that is almost entirely dbu 0.001 hid this:
-        // 5186 units printed as -25.186 where the layout says -25.93.
-        //
-        // Long division instead, one digit at a time and left to right, so it
-        // stays exact and stays integer (R1). The digits are written forward
-        // into the space reserved for them; everything else still builds
-        // backwards from the end of the buffer.
-        p = end - digits;
-        char* digit = p;
-        uint64_t remainder = magnitude % unit;
-        for (int i = 0; i < digits; ++i) {
-            remainder *= 10u;
-            *digit++ = static_cast<char>('0' + remainder / unit);
-            remainder %= unit;
-        }
-        if (compact) {
-            while (value_end > p && value_end[-1] == '0') --value_end;
-            if (value_end == p) p = value_end = end;
-        }
-        if (!compact || value_end != p) *--p = '.';
-    }
-    uint64_t whole = magnitude / unit;
-    do {
-        *--p = static_cast<char>('0' + whole % 10u);
-        whole /= 10u;
-    } while (whole != 0u);
-    if (value < 0) *--p = '-';
-
-    out.append(p, static_cast<size_t>(value_end - p));
-}
-
-// One representative four-edge marker for the adaptive formatter probe.
-// It deliberately uses the production XML escaper and integer coordinate
-// formatter; only the geometry source is synthetic and bounded.
-void append_probe_item(std::string& out, size_t row) {
-    out += "  <item>\n   <tags/>\n   <category>calibration</category>\n"
-           "   <cell>CALIBRATION</cell>\n   <visited>false</visited>\n"
-           "   <multiplicity>1</multiplicity>\n   <comment/>\n"
-           "   <image/>\n   <values>\n    <value>polygon: (";
-    const int64_t x = static_cast<int64_t>(row % 4096u) * 97;
-    const int64_t y = static_cast<int64_t>(row / 4096u) * 89;
-    append_micron(out, x, 1000, 3, true);
-    out += ',';
-    append_micron(out, y, 1000, 3, true);
-    out += ';';
-    append_micron(out, x, 1000, 3, true);
-    out += ',';
-    append_micron(out, y + 311, 1000, 3, true);
-    out += ';';
-    append_micron(out, x + 503, 1000, 3, true);
-    out += ',';
-    append_micron(out, y + 311, 1000, 3, true);
-    out += ';';
-    append_micron(out, x + 503, 1000, 3, true);
-    out += ',';
-    append_micron(out, y, 1000, 3, true);
-    out += ")</value>\n   </values>\n  </item>\n";
 }
 
 // Print a magnification or angle without trailing zeros: 1, 0.9, 315.
@@ -813,35 +717,7 @@ void append_doctype(
 } // namespace
 
 LyrdbFormatProbeResult lyrdb_format_probe(int threads, size_t items) {
-    if (threads < 1 || items < 1 || items > (size_t(1) << 20)) {
-        throw std::invalid_argument(
-            "lyrdb formatter probe needs positive threads and 1..2^20 items");
-    }
-    const size_t target = static_cast<size_t>(threads) * 8u;
-    const size_t chunk = std::max<size_t>(256u,
-        (items + target - 1u) / target);
-    const size_t chunks = (items + chunk - 1u) / chunk;
-    std::vector<std::string> formatted(chunks);
-    const int64_t count = static_cast<int64_t>(chunks);
-    const auto started = std::chrono::steady_clock::now();
-    common::RegionFailure failure;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(count > 1)
-    for (int64_t c = 0; c < count; ++c) {
-        failure.guard([&] {
-            const size_t begin = static_cast<size_t>(c) * chunk;
-            const size_t stop = std::min(begin + chunk, items);
-            std::string& out = formatted[static_cast<size_t>(c)];
-            out.reserve((stop - begin) * 256u);
-            for (size_t row = begin; row < stop; ++row) {
-                append_probe_item(out, row);
-            }
-        });
-    }
-    failure.rethrow();
-    uint64_t bytes = 0;
-    for (const std::string& part : formatted) bytes += part.size();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now() - started).count();
+    const auto [elapsed, bytes] = detail::measure_lyrdb_format(threads, items);
     return {elapsed, bytes};
 }
 
@@ -1778,5 +1654,139 @@ size_t LyrdbReport::save(const hierarchy::LayoutDatabase& database,
               (design != nullptr ? ", hierarchical" : ", no placements") + ")");
     return m_total;
 }
+
+namespace report_input {
+
+using hierarchy::ColumnKind;
+using hierarchy::projection::ProjectedColumns;
+using hierarchy::projection::Options;
+
+hierarchy::CellId first_top(const hierarchy::LayoutDatabase& db) {
+    const auto& tops = db.top_cells();
+    if (tops.empty())
+        throw std::runtime_error("generated edge pairs need a settled top cell to be attributed to");
+    const auto& cells = db.cells();
+    const auto& name = cells.at(tops.front()).name;
+    const auto first = std::find_if(cells.begin(), cells.begin() + tops.front(),
+                                    [&](const auto& cell) { return cell.name == name; });
+    return static_cast<hierarchy::CellId>(first - cells.begin());
+}
+
+static CheckedView contiguous(const TypedSpan& column) {
+    auto view = column.view(column.kind(), column.width(), 0, column.length());
+    if (view.length > 1 && view.stride != 1)
+        throw std::invalid_argument("column is not contiguous");
+    return view;
+}
+
+ProjectedColumns project(const hierarchy::PlacementTree& tree, const std::vector<TypedSpan>& columns,
+                         int threads, const Options& options) {
+    const auto x = contiguous(columns.at(0)), y = contiguous(columns.at(1));
+    const auto start = contiguous(columns.at(2)), size = contiguous(columns.at(3));
+    const auto owner = contiguous(columns.at(4));
+    if (start.length != size.length || size.length != owner.length)
+        throw std::invalid_argument("expand: start, size and owner need one entry per ring");
+    if (x.length != y.length)
+        throw std::invalid_argument("expand: x and y hold " + std::to_string(x.length) +
+                                    " and " + std::to_string(y.length) + " vertices");
+    if ((x.kind != ColumnKind::Int32 && x.kind != ColumnKind::Int64) || x.kind != y.kind ||
+        start.kind != ColumnKind::Int64 || size.kind != ColumnKind::Int64 || owner.kind != ColumnKind::UInt32)
+        throw std::invalid_argument("invalid placement column type");
+    const hierarchy::FrameInput input{x.data, y.data, static_cast<const int64_t*>(start.data),
+        static_cast<const int64_t*>(size.data), static_cast<const uint32_t*>(owner.data), x.length, size.length};
+    return hierarchy::projection::project_rows(tree, input, x.kind == ColumnKind::Int32,
+                                               nullptr, nullptr, threads, options, false);
+}
+
+Batch::Batch(OutputKind kind, const std::vector<TypedSpan>& columns) : kind_(kind) {
+    const bool pair = kind == OutputKind::EdgePair;
+    if (columns.size() != (pair ? 10 : 5))
+        throw std::invalid_argument("invalid report column count");
+    fields_.reserve(columns.size());
+    std::transform(columns.begin(), columns.end(), std::back_inserter(fields_), contiguous);
+    if (fields_[0].kind != ColumnKind::UInt32)
+        throw std::invalid_argument("invalid report cell column");
+}
+
+bool Batch::lengths_valid() const noexcept {
+    if (kind_ == OutputKind::Polygon)
+        return fields_[1].length == size() + 1 && fields_[1].kind == ColumnKind::UInt64 &&
+               fields_[2].kind == ColumnKind::UInt64;
+    const auto end = kind_ == OutputKind::EdgePair ? fields_.end() - 1 : fields_.end();
+    return std::all_of(fields_.begin() + 1, end, [&](const auto& v) { return v.length == size(); });
+}
+
+bool Batch::flags_valid() const noexcept {
+    return kind_ != OutputKind::EdgePair || (fields_[9].length == size() && fields_[9].kind == ColumnKind::UInt8);
+}
+
+bool Batch::coordinate_type_valid() const noexcept {
+    const bool polygon = kind_ == OutputKind::Polygon;
+    const auto begin = fields_.begin() + (polygon ? 3 : 1);
+    const auto end = fields_.end() - (kind_ == OutputKind::EdgePair ? 1 : 0);
+    return (begin->kind == ColumnKind::Int32 || begin->kind == ColumnKind::Int64) &&
+           std::all_of(begin, end, [&](const auto& v) { return v.kind == begin->kind; });
+}
+
+// The offsets a polygon batch reads must stay inside what they index. The maximum of each
+// offset column settles the common case; only when it fails is the exact test run: the ring
+// range of every non-empty polygon must end inside the ring table, and the vertex range of
+// every ring such a polygon references must end inside both coordinate columns.
+void Batch::check_polygon_offsets() const {
+    const auto& ring_off = fields_[1];
+    const auto& vert_off = fields_[2];
+    if (vert_off.length == 0) throw std::out_of_range("Out of bounds on buffer access (axis 0)");
+    const auto* rings = static_cast<const uint64_t*>(ring_off.data);
+    const auto* verts = static_cast<const uint64_t*>(vert_off.data);
+    const uint64_t ring_count = vert_off.length - 1;
+    const uint64_t vertex_count = std::min(fields_[3].length, fields_[4].length);
+    if (*std::max_element(rings, rings + ring_off.length) <= ring_count &&
+        *std::max_element(verts, verts + vert_off.length) <= vertex_count)
+        return;
+    const size_t polygons = size();
+    const auto non_empty = [&](size_t p) { return rings[p] < rings[p + 1]; };
+    for (size_t p = 0; p < polygons; ++p)
+        if (non_empty(p) && rings[p + 1] > ring_count)
+            throw std::invalid_argument("ring_off points past the rings described by vert_off");
+    std::vector<int64_t> referenced(ring_count + 1, 0);
+    for (size_t p = 0; p < polygons; ++p) {
+        if (!non_empty(p)) continue;
+        ++referenced[rings[p]];
+        --referenced[rings[p + 1]];
+    }
+    std::partial_sum(referenced.begin(), referenced.end(), referenced.begin());
+    for (uint64_t r = 0; r < ring_count; ++r)
+        if (referenced[r] > 0 && verts[r] < verts[r + 1] && verts[r + 1] > vertex_count)
+            throw std::invalid_argument("vert_off points past the xs/ys vertices");
+}
+
+size_t Batch::write(LyrdbReport& report, const hierarchy::LayoutDatabase& db,
+                    const std::string& category, const std::string& description, const ItemNotes& notes) const {
+    const auto* cells = static_cast<const uint32_t*>(fields_[0].data);
+    const auto p = [&](size_t i) { return fields_[i].data; };
+    if (kind_ == OutputKind::Polygon) {
+        // A closed report answers with its own refusal before any offset is read.
+        if (fields_[2].length == 0 || !report.saved()) check_polygon_offsets();
+        return report.add_output_arrays(db, category, description, cells,
+            static_cast<const uint64_t*>(p(1)), static_cast<const uint64_t*>(p(2)),
+            p(3), p(4), fields_[3].kind == ColumnKind::Int64, size(), notes);
+    }
+    const bool wide = fields_[1].kind == ColumnKind::Int64;
+    if (kind_ == OutputKind::Edge)
+        return report.add_output_edges(db, category, description, cells, p(1), p(2), p(3), p(4), wide, size(), notes);
+    return report.add_output_edge_pairs(db, category, description, cells, p(1), p(2), p(3), p(4),
+        p(5), p(6), p(7), p(8), static_cast<const uint8_t*>(p(9)), wide, size(), notes);
+}
+
+Route route(OutputKind kind, bool generated) noexcept {
+    switch (kind) {
+        case OutputKind::Polygon: return generated ? Route::Polygons : Route::Stored;
+        case OutputKind::Edge: return generated ? Route::Edges : Route::Stored;
+        case OutputKind::EdgePair: return Route::Pairs;
+    }
+    return Route::Stored;
+}
+
+} // namespace report_input
 
 } // namespace davinci::io

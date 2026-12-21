@@ -27,8 +27,6 @@ Answers are compared as flattened geometry: NOT both ways must be empty
 (exact, no tolerance).
 """
 
-import time
-
 import klayout.db as db
 import numpy as np
 import pytest
@@ -369,43 +367,6 @@ def test_reference_points_on_magnified_turned_plans_answer_within_a_dbu(tmp_path
         assert surplus.interacting(surplus.sized(-1)).is_empty()
 
 
-def _comb(tmp_path, teeth):
-    """One spine with `teeth` long bars across it: a single touching group with many long edges."""
-    shapes = g.boundary(1, 0, [(0, 0), (0, teeth * 400), (100, teeth * 400), (100, 0)])
-    for i in range(teeth):
-        shapes += g.boundary(1, 0, [(0, i * 400), (0, i * 400 + 200), (20000, i * 400 + 200), (20000, i * 400)])
-    path = tmp_path / f"comb_{teeth}.gds"
-    path.write_bytes(g.library(g.structure("TOP", shapes)))
-    return path, davinci.Layout(str(path), top_cell="TOP").read_layer(1, 0)
-
-
-def test_smoothing_a_long_edged_group_scales_with_its_size(tmp_path):
-    """N vs 10N teeth: the vertex re-insertion after the union reads each edge's own line, not every vertex.
-
-    The union of one touching group can hide straight joints; the vertices that
-    lie on its output edges are put back. Indexed both ways, a long horizontal
-    edge reads the vertices on its own line only, where one x-ordered scan read
-    all of them (O(edges x vertices)). The answer is exact against KLayout deep.
-    """
-    path, small = _comb(tmp_path, 150)
-    _, large = _comb(tmp_path, 1500)
-    small.smoothed(0.005)
-    start = time.perf_counter()
-    answer = small.smoothed(0.005)
-    t_small = time.perf_counter() - start
-    start = time.perf_counter()
-    large.smoothed(0.005)
-    t_large = time.perf_counter() - start
-    assert t_large < 40 * t_small + 1.0, (t_small, t_large)
-    layout = db.Layout()
-    layout.read(str(path))
-    store = db.DeepShapeStore()
-    want = _region(kl_snapshot(db.Region(layout.top_cell().begin_shapes_rec(layout.layer(1, 0)), store)
-                               .smoothed(5, False)))
-    del store
-    _assert_same_geometry(_region(snapshot(answer, properties=False)), want)
-
-
 def _deep_moved(path, dx, dy):
     """KLayout deep's move of the hierarchical file, flattened."""
     layout = db.Layout()
@@ -587,26 +548,13 @@ def _array_layout(tmp_path, columns, huge=False):
     return path, davinci.Layout(str(path), top_cell="TOP").read_layer(1, 0)
 
 
-def _certify_seconds(layer):
-    start = time.perf_counter()
-    assert cell_frame_rows(layer) is not None
-    return time.perf_counter() - start
-
-
-def test_certificate_scales_with_the_images(tmp_path):
-    """N vs 10N images: the joins are box-tree searches, not all pairs (a generous factor)."""
-    _, small = _array_layout(tmp_path, 50)
-    _, large = _array_layout(tmp_path, 500)
-    t_small, t_large = _certify_seconds(small), _certify_seconds(large)
-    assert t_large < 40 * t_small + 0.5, (t_small, t_large)
-
-
 def test_a_huge_ring_among_many_images(tmp_path, monkeypatch):
-    """One 8,000-vertex ring beside 400 bent images: certified, exact, and bounded in time."""
+    """One 8,000-vertex ring beside 400 bent images: certified and exact.
+
+    Its time bound is held by testing/performance/scaling/test_wave_c_cell_frames_scaling.py.
+    """
     path, layer = _array_layout(tmp_path, 100, huge=True)
-    start = time.perf_counter()
     assert cell_frame_rows(layer) is not None
-    assert time.perf_counter() - start < 20.0
     _top_frame_forbidden(monkeypatch)
     for command, args in (("extents", ()), ("non_rectangles", ())):
         _assert_same_geometry(_region(snapshot(getattr(layer, command)(*args), properties=False)),

@@ -52,22 +52,22 @@ from _flatoracle import PairConversionOracle
 # two pieces touching at one vertex merge into one polygon here as they
 # do on the reference, and a ring of them closes around its hole, so
 # the stored answers apply directly -- retired in
-# ``_flatdivergence.RETIRED``.
+# ``_flatdivergence.RETIRED``. So is the ROUNDING case layer_262_0 (07 Dec
+# 2026): the merge rounds and snaps a crossing as KLayout's edge processor
+# does (decision 309, geometry/merge_snap.hpp) and answers its area exactly.
 ADJUDICATED = {
     "layer_222_0": {"count": 54, "area_dbu2": 24236296,        # bow-tie
                     "bbox": [-50, -50, 206050, 8050]},
-    "layer_262_0": {"count": 10, "area_dbu2": 9509809},        # rounding
     "layer_266_0": {"count": 8, "area_dbu2": 4523000},         # rounding
 }
 
 # ON THE C++ ROUTE the command's rows are merged by the C++ core, not
 # release 1.2.0's Python union (the adjudicated numbers above), and that
 # merge answers the reference's own numbers on the bow-tie (layer_222_0:
-# 54 / 24,237,512 dbu^2) and on layer_266_0 (4,522,500 dbu^2); only
-# layer_262_0 still lands 300 dbu^2 from it, the same number the 1.2.0
-# union answered.
-ADJUDICATED_ON_CPP = {k: v for k, v in ADJUDICATED.items()
-                      if k == "layer_262_0"}
+# 54 / 24,237,512 dbu^2), on layer_266_0 (4,522,500 dbu^2) and on
+# layer_262_0 (9,509,509 dbu^2, since decision 309; the 1.2.0 union landed
+# 300 dbu^2 from it). Nothing is held to its own number.
+ADJUDICATED_ON_CPP = {}
 
 CHECK = PairConversionOracle(
     "polygons",

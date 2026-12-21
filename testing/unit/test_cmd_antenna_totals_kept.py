@@ -252,16 +252,16 @@ def test_an_area_program_never_measures_a_secondary_perimeter(
 
 
 def test_net_totals_without_perimeter_keeps_the_area():
-    """``net_totals(perimeter=False)``: the same areas, zero perimeters (the native
-    measure, ``_port_p5_cmds.net_totals`` on host columns)."""
-    from davinci import _port_p5_cmds as P5
+    """The net totals without perimeter: the same areas, zero perimeters (the native
+    measure, ``_kernel.port_p5_net_geometry`` on host columns)."""
+    from davinci import _kernel
 
     x = np.array([0, 10, 10, 0, 20, 23, 21], dtype=np.int32)
     y = np.array([0, 0, 10, 10, 0, 0, 7], dtype=np.int32)
     sizes = np.array([4, 3], dtype=np.int64)
     net = np.array([1, 0], dtype=np.int64)
-    full = P5.net_totals(x, y, sizes, net, 3, "t")
-    lean = P5.net_totals(x, y, sizes, net, 3, "t", perimeter=False)
+    full = _kernel.port_p5_net_geometry(x, y, sizes, net, 3, True, geometry=False)[2:]
+    lean = _kernel.port_p5_net_geometry(x, y, sizes, net, 3, False, geometry=False)[2:]
     assert np.asarray(full[0]).tolist() == np.asarray(lean[0]).tolist()
     assert int(np.asarray(full[1]).sum()) > 0
     assert int(np.abs(np.asarray(lean[1])).sum()) == 0

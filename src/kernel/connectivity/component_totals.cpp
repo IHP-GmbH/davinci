@@ -16,14 +16,15 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "connectivity/component_totals.hpp"
+#include "connectivity/component_columns.hpp"
 
 #include "api/polygon_set.hpp"
 #include "bridge/box_grid.hpp"
 #include "bridge/exact.hpp"
 #include "bridge/rings.hpp"
 #include "geometry/reference_perimeter.hpp"
-#include "port/p5/graph.hpp"
+#include "port/p5/graph_columns.hpp"
+#include "port/p5/stack_columns.hpp"
 
 #include <omp.h>
 
@@ -34,6 +35,7 @@
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1045,6 +1047,148 @@ void merged_totals_strips(bool reset, uint64_t* out) {
 std::pair<uint64_t, uint64_t> component_totals_batches(bool reset) {
     if (reset) return {totals_batches.exchange(0), totals_batch_peak.exchange(0)};
     return {totals_batches.load(), totals_batch_peak.load()};
+}
+
+namespace {
+// Plain int64 words -- native order, signed, contiguous, aligned: what an engine's own NumPy
+// int64 column is. A borrowing call reads them where they lie.
+bool plain_words(const ComponentColumns::Column& c) noexcept {
+    return c.count > 0 && !c.swapped && !c.is_unsigned && c.width == sizeof(int64_t) &&
+           c.stride == static_cast<std::ptrdiff_t>(sizeof(int64_t)) &&
+           reinterpret_cast<std::uintptr_t>(c.data) % alignof(int64_t) == 0;
+}
+}  // namespace
+
+ComponentColumns::Result ComponentColumns::coordinates(Column x, Column y, bool narrow, bool borrow) {
+    const size_t width = narrow ? 4 : 8;
+    // A wide column is snapshotted so the range checked is the range read; a borrowing call's
+    // plain words cannot change before the kernel reads them, so they are checked where they lie.
+    x_.integers(x, width, x.width == 8 && !(borrow && plain_words(x)));
+    y_.integers(y, width, y.width == 8 && !(borrow && plain_words(y)));
+    layer.wide = !narrow;
+    layer.x = x_.data;
+    layer.y = y_.data;
+    // Check the exact snapshot the kernel will read, preserving the source signedness.
+    auto range = [](Column source, const void* data, port::stream::Field field) {
+        if (source.width != 8) return Result{};
+        return port::stream::check_range({static_cast<const unsigned char*>(data), 8, source.count},
+                                         field, source.is_unsigned, false);
+    };
+    auto result = range(x, layer.x, port::stream::Field::x);
+    if (result.failure != port::stream::Failure::none) return result;
+    return range(y, layer.y, port::stream::Field::y);
+}
+
+ComponentColumns::Result ComponentColumns::sizes(Column source, int64_t vertices, bool net, bool borrow) {
+    layer.vertices = vertices;
+    if (borrow && plain_words(source)) {
+        // read where they lie: 8 bytes a ring of the whole stack not copied
+        sizes_.clear();
+        layer.rings = static_cast<size_t>(source.count);
+        layer.sizes = reinterpret_cast<const int64_t*>(source.data);
+    } else {
+        port::stream::fill64(sizes_, source);
+        layer.rings = sizes_.size();
+        layer.sizes = sizes_.data();
+    }
+    if (net) {
+        port::p5::net_sizes({layer.sizes, layer.rings}, layer.vertices);
+        return {};
+    }
+    return port::stream::check_sizes({layer.sizes, source.count}, layer.vertices);
+}
+
+const char* ComponentMeasure::name() const noexcept {
+    if (method_ == ComponentMethod::Split) return "component_ring_split";
+    if (method_ == ComponentMethod::Merge) return "component_merged_totals";
+    return "component_totals";
+}
+
+void ComponentMeasure::prepare(RingSpan layer, ComponentColumns::Column source, int count, ComponentMethod method,
+                               bool borrow) {
+    method_ = method;
+    if (source.count != static_cast<int64_t>(layer.rings))
+        throw std::invalid_argument(std::string(name()) + ": " + std::to_string(source.count) +
+                                    " components for " + std::to_string(layer.rings) + " rings");
+    if (count < 0) throw std::invalid_argument(std::string(name()) + ": a negative component count");
+    // A borrowing call's plain int64 labels are read where they lie: 8 B a ring
+    // not copied (the IHP antenna deck's diode totals on basilisk, 41 M rings
+    // of a 7.4 M-net stack: 0.33 GB of the sweep call's 5 GB transient).
+    const int64_t* ids = nullptr;
+    if (borrow && plain_words(source)) {
+        ids_.clear();
+        ids = reinterpret_cast<const int64_t*>(source.data);
+    } else {
+        port::stream::fill64(ids_, source);
+        ids = ids_.data();
+    }
+    const port::p5::WordSpan labels{ids, static_cast<size_t>(source.count)};
+    if (method == ComponentMethod::Split) {
+        sloped.resize(layer.rings);
+        near.resize(layer.rings);
+    } else {
+        if (!port::p5::in_range(labels, 0, static_cast<int64_t>(count) - 1))
+            throw std::invalid_argument(std::string(name()) + ": a component out of range");
+        area.resize(count);
+        boundary.resize(count);
+    }
+    if (layer.wide) {
+        rings_.x = static_cast<const int64_t*>(layer.x);
+        rings_.y = static_cast<const int64_t*>(layer.y);
+    } else {
+        rings_.x32 = static_cast<const int32_t*>(layer.x);
+        rings_.y32 = static_cast<const int32_t*>(layer.y);
+    }
+    rings_.sizes = layer.sizes;
+    rings_.rings = layer.rings;
+    rings_.vertices = layer.vertices;
+    rings_.comp = ids;
+    rings_.components = count;
+}
+
+int32_t ComponentMeasure::run(bool perimeter, int threads, uint64_t band, uint64_t batch, const uint8_t* take) {
+    rings_.band_vertices = band;
+    rings_.batch_vertices = batch;
+    rings_.take = take;
+    if (method_ == ComponentMethod::Sweep)
+        return component_totals_code(rings_, perimeter, threads, area.data(), boundary.data());
+    if (method_ == ComponentMethod::Merge)
+        merged_totals(rings_, perimeter, threads, area.data(), boundary.data());
+    else if (rings_.rings)
+        component_ring_split(rings_, threads, sloped.data(), near.data());
+    return 0;
+}
+
+void NetStack::append(RingSpan layer) {
+    layers_.push_back(layer);
+    total_ += layer.rings;
+}
+
+hierarchy::TypedSpan NetStack::label(const std::vector<std::pair<uint32_t, uint32_t>>& links,
+                                     int threads, NetLaneOptions lane, NetComponentStats& stats) const {
+    if (total_ >= std::numeric_limits<uint32_t>::max())
+        throw std::overflow_error("net_components: " + std::to_string(total_) +
+                                  " rings, past the 2**32 one extraction labels");
+    int64_t* labels = nullptr;
+    auto result = port::p5::component_labels(total_, labels);
+    int64_t empty = 0;
+    net_components(layers_, links, threads, total_ ? labels : &empty, stats, lane);
+    return result;
+}
+
+hierarchy::TypedSpan NetStack::label_source(const LayerSource& source,
+                                            const std::vector<std::pair<uint32_t, uint32_t>>& links, int threads,
+                                            NetLaneOptions lane, NetComponentStats& stats) {
+    uint64_t total = 0;
+    for (size_t k = 0; k < source.layers; ++k) total += source.summaries[k].rings;
+    if (total >= std::numeric_limits<uint32_t>::max())
+        throw std::overflow_error("net_components: " + std::to_string(total) +
+                                  " rings, past the 2**32 one extraction labels");
+    int64_t* labels = nullptr;
+    auto result = port::p5::component_labels(total, labels);
+    int64_t empty = 0;
+    net_components(source, links, threads, total ? labels : &empty, stats, lane);
+    return result;
 }
 
 }  // namespace davinci::connectivity

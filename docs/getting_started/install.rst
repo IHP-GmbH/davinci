@@ -140,8 +140,8 @@ device lane and its cache (:doc:`../guide/settings`).
 .. doctest::
 
    >>> import davinci
-   >>> davinci.settings.device
-   'cpu'
+   >>> davinci.settings.device               # the GPU where measured faster, else the CPU
+   'auto'
    >>> davinci.settings.threads is None      # the engine sizes the pool itself
    True
 

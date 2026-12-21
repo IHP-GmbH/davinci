@@ -8,7 +8,7 @@
  * (at your option) any later version.
  */
 
-#include "hierarchy/layout_database.hpp"
+#include "hierarchy/opened_layout.hpp"
 
 #include <limits>
 #include <unordered_map>
@@ -19,6 +19,44 @@
 #include "io/parsers/oasis_index.hpp"
 
 namespace davinci::hierarchy {
+
+LayoutInput LayoutInput::inspect(const std::string& path) {
+    LayoutInput input{io::detect_layout_format(path), {}, {}};
+    const auto claimed = io::layout_format_from_name(path);
+    if (claimed != io::LayoutFormat::Unknown && input.format != claimed) {
+        input.warning = std::string(" is named like ") + io::layout_format_name(claimed) +
+            " but its magic says " + io::layout_format_name(input.format);
+        if (input.format != io::LayoutFormat::Unknown) input.warning += "; reading it as what it is";
+    }
+    if (input.format == io::LayoutFormat::Unknown) {
+        input.error = ": not a layout this reader recognises -- its first bytes are neither "
+                      "a GDS HEADER record nor the OASIS magic";
+        if (claimed != io::LayoutFormat::Unknown) {
+            input.error += std::string(", and the name claims ") + io::layout_format_name(claimed);
+        }
+    }
+    return input;
+}
+
+std::shared_ptr<OpenedLayout> LayoutInput::open(const std::string& path) const {
+    return std::make_shared<OpenedLayout>(format == io::LayoutFormat::Oasis
+        ? LayoutDatabase::probe_oasis(path) : LayoutDatabase::probe_file(path));
+}
+
+void LayoutDatabase::set_read_scope_column(const uint8_t* flags, size_t count) {
+    if (!count) {
+        set_read_scope({});
+        return;
+    }
+    set_read_scope({flags, flags + count});
+}
+
+uint64_t LayoutDatabase::cells_with_content(uint16_t layer, uint16_t datatype,
+                                            LayerType type) const {
+    auto& store = geometry();
+    const auto* table = store.find_layer(store.layers.find(layer, datatype, type));
+    return table ? table->cells_with_content : 0;
+}
 
 LayoutDatabase* LayoutDatabase::probe_file_alloc(const std::string& path) {
     return new LayoutDatabase(probe_file(path));

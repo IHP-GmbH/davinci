@@ -23,10 +23,14 @@ cached. Read only the positions and nothing is copied.
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import (
+    ReadColumnSlot, _StorageTable, _array_dtype, _bind_text_columns, _export_text,
+    _storage_columns, _storage_length,
+)
 
 
-class TextArray:
+@_storage_columns("text", "cell_trans_id", "x", "y")
+class TextArray(_StorageTable):
     """Labels, as columns. One row per label.
 
     THE ONE ARRAY WHOSE PAYLOAD IS NOT NUMBERS. x/y are zero-copy views like
@@ -41,7 +45,11 @@ class TextArray:
     returns when the decoder fills it.
     """
 
-    __slots__ = ("cell_trans_id", "x", "y",
+    cell_trans_id = ReadColumnSlot("_buffer_cell_trans_id")
+    x = ReadColumnSlot("_buffer_x")
+    y = ReadColumnSlot("_buffer_y")
+
+    __slots__ = ("_buffer_cell_trans_id", "_buffer_x", "_buffer_y",
                  "_strings", "_text_cache")
 
     def __init__(self, cell_trans_id, x, y, strings):
@@ -59,10 +67,7 @@ class TextArray:
             strings live in a C++ container and cannot be viewed at
             all, so they are built once and cached.
         """
-        self.cell_trans_id = native_column(cell_trans_id)
-        (self.x, self.y) = native_column(x), native_column(y)
-        self._strings = strings              # callable: builds the list
-        self._text_cache = None
+        _bind_text_columns(self, TextArray, cell_trans_id, x, y, strings)
 
     @property
     def text(self) -> list[str]:
@@ -79,9 +84,7 @@ class TextArray:
         nothing is copied; ask for the strings and you pay once,
         deliberately.
         """
-        if self._text_cache is None:
-            self._text_cache = self._strings()
-        return self._text_cache
+        return _export_text(self)
 
     @property
     def size(self) -> int:
@@ -92,7 +95,7 @@ class TextArray:
         int
             Rows in the array.
         """
-        return int(self.cell_trans_id.shape[0])
+        return _storage_length(self, "cell_trans_id")
 
     @property
     def dtype(self):
@@ -103,6 +106,8 @@ class TextArray:
         numpy.dtype
             int32 or int64 -- one width for the whole run.
         """
+        if type(self) is TextArray:
+            return _array_dtype(self, "x")
         return self.x.dtype
 
     def __len__(self) -> int:
@@ -124,3 +129,6 @@ class TextArray:
             One line.
         """
         return f"<TextArray texts={self.size} coord={self.dtype}>"
+
+
+_text_property = TextArray.text

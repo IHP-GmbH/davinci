@@ -104,18 +104,18 @@ def lifted(op, layer, other):
     core = layer._layout
     if other._layout is not core:
         return None
-    if _turns(core, layer, other) is None:
+    if _turns(core, layer, other, owned=True) is None:
         return REFUSED
     try:
-        codes = _cpphier_tables.variant_codes(core)
-        hier = _cpphier_tables.placement_columns(core, codes)
+        codes = _kernel.frame_codes(core)
+        hier = _cpphier_tables.placement_columns(core, codes, owned=True)
     except (AttributeError, TypeError, ValueError):
         return None
-    if hier is None or len(hier["tops"]) != 1:
+    top = _kernel.frame_top(hier)
+    if top is None:
         return None
-    top = int(hier["tops"][0])
-    mine = _cpphier_tables.driver_rows(layer, "deep", codes, top)
-    theirs = _cpphier_tables.driver_rows(other, "deep", codes, top)
+    mine = _kernel.frame_driver_rows(layer, codes, top)
+    theirs = _kernel.frame_driver_rows(other, codes, top)
     if mine is None or theirs is None:
         return None
     plan = host_plan(core)
@@ -129,7 +129,7 @@ def lifted(op, layer, other):
             hier, subj, intr, top, want_and=op == "and", want_not=op == "not",
             layer_key=(layer.layer << 16) | layer.datatype, threads=threads,
             placements=_cpphier_tables.placement_table(core, hier),
-            narrow=np.asarray(mine["x"]).dtype == np.int32)
+            narrow=_kernel.frame_width(mine["x"]) == np.int32, _native=True)
     except ValueError:
         return None
     (x, y, sizes), cell = got_and if op == "and" else got_not
@@ -164,19 +164,7 @@ def _lift_sides(op, mine, theirs, plan):
     """
     from davinci import _kernel
 
-    mult = plan["_flat_multiplicity"]
-    copies = [_kernel.p7_row_count(mult, rows["cell"])
-              for _layer, rows in (mine, theirs)]
-    if copies[0] + copies[1] < LIFT_MIN_COPIES:
-        return None
-    subj, intr = mine[1], theirs[1]
-    if op == "and":
-        ma, mb = _median_area(mine[0]), _median_area(theirs[0])
-        if ma != mb:
-            return (subj, intr) if ma < mb else (intr, subj)
-        if copies[1] < copies[0]:
-            return intr, subj
-    return subj, intr
+    return _kernel.frame_lift_sides(op, mine, theirs, plan, LIFT_MIN_COPIES)
 
 
 def _median_area(layer):
@@ -189,8 +177,7 @@ def _median_area(layer):
     """
     from davinci import _kernel
 
-    x, y, sizes, offsets = layer._host_row_vertices()
-    return _kernel.p7_median_box_area(x, y, offsets[:-1], sizes)
+    return _kernel.frame_median_area(layer)
 
 
 def _cell_owner(layer, plan, stream, cell):
@@ -209,11 +196,9 @@ def _cell_owner(layer, plan, stream, cell):
     x, y, sizes = stream
     from davinci import _kernel
 
-    ctid = _kernel.p7_take(plan["ident"], cell)
+    ctid, counts = _kernel.frame_cell_metadata(plan["ident"], cell, sizes)
     made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
-                               polygon_array=PolygonArray(ctid.astype(np.uint32),
-                                                          sizes.astype(np.uint32)),
-                               layout=layer._layout)
+                               polygon_array=PolygonArray(ctid, counts), layout=layer._layout)
     made._deep_rows = True
     made._in_cells = True
     made._register(layer._layout.store, is_original=False)
@@ -221,7 +206,7 @@ def _cell_owner(layer, plan, stream, cell):
     return made
 
 
-def _turns(core, layer=None, other=None):
+def _turns(core, layer=None, other=None, *, owned=False):
     """Per retained variant: its quarter turn and mirror, or None for a bend.
 
     Parameters
@@ -238,20 +223,17 @@ def _turns(core, layer=None, other=None):
         turned off the quarter (no compiled lift or resolve takes those).
     """
     if layer is not None:
-        plan = operand_plan(layer, other)
+        plan = operand_plan(layer, other, owned=owned)
         if not plan.get("_regular", True):
             return None
         if "vq" in plan:
             return plan["vq"], plan["vm"]
     from davinci import _kernel
 
-    info = _kernel.p7_variants(core.cell_trans_columns(), int(core.cell_count))
-    if not _kernel.p7_all_equal(info["exact"], 1):
-        return None
-    return info["q"], info["m"].view(np.uint8)
+    return _kernel.frame_turns(core, owned)
 
 
-def resolved(layer, d):
+def resolved(layer, d, *, owned=False):
     """The layer resolved at halo ``d`` (1.2.0's ``resolved_operand``), in C++, or None.
 
     Parameters
@@ -260,11 +242,14 @@ def resolved(layer, d):
         A stored polygon owner on a hierarchical layout.
     d : int
         The halo in dbu; zero resolves on the exact contact map.
+    owned : bool, optional
+        Return native column handles for a downstream merge. The three
+        per-ring columns own read-only storage.
 
     Returns
     -------
     tuple or None
-        ``(x, y, sizes, frame, pid)`` -- x / y numpy at the layer's width,
+        ``(x, y, sizes, frame, pid)`` -- x / y at the layer's width,
         the rest int64 -- row for row release 1.2.0's answer (frozen in
         ``testing/unit/test_cppresolve_halo.py``); None when a piece is not
         taken here (a negative halo, a placement off the quarter turn or
@@ -277,44 +262,39 @@ def resolved(layer, d):
     The halo map (:func:`halo_pairs`), then ``_kernel.resolve_rows`` over
     the plan's host columns (``placement.host_plan``). Memory: the index,
     the pairs, the copies during the lift, then the answer.
+
+    An answer logs one ``[FLAT]`` line (``_flatlog.finish_resolve``, under
+    ``DAVINCI_FLAT_LOG``): the rows in and the copies out, the halo, the
+    pairs and lattice rows grouped on, the seconds and the resident memory
+    -- so a run's output shows where its hierarchy turned into copies, and
+    how far.
     """
-    from davinci import _kernel
+    from davinci import _flatlog, _kernel
     from davinci.settings import settings
 
     if int(d) < 0 or layer._layout is None:
         return None
     core = layer._layout
-    plan = operand_plan(layer)
+    plan = operand_plan(layer, owned=True)
     if not plan.get("_regular", True):
         return None
-    turns = (plan["vq"], plan["vm"]) if "vq" in plan else _turns(core)
+    turns = (plan["vq"], plan["vm"]) if "vq" in plan else _turns(core, owned=True)
     if turns is None:
         return None
-    got = halo_pairs(layer, d, exact=int(d) == 0)
+    ticket = _flatlog.start(layer, f"resolve at halo {int(d)}: rows copied into their groups' frames",
+                            force_reason=True)
+    got = halo_pairs(layer, d, exact=int(d) == 0, _plan=plan, _owned=True)
     if got is None:
         return None
-    first, second, lattice = got
-    plan = dict(plan)
-    plan["vq"], plan["vm"] = turns
-    x, y, sizes, offsets = layer._host_row_vertices()
-    variant = np.asarray(layer.polygon_array.cell_trans_id).astype(np.int64)
-    rows = {"x": x, "y": y, "sizes": sizes, "starts": offsets[:-1],
-            "cell": _kernel.p7_take(plan["cell_of"], variant)}
-    threads = int(settings.threads) if settings.threads is not None else 0
-    try:
-        ox, oy, osizes, frame, pid = _kernel.resolve_rows(
-            plan, rows, first, second, lattice, threads=threads)
-    except RuntimeError:
-        return None
-    width = np.asarray(x).dtype
-    if width != np.int64 and ox.shape[0]:
-        info = np.iinfo(width)
-        if not _kernel.p7_coordinates_fit(ox, oy, int(info.min), int(info.max)):
-            return None
-    return ox.astype(width), oy.astype(width), osizes, frame, pid
+    plan = dict(plan, vq=turns[0], vm=turns[1])
+    answer = _kernel.frame_resolve_rows(layer, plan, got, settings.threads, owned)
+    if answer is not None:
+        width = getattr(getattr(plan.get("s_dx"), "dtype", None), "itemsize", 8)
+        _flatlog.finish_resolve(ticket, answer, got, width, int(d))
+    return answer
 
 
-def halo_pairs(layer, halo, exact=False):
+def halo_pairs(layer, halo, exact=False, *, _plan=None, _owned=False):
     """The halo map of a stored polygon layer, by the C++ search.
 
     Parameters
@@ -344,36 +324,35 @@ def halo_pairs(layer, halo, exact=False):
     shared placement table), then the answer.
     """
     from davinci import _kernel, _cpphier_tables
-    from davinci._port_p7_cmds import frame_columns as frame_row_columns
     from davinci.settings import settings
 
-    plan = operand_plan(layer)
+    plan = operand_plan(layer, owned=True) if _plan is None else _plan
     if "_regular" in plan:
         if not plan["_regular"]:
             return None
-        return _kernel.retained_halo(plan, *frame_row_columns(layer), int(halo), bool(exact))
+        return _kernel.retained_halo(plan, *_kernel.frame_columns(layer), int(halo), bool(exact), _native=_owned)
     core = layer._layout
     try:
-        codes = _cpphier_tables.variant_codes(core)
-        hier = _cpphier_tables.placement_columns(core, codes)
+        codes = _kernel.frame_codes(core)
+        hier = _cpphier_tables.placement_columns(core, codes, owned=True)
     except (AttributeError, TypeError, ValueError):
         return None
-    if hier is None or len(hier["tops"]) != 1:
+    top = _kernel.frame_top(hier)
+    if top is None:
         return None
-    top = int(hier["tops"][0])
-    rows = _cpphier_tables.driver_rows(layer, "deep", codes, top)
+    rows = _kernel.frame_driver_rows(layer, codes, top)
     if rows is None:
         return None
     threads = int(settings.threads) if settings.threads is not None else 0
     try:
         return _kernel.halo_map(hier, rows, top, int(halo), threads=threads,
                                 placements=_cpphier_tables.placement_table(core, hier),
-                                exact=bool(exact))
+                                exact=bool(exact), _native=_owned)
     except ValueError:
         return None
 
 
-def operand_plan(layer, other=None):
+def operand_plan(layer, other=None, *, owned=False):
     """Return the operands' C++-pruned plan, with its regularity scalar.
 
     Parameters
@@ -387,16 +366,17 @@ def operand_plan(layer, other=None):
         The unchanged plan on unit designs, otherwise retained columns.
     """
     from davinci import _kernel
-    from davinci._port_p7_cmds import frame_columns as frame_row_columns
     from davinci.placement import host_plan, layout_tree
 
     # A LAYOUT WITHOUT A BENDING PART takes the layout's plan as it is.
-    if not len(layout_tree(layer._layout).nonorthogonal_parts()["angle"]):  # noqa: SLF001
+    tree = layout_tree(layer._layout)
+    bends = tree._frame_has_bends() if hasattr(tree, "_frame_has_bends") else len(tree.nonorthogonal_parts()["angle"])
+    if not bends:
         return host_plan(layer._layout)              # noqa: SLF001
     host = host_plan(layer._layout)                  # noqa: SLF001
-    first = frame_row_columns(layer)[4]
-    second = None if other is None else frame_row_columns(other)[4]
-    return _kernel.retained_plan(host, first, second)
+    first = _kernel.frame_columns(layer)[4]
+    second = None if other is None else _kernel.frame_columns(other)[4]
+    return _kernel.retained_plan(host, first, second, _native=owned)
 
 
 def check_source(layer):

@@ -18,6 +18,8 @@
 
 #pragma once
 #include "port/p7/rows.hpp"
+#include "port/stream/columns.hpp"
+#include <array>
 
 namespace davinci::port::p7 {
 // Borrowed columns live only for the duration of a binding's compiled call.
@@ -25,6 +27,15 @@ struct TableView {
     const i64 *x, *y, *first, *sizes, *cell, *owner;
     i64 vertices, rows;
 };
+class TableColumns {
+public:
+    void bind(const void* const* fields, const i64* lengths);
+    TableView read(std::vector<stream::StreamBuffer>& aligned) const;
+private:
+    std::array<const void*, 6> fields_{};
+    i64 vertices_ = 0, rows_ = 0;
+};
+std::vector<i64> constant(i64 count, i64 value);
 std::vector<u8> relation_union(const std::vector<const u8*>& columns, i64 n);
 std::vector<u8> covered_bits(const u8* bits, i64 n, const i64* rows, i64 nr);
 bool stream_needs_wide(const i64* x, const i64* y, i64 n, bool wide);

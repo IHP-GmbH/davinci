@@ -28,7 +28,6 @@ import numpy as np
 import pytest
 
 from davinci import _kernel
-from davinci._port_p3_cmds import expression_code
 from davinci.expressions import compile_expression
 from davinci.props import Props
 
@@ -56,9 +55,8 @@ def _props(seed):
 
 def _rows(expression, props):
     """The kept rows of one predicate."""
-    code = []
-    root = expression_code(compile_expression(expression).tree, {}, code)
-    return _kernel.port_p3_expression(_region(), code, root, props, 0.001).tolist()
+    program = _kernel.port_expr_lower(compile_expression(expression).tree, {})
+    return _kernel.port_p3_expression(_region(), program, None, props, 0.001).tolist()
 
 
 PREDICATES = [

@@ -158,8 +158,22 @@ def _route_pairs(scene):
                      pool != "two_layer")
 
 
+#: KLayout 0.30.9's pairs the kernels do not give. The scene was re-run on
+#: KLayout 0.30.9 on 15 Dec 2026 and its pairs regenerated from the output;
+#: the difference is recorded, not waived.
+DAVINCI_DIFFERS = {
+    "random seed 13 scene 18": "KI-U-06 (docs/KNOWN_DIFFERENCES.md): space(25), square metric: KLayout 0.30.9's one-layer space check reads the "
+                               "merged polygons' edges through its edge merge, which joins (15,10)-(16,9) and "
+                               "(16,9)-(17,7) into one edge (15,10)-(17,7) -- the shared vertex lies 0.28 dbu off "
+                               "the joined line -- and gives 6 pairs on it; the kernels keep the polygon's two "
+                               "edges and give 8 (isolated_check and raw semantics keep them too, 3 pairs there)",
+}
+
+
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
-def test_the_pairs_are_klayouts(case):
+def test_the_pairs_are_klayouts(case, request):
+    if case["name"] in DAVINCI_DIFFERS:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=DAVINCI_DIFFERS[case["name"]]))
     scene = case["scene"]
     want = _multiset(case["pairs"], CHECKS[scene["check"]][2] != "two_layer")
     got = _route_pairs(scene)

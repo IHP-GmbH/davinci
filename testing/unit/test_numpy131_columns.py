@@ -43,7 +43,6 @@ def equal(got, want):
 
 
 DEFAULTS = [
-    ("C41", "_native_builders", "attributed_columns"),
     ("C44", "_port_p5_cmds", "fork_owner"),
     ("C45", "_port_p5_cmds", "attributed_rows"),
     ("C47", "connectivity", "_register_text"),

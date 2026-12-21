@@ -61,19 +61,12 @@ read release frees those.
 
 from __future__ import annotations
 
-import collections
-import threading
+from davinci._kernel import ReadColumnSlot, _LayerRegistry, _ReservedLayerPayload, _StoredLayerPayload
 
 __all__ = ["StoredLayer", "LayerStore"]
 
-#: WHETHER THIS THREAD IS APPLYING COUNT CHANGES, in any store. A
-#: finaliser the collector runs on such a thread only queues its release
-#: (:meth:`LayerStore._count`): waiting for a lock there could wait on
-#: the thread itself, or on another thread waiting for this one's lock.
-_APPLYING = threading.local()
 
-
-class StoredLayer:
+class StoredLayer(_StoredLayerPayload):
     """One referenceable layer's columns, and what names it.
 
     Holds no logic. A reference resolves to one of these and reads the
@@ -81,102 +74,28 @@ class StoredLayer:
     which of its rows the reference is made of.
     """
 
-    __slots__ = ("lay_id", "layer", "datatype", "lay_type", "is_original",
-                 "x", "y", "sizes", "offsets", "polygon_array",
-                 "edge_array", "edge_pair_array", "text_array",
-                 "deep_rows", "edge_variants", "edge_resolved", "in_cells")
+    x = ReadColumnSlot("_buffer_x", follow_width=True)
+    y = ReadColumnSlot("_buffer_y", follow_width=True)
+    sizes = ReadColumnSlot("_buffer_sizes")
+    offsets = ReadColumnSlot("_buffer_offsets")
+
+    __slots__ = ()
 
     def __init__(self, lay_id, layer, datatype, lay_type, x, y, sizes,
                  offsets, polygon_array, edge_array, is_original,
                  edge_pair_array=None, text_array=None, deep_rows=False,
                  edge_variants=None, edge_resolved=False, in_cells=False):
-        """Bind one referenceable layer.
+        """Bind the columns and identity of one owner.
 
         Parameters
         ----------
-        lay_id : int
-            The registry id. Unique within one layout, and the value a
-            reference layer stores.
-        layer, datatype : int
-            Which layer, for messages and for the key lookup.
-        lay_type : str
-            One of ``LAYER_TYPES``; part of a layer's identity.
-        x, y : array
-            The vertex streams, AT THE RUN'S WIDTH. Never copied by
-            anything here.
-        sizes : array
-            Vertices per row.
-        offsets : array
-            Exclusive scan of ``sizes``, with the total as its last row.
-        polygon_array : PolygonArray
-            The per-row columns.
-        edge_array : EdgeArray
-            The five columns of an owning edge layer, or None.
-        is_original : bool
-            True when this came from a Layout read, False when the layer
-            owns geometry a command generated.
-        edge_pair_array : EdgePairArray, optional
-            The columns of an owning edge-pair layer, or None.
-        text_array : TextArray, optional
-            The columns of an owning LABEL layer, or None.
+        lay_id, layer, datatype, lay_type : object
+            Registry identity and layer kind.
         """
-        self.lay_id = int(lay_id)
-        self.layer, self.datatype = int(layer), int(datatype)
-        self.lay_type = lay_type
-        self.x, self.y = x, y
-        self.sizes, self.offsets = sizes, offsets
-        self.polygon_array = polygon_array
-        self.edge_array = edge_array
-        self.edge_pair_array = edge_pair_array
-        self.text_array = text_array
-        self.is_original = bool(is_original)
-        # GENERATED IS NO LONGER A SYNONYM FOR FLAT. A deep command's
-        # output owns rows a command computed -- generated -- that
-        # still sit in their cells' own frames, attributed by the
-        # variant column. The flag says so, because the zeroed variant
-        # column of a flat generated layer is indistinguishable from
-        # an honest attribution to cell zero.
-        self.deep_rows = bool(deep_rows)
-        # THE PER-EDGE VARIANT COLUMN of a DEEP edge owner -- rows a
-        # deep edge command computed, still in their cells' frames.
-        # None on every other kind, including flat generated edges.
-        self.edge_variants = edge_variants
-        # WHETHER THOSE ROWS WERE COMPUTED UNDER THE WALK: attributed
-        # to RESOLUTION frames (an edge boolean's or merge's answer),
-        # in which case any two rows that coincide in flat space share
-        # a frame and a frame-scoped scan is exact -- as opposed to a
-        # row-local answer (centers, segments, a join of streams) whose
-        # rows keep their own cells' frames and may coincide across
-        # cells. Read by the deep edge merge.
-        self.edge_resolved = bool(edge_resolved)
-        # WHETHER A REPORT WRITES THESE ROWS IN THEIR CELLS. A deep
-        # answer whose every row is in its own cell's frame (its identity
-        # variant) is a marker of that cell wherever the cell is placed --
-        # exactly what a report cell means, resolved through the layout
-        # -- so the writer need not project it flat first. Set by the
-        # producers that answer per cell on purpose (the lifting boolean
-        # route); every other deep answer keeps the flat projection.
-        self.in_cells = bool(in_cells)
-
-    @property
-    def size(self) -> int:
-        """Row count.
-
-        Returns
-        -------
-        int
-            Rows in the owning layer's typed columns.
-        """
-        if self.lay_type == "polygon":
-            return int(self.sizes.shape[0])
-        if self.lay_type == "edge":
-            return self.edge_array.size
-        if self.lay_type == "edge_pair":
-            return self.edge_pair_array.size
-        if self.lay_type == "text":
-            return self.text_array.size
-        raise NotImplementedError(
-            f"stored size for {self.lay_type!r} is not implemented")
+        super().__init__(lay_id, layer, datatype, lay_type, x, y, sizes,
+                         offsets, polygon_array, edge_array, is_original,
+                         edge_pair_array, text_array, deep_rows, edge_variants,
+                         edge_resolved, in_cells)
 
     def __repr__(self) -> str:
         """Id, layer, kind and size.
@@ -191,7 +110,7 @@ class StoredLayer:
                 f"{self.lay_type} {kind} rows={self.size}>")
 
 
-class ReservedLayer:
+class ReservedLayer(_ReservedLayerPayload):
     """A reserved id's record before its columns are built.
 
     Answers what a record says about ITSELF -- id, layer, kind, and that
@@ -208,7 +127,7 @@ class ReservedLayer:
     owner) to learn that it is not original.
     """
 
-    __slots__ = ("lay_id", "layer", "datatype", "lay_type", "_store", "_size")
+    __slots__ = ()
 
     #: The flags every reserved owner has: a command's flat answer.
     is_original = False
@@ -218,38 +137,14 @@ class ReservedLayer:
     edge_variants = None
 
     def __init__(self, store, lay_id, layer, datatype, lay_type, size=None):
-        """Bind the reservation.
+        """Bind the reservation until a caller asks for columns.
 
         Parameters
         ----------
         store : LayerStore
-            The store that reserved the id.
-        lay_id : int
-            The id.
-        layer, datatype : int
-            The owner's layer numbers.
-        lay_type : str
-            Its kind, ``"polygon"`` or ``"edge"``.
-        size : int, optional
-            Native row count, when supplied with the reservation.
+            The registry that owns the builder.
         """
-        self._store = store
-        self.lay_id = int(lay_id)
-        self.layer, self.datatype = int(layer), int(datatype)
-        self.lay_type = lay_type
-        self._size = size
-
-    @property
-    def size(self):
-        """Read the native row count without constructing geometry columns.
-
-        Returns
-        -------
-        int
-            Described count, or the built record's count for old reservations.
-        """
-        return (self._store.base(self.lay_id, build=True).size
-                if self._size is None else self._size)
+        super().__init__(store, lay_id, layer, datatype, lay_type, size)
 
     def __getattr__(self, name):
         """Build the columns on the first read of one, and answer from them.
@@ -264,12 +159,10 @@ class ReservedLayer:
         object
             The built record's attribute.
         """
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return getattr(self._store.base(self.lay_id, build=True), name)
+        return self._built_attribute(name)
 
 
-class LayerStore:
+class LayerStore(_LayerRegistry):
     """The per-layout registry: ids in, columns out.
 
         lay_id = store.register(...)     -> a name for this layer
@@ -281,8 +174,7 @@ class LayerStore:
     an id means nothing outside the layout that issued it.
     """
 
-    __slots__ = ("_by_id", "_by_key", "_next", "_pending", "_described",
-                 "_claims", "_changes", "_lock")
+    __slots__ = ()
 
     def __init__(self):
         """Start empty, issuing ids from zero.
@@ -293,24 +185,7 @@ class LayerStore:
         :meth:`drop` or a :meth:`clear` -- an id that has been handed to
         a reference must not later name something else.
         """
-        self._by_id = {}
-        self._by_key = {}
-        self._next = 0
-        # IDS HANDED OUT BEFORE THEIR COLUMNS EXIST (:meth:`reserve`): id ->
-        # the builder that registers them on the first :meth:`base`.
-        self._pending = {}
-        # WHAT A RESERVED ID'S RECORD SAYS ABOUT ITSELF, when its reservation
-        # said it (:meth:`reserve`): id -> (layer, datatype, lay_type).
-        self._described = {}
-        # LAYERS NAMING EACH ID (:meth:`claim`): id -> count, ids with
-        # no claim absent. Measured on CPython, ~84 bytes per live id:
-        # ~52 for the dict entry, ~32 for an int key not shared already.
-        self._claims = {}
-        # COUNT CHANGES WAITING FOR THE LOCK (:meth:`_count`): the
-        # releases of finalisers run on a thread that is applying
-        # changes, and the change of each thread waiting for the lock.
-        self._changes = collections.deque()
-        self._lock = threading.Lock()
+        self._start()
 
     def register(self, layer, datatype, lay_type, x, y, sizes, offsets,
                  polygon_array, edge_array=None, is_original=True,
@@ -364,20 +239,11 @@ class LayerStore:
         for 8/0 produce two different layers, so a generated layer is
         findable by its id and by nothing else.
         """
-        if lay_id is None:
-            lay_id = self._next
-            self._next += 1
-        elif lay_id in self._by_id or not 0 <= lay_id < self._next:
-            raise ValueError(f"lay_id {lay_id} was not reserved here")
-        self._pending.pop(lay_id, None)
-        self._described.pop(lay_id, None)
-        self._by_id[lay_id] = StoredLayer(
-            lay_id, layer, datatype, lay_type, x, y, sizes, offsets,
+        return self._register_record(
+            StoredLayer, layer, datatype, lay_type, x, y, sizes, offsets,
             polygon_array, edge_array, is_original, edge_pair_array,
-            text_array, deep_rows, edge_variants, edge_resolved, in_cells)
-        if is_original:
-            self._by_key[(int(layer), int(datatype), lay_type)] = lay_id
-        return lay_id
+            text_array, deep_rows, edge_variants, edge_resolved, in_cells,
+            lay_id)
 
     def reserve(self, build, described=None):
         """An id now, for columns registered when first asked for.
@@ -409,12 +275,7 @@ class LayerStore:
         calls it; a report or an accessor that resolves the reference
         does, once.
         """
-        lay_id = self._next
-        self._next += 1
-        self._pending[lay_id] = build
-        if described is not None:
-            self._described[lay_id] = tuple(described)
-        return lay_id
+        return self._reserve(build, described)
 
     def base(self, lay_id, build=False):
         """The columns behind one id.
@@ -439,20 +300,7 @@ class LayerStore:
             If no such id is live in this layout -- never issued, or
             dropped because the engine released the memory it viewed.
         """
-        lay_id = int(lay_id)
-        described = self._described.get(lay_id)
-        if described is not None and not build and lay_id in self._pending:
-            return ReservedLayer(self, lay_id, *described)
-        builder = self._pending.pop(lay_id, None)
-        if builder is not None:
-            builder(self, lay_id)
-        try:
-            return self._by_id[int(lay_id)]
-        except KeyError:
-            raise KeyError(
-                f"lay_id {lay_id} is not live in this layout -- either it "
-                f"was never registered here, or the layer it named has been "
-                f"released and every reference into it died with it") from None
+        return self._base(ReservedLayer, lay_id, build)
 
     def id_of(self, layer, datatype, lay_type):
         """The id an original already has, if it has one.
@@ -469,7 +317,7 @@ class LayerStore:
         int or None
             The id, or None if this layer was never registered.
         """
-        return self._by_key.get((int(layer), int(datatype), lay_type))
+        return self._id_of(layer, datatype, lay_type)
 
     def originals(self, lay_type):
         """The live records of the layers read from the layout, of one kind.
@@ -490,9 +338,7 @@ class LayerStore:
         the tables, and a mid-run promotion widens the tables: the layout
         rebinds each record to the widened tables' views through this.
         """
-        return [self._by_id[lay_id]
-                for (_layer, _datatype, kind), lay_id in self._by_key.items()
-                if kind == lay_type and lay_id in self._by_id]
+        return self._originals(lay_type)
 
     def drop(self, layer, datatype, lay_type) -> None:
         """Forget a record because its memory is going away.
@@ -512,9 +358,7 @@ class LayerStore:
         is not reissued: a later read of the same layer registers a new
         one, and every reference still holding the old id raises.
         """
-        got = self._by_key.pop((int(layer), int(datatype), lay_type), None)
-        if got is not None:
-            self._by_id.pop(got, None)
+        self._drop(layer, datatype, lay_type)
 
     def drop_generated(self, lay_id) -> None:
         """Forget a generated record whose columns view a released read.
@@ -534,9 +378,7 @@ class LayerStore:
         as usual; the id is never reissued, so they raise in :meth:`base`.
         An original record is left alone -- only :meth:`drop` removes one.
         """
-        record = self._by_id.get(int(lay_id))
-        if record is not None and not record.is_original:
-            self._by_id.pop(int(lay_id), None)
+        self._drop_generated(lay_id)
 
     def claim(self, lay_id) -> None:
         """Count one more layer naming ``lay_id``.
@@ -575,120 +417,6 @@ class LayerStore:
         """
         self._count(int(lay_id), -1)
 
-    def _count(self, lay_id, step) -> None:
-        """Queue one change of a claim count, then apply every queued one.
-
-        Parameters
-        ----------
-        lay_id : int
-            The id whose count changes.
-        step : int
-            +1 for a claim, -1 for a release.
-
-        Notes
-        -----
-        A COUNT IS A READ-MODIFY-WRITE, and two threads interleaving one
-        lose an update: measured, 8 threads creating and dropping
-        references to one record ended with counts of 4 to 32 where 1 was
-        right, and threads that only claimed left the count below the
-        live layers, so the record went while a reference still named
-        it. So every change is applied under ``_lock``.
-
-        A FINALISER NEVER WAITS. A layer's finaliser releases its claims,
-        and the collector may run one on a thread that is applying
-        changes -- holding this lock, or another store's, or about to
-        take one. Waiting there could deadlock (the lock is not
-        reentrant, and a reentrant one would let the inner release land
-        between the outer read and write), so on such a thread the
-        change only goes on ``_changes`` (an append is atomic) and the
-        thread's own drain applies it (:meth:`_apply_queued`). Every
-        other change waits for the lock, so a holder applies its own
-        change plus at most one queued change per waiting thread and the
-        releases of its own finalisers -- not every change the other
-        threads make while it holds the lock. The order of the queue is
-        the order the fields were written, so a layer's claim always
-        precedes its own release.
-        """
-        self._changes.append((lay_id, step))
-        if getattr(_APPLYING, "active", False):
-            _APPLYING.owed.append(self)
-            return
-        self._apply_queued()
-
-    def _apply_queued(self) -> None:
-        """Apply every queued change under ``_lock``, waiting for it.
-
-        Notes
-        -----
-        THE THREAD IS MARKED APPLYING from before it waits for the lock
-        until after it lets the lock go, so a finaliser the collector
-        runs on it anywhere in between only queues -- into this store or
-        another one -- and notes the store in the thread's ``owed``
-        list. A change queued after its store's last drain would be left
-        behind, so every store in that list is drained again, the same
-        way, once this one is let go. Only this thread's own finalisers
-        fill the list, so the extra holds end.
-        """
-        stores = [self]
-        while stores:
-            store = stores.pop()
-            # THE LIST IS BOUND HERE: once the mark is cleared below, a
-            # finaliser may start a drain of its own on this thread, which
-            # replaces the thread's list.
-            owed = _APPLYING.owed = []
-            _APPLYING.active = True
-            try:
-                # ACQUIRE AND RELEASE BY NAME, not `with`: a lock wrapped to
-                # count holds needs only those two methods.
-                store._lock.acquire()
-                try:
-                    store._apply_all()
-                finally:
-                    store._lock.release()
-            finally:
-                _APPLYING.active = False
-            for other in owed:  # loop-ok: stores this thread queued into
-                if not any(other is s for s in stores):
-                    stores.append(other)
-
-    def _apply_all(self) -> None:
-        """Apply the queued changes in order, until none is left.
-
-        Notes
-        -----
-        Runs only under ``_lock``; only the holder pops, so the queue
-        cannot empty between the test and the pop.
-        """
-        while self._changes:
-            self._apply_count(*self._changes.popleft())
-
-    def _apply_count(self, lay_id, step) -> None:
-        """Apply one count change; drop the record when none is left.
-
-        Parameters
-        ----------
-        lay_id : int
-            The id.
-        step : int
-            +1 or -1.
-
-        Notes
-        -----
-        Runs only under ``_lock`` (:meth:`_apply_queued`). The record is
-        popped, not deleted: :meth:`clear` runs without the lock and may
-        have emptied the map since the record was read.
-        """
-        left = self._claims.get(lay_id, 0) + step
-        if left > 0:
-            self._claims[lay_id] = left
-            return
-        self._claims.pop(lay_id, None)
-        self._pending.pop(lay_id, None)
-        self._described.pop(lay_id, None)
-        record = self._by_id.get(lay_id)
-        if record is not None and not record.is_original:
-            self._by_id.pop(lay_id, None)
-
     def is_reserved(self, lay_id) -> bool:
         """Whether ``lay_id`` is reserved and its columns not built yet.
 
@@ -703,7 +431,7 @@ class LayerStore:
             True while :meth:`reserve`'s builder waits for the first
             :meth:`base`; False once it ran, and for any other id.
         """
-        return int(lay_id) in self._pending
+        return self._is_reserved(lay_id)
 
     def is_read(self, lay_id) -> bool:
         """Whether ``lay_id`` names a record read from the layout.
@@ -720,8 +448,7 @@ class LayerStore:
             a reserved id not built yet (it is never built here), or an
             id no longer live.
         """
-        record = self._by_id.get(int(lay_id))
-        return record is not None and record.is_original
+        return self._is_read(lay_id)
 
     def is_live(self, lay_id) -> bool:
         """Whether ``lay_id`` names a record held now.
@@ -737,7 +464,7 @@ class LayerStore:
             True for a built record, original or generated; False for a
             reserved id not built yet and for an id dropped or released.
         """
-        return int(lay_id) in self._by_id
+        return self._is_live(lay_id)
 
     def claims(self, lay_id) -> int:
         """How many layers name ``lay_id`` now.
@@ -753,7 +480,7 @@ class LayerStore:
             The count; 0 for an id no live layer names. A change another
             thread is applying at this moment may not be in it yet.
         """
-        return self._claims.get(int(lay_id), 0)
+        return self._claims_for(lay_id)
 
     def clear(self) -> None:
         """Drop every record. Called when the layout itself goes away.
@@ -764,17 +491,9 @@ class LayerStore:
         meaningless past its lifetime and holding them would keep dead
         views reachable.
 
-        NOT UNDER ``_lock``: the layout can go away inside a layer's
-        finaliser, which may run while this thread applies a count, and
-        waiting for the lock there would never end. A count applied
-        after the clear names a record that is no longer here, which
-        keeps nothing.
+        Finalizers may reenter while the old records are released.
         """
-        self._by_id.clear()
-        self._by_key.clear()
-        self._pending.clear()
-        self._described.clear()
-        self._claims.clear()
+        self._clear()
 
     def __len__(self) -> int:
         """How many layers are live in the registry.
@@ -785,7 +504,7 @@ class LayerStore:
             Record count, an id reserved for columns not yet built
             included.
         """
-        return len(self._by_id) + len(self._pending)
+        return self._length()
 
     def __repr__(self) -> str:
         """Record count and the next id to be issued.
@@ -795,4 +514,4 @@ class LayerStore:
         str
             One line.
         """
-        return f"<LayerStore layers={len(self._by_id)} next_id={self._next}>"
+        return self._summary()

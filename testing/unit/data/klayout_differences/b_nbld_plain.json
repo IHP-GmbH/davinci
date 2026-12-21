@@ -1,0 +1,335 @@
+{
+ "class": "NBL.d",
+ "command": "separation",
+ "davinci": {
+  "commit": "5a249ac5",
+  "count": 1,
+  "device": "cpu",
+  "items": [
+   [
+    [
+     10000,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     -1650,
+     10000,
+     -1650
+    ]
+   ]
+  ],
+  "outputs": {
+   "deck": [
+    [
+     10000,
+     0,
+     0,
+     0,
+     0,
+     -1650,
+     10000,
+     -1650
+    ]
+   ],
+   "transparent": [
+    [
+     10000,
+     0,
+     0,
+     0,
+     0,
+     -1650,
+     10000,
+     -1650
+    ]
+   ]
+  }
+ },
+ "dbu": 0.001,
+ "deck": "ihp",
+ "doc": {
+  "expectation": "0 pairs under the default shielding: nBuLay carries pwell_block's own boundary (pwell_block is drawn on nBuLay), whose edge at zero distance shields the region's bottom edge from the finger -- the documented adverse effect; 1 pair with 'transparent' (Davinci's answer). KLayout matches its documentation. The owner's principle (07 Dec 2026: a separation is between two different shapes) is met: the pair's two edges belong to two different shapes.",
+  "quote": "_drc_layer.rb:4059 (separation): \"This method performs a two-layer spacing check. [...] Locations where edges of the layer are closer than the specified distance to the other layer are reported as edge pair error markers. [...] As for the other DRC methods, merged semantics applies.\" _drc_layer.rb:3811 (shielded): \"'shielding' is a concept where an internal or external distance is measured only if the opposite edge is not blocked by other edges between. [...] Shielding is also effective at zero distance which has an adverse effect: Consider a case, where one layer A is a subset of another layer B. If you try to check the distance between features of B vs. A, you cannot use shielding, because B features which are identical to A features will shield those entirely. Shielding is enabled by default, but can be switched off with the \"transparent\" option.\"",
+  "verdict": "DOC_ADVERSE"
+ },
+ "expression_davinci": "region = layout.read_layer(46, 21).interacting(layout.read_layer(31, 0)); region.separation(layout.read_layer(32, 0), 2.2, metric=davinci.euclidean) [and with davinci.transparent]",
+ "expression_klayout": "nwell_drw = input(31, 0); pwell_block = input(46, 21); nbuLay_gen_nbulay = input(32, 0); nbl_d_pwl = pwell_block.interacting(nwell_drw); nbl_d_pwl.sep(nbuLay_gen_nbulay, 2.2.um, euclidian).output(\"deck\", \"d\"); nbl_d_pwl.sep(nbuLay_gen_nbulay, 2.2.um, euclidian, transparent).output(\"transparent\", \"t\")",
+ "id": "b_nbld_plain",
+ "klayout": {
+  "count": 0,
+  "deep": {
+   "count": 0,
+   "items": []
+  },
+  "flat": {
+   "count": 0,
+   "items": []
+  },
+  "items": [],
+  "mode": "deep",
+  "modes": {
+   "deep": {
+    "deck": [],
+    "transparent": [
+     [
+      10000,
+      0,
+      0,
+      0,
+      0,
+      -1650,
+      10000,
+      -1650
+     ]
+    ]
+   },
+   "flat": {
+    "deck": [],
+    "transparent": [
+     [
+      10000,
+      0,
+      0,
+      0,
+      0,
+      -1650,
+      10000,
+      -1650
+     ]
+    ]
+   }
+  },
+  "transparent": [
+   [
+    [
+     10000,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     -1650,
+     10000,
+     -1650
+    ]
+   ]
+  ],
+  "version": "KLayout 0.30.9"
+ },
+ "layers": {
+  "31/0": [
+   [
+    [
+     2000,
+     2000
+    ],
+    [
+     2000,
+     4000
+    ],
+    [
+     8000,
+     4000
+    ],
+    [
+     8000,
+     2000
+    ]
+   ]
+  ],
+  "32/0": [
+   [
+    [
+     0,
+     -4650
+    ],
+    [
+     0,
+     -1650
+    ],
+    [
+     10000,
+     -1650
+    ],
+    [
+     10000,
+     -4650
+    ]
+   ],
+   [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     6000
+    ],
+    [
+     10000,
+     6000
+    ],
+    [
+     10000,
+     0
+    ]
+   ],
+   [
+    [
+     4000,
+     6000
+    ],
+    [
+     4000,
+     8000
+    ],
+    [
+     6000,
+     8000
+    ],
+    [
+     6000,
+     6000
+    ]
+   ]
+  ],
+  "46/21": [
+   [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     6000
+    ],
+    [
+     10000,
+     6000
+    ],
+    [
+     10000,
+     0
+    ]
+   ]
+  ]
+ },
+ "provenance": {
+  "date": "2026-12-15",
+  "generator": "side_projects/kl_diff_tests_2026-12-07/gen_records.py",
+  "note": "deep results flattened before output; klayout.mode = the IHP reference deck's default; klayout.modes / davinci.outputs: every output, edge pairs as 8-lists (the test's form)"
+ },
+ "rule": "NBL.d",
+ "scene": {
+  "cells": {
+   "TOP": {
+    "insts": [],
+    "shapes": {
+     "31/0": [
+      [
+       [
+        2000,
+        2000
+       ],
+       [
+        2000,
+        4000
+       ],
+       [
+        8000,
+        4000
+       ],
+       [
+        8000,
+        2000
+       ]
+      ]
+     ],
+     "32/0": [
+      [
+       [
+        0,
+        0
+       ],
+       [
+        0,
+        6000
+       ],
+       [
+        10000,
+        6000
+       ],
+       [
+        10000,
+        0
+       ]
+      ],
+      [
+       [
+        4000,
+        6000
+       ],
+       [
+        4000,
+        8000
+       ],
+       [
+        6000,
+        8000
+       ],
+       [
+        6000,
+        6000
+       ]
+      ],
+      [
+       [
+        0,
+        -4650
+       ],
+       [
+        0,
+        -1650
+       ],
+       [
+        10000,
+        -1650
+       ],
+       [
+        10000,
+        -4650
+       ]
+      ]
+     ],
+     "46/21": [
+      [
+       [
+        0,
+        0
+       ],
+       [
+        0,
+        6000
+       ],
+       [
+        10000,
+        6000
+       ],
+       [
+        10000,
+        0
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  "top": "TOP"
+ },
+ "source": "hand-made",
+ "status": "REVIEW"
+}

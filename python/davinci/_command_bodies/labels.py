@@ -15,11 +15,9 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """THE LABEL HELPERS of ``texts`` / ``texts_not``: which rows match, and their boxes.
 
-Both answer in numpy -- the rows as a numpy index, the boxes placed by the
-placement tree's walk and wound by the C++ tidy.
+Selection returns ascending row indices. Box construction registers the rings
+after placement, window checks and winding.
 """
-
-import numpy as np
 
 __all__ = ["label_boxes", "label_rows"]
 
@@ -48,35 +46,22 @@ def label_rows(layer, want, glob):
 
     Notes
     -----
-    THE STRINGS ARE A PYTHON LIST AND NOTHING CAN MAKE THEM A
-    COLUMN. They live in a C++ ``std::vector<std::string>``;
-    ``TextArray``'s own docstring says they "cannot be viewed at
-    all" and that ``text`` builds the list once, on first access, by
-    design. So the match is ONE python pass over that list -- there
-    is no array to vectorize, which is why the marker is
-    ``strings`` and not a number-shaped one. It is proportional to
-    the labels of one text layer, the smallest carrier the engine
-    has, and every deck site asks it once per run.
-
-    AN EXACT MATCH AND A GLOB ARE ONE PASS, not two: the predicate
-    is chosen before the pass rather than inside it.
+    Match the public text list so edits to that list affect later selections.
     """
-    import fnmatch
+    return _label_rows(layer, want, glob, False)
 
-    strings = layer.text_array.text
-    if glob and want is not None and ("{" in want or "}" in want):
-        raise ValueError(
-            f"texts: {want!r} uses the reference's brace "
-            f"alternation, which davinci does not implement -- "
-            f"spell the alternatives as separate calls")
-    if want is None:
-        keep = range(len(strings))
-    else:
-        hit = ((lambda s: fnmatch.fnmatchcase(s, want)) if glob
-               else (lambda s: s == want))
-        keep = [i for i, s in enumerate(strings)      # loop-ok: strings
-                if hit(s)]
-    return np.asarray(keep, dtype=np.int64)
+
+def _label_rows(layer, want, glob, discard):
+    """Check the labels and collect positions when the caller consumes them.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Matching positions, or None after the checks for a refused command.
+    """
+    from davinci._kernel import _matching_text_rows
+
+    return _matching_text_rows(layer.text_array, want, glob, discard)
 
 
 def label_boxes(layer, rows, grow):
@@ -119,16 +104,9 @@ def label_boxes(layer, rows, grow):
     that wrapped would be read as a small number and pass -- so the raw
     point is checked first and the grown box after.
     """
-    from davinci import _kernel
-    from davinci.flatness import flatten_labels
-    px, py, _src = (np.asarray(c).astype(np.int64)  # loop-ok: three interface columns
-                    for c in flatten_labels(layer, rows))
-    _require_window(x=px, y=py)
-    x, y, sizes = _kernel.facade_point_boxes(px, py, -grow, -grow, grow, grow)
-    _require_window(x0=x[::4], x1=x[1::4], y0=y[::4], y1=y[2::4])
-    width = np.asarray(layer.text_array.x).dtype
-    x, y, sizes = _kernel.tidy_rings(x.astype(width), y.astype(width), sizes)
-    return type(layer).from_rings(layer, x, y, sizes)
+    from davinci._kernel import _build_label_boxes
+
+    return _build_label_boxes(layer, rows, grow)
 
 
 def _require_window(**cols):
@@ -149,12 +127,20 @@ def _require_window(**cols):
     The extremes are read as PYTHON integers, because ``abs`` on the most
     negative value of a signed width is that value again.
     """
-    from davinci._hostforms import COORD_BOUND
+    from davinci._kernel import _label_check_columns
 
-    for name, col in cols.items():          # loop-ok: args
-        if col.shape[0] and (int(col.max()) > COORD_BOUND
-                             or int(col.min()) < -COORD_BOUND):
-            raise OverflowError(
-                f"texts(as_boxes): {name} leaves the +-2**29 window this "
-                f"relation's integer products are proven inside -- a "
-                f"coordinate that far out would wrap int64 without raising")
+    _label_check_columns(cols)
+
+
+def _label_window_error(name):
+    """Report the first out-of-window coordinate column.
+
+    Parameters
+    ----------
+    name : str
+        Point or box side that failed its width check.
+    """
+    raise OverflowError(
+        f"texts(as_boxes): {name} leaves the +-2**29 window this "
+        f"relation's integer products are proven inside -- a "
+        f"coordinate that far out would wrap int64 without raising")

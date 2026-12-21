@@ -18,6 +18,10 @@
 
 #include "port/p2/expression.hpp"
 #include "port/expression_columns.hpp"
+#include "port/p2/reduction.hpp"
+#include <cstring>
+#include <ranges>
+#include <span>
 #include "port/ring_measures.hpp"
 #include "machine/column_ops.hpp"
 #include "bridge/edge_lines.hpp"
@@ -125,13 +129,13 @@ using expression_columns::each_row;
 using NodeColumn = expression_columns::NodeColumn<Value>;
 // One row's area and box (arithmetic over its own vertices; the perimeter and
 // the hole count are port/ring_measures', over all rows at once).
-Measurements measure(const geometry::LayerPolygons& data, const std::vector<size_t>& paths, int64_t dbu) {
+Measurements measure(const geometry::LayerPolygons& data, std::span<const int64_t> paths, int64_t dbu) {
     Measurements out;
     if (paths.empty()) return out;
     int64_t x0=0, x1=0, y0=0, y1=0;
     bool first = true;
     __int128 area = 0;
-    for (size_t index : paths) {
+    for (int64_t index : paths) {
         const auto& path = data.paths[index];
         __int128 twice = 0;
         for (size_t i=0; i<path.size(); ++i) {
@@ -226,52 +230,156 @@ std::pair<int64_t, int64_t> expression_work() {
     return {expression_columns::node_passes.load(), perimeter_edges.load()};
 }
 
+void variable_numbers(ExpressionColumn& out, p8::Column values, size_t count, bool scalar) {
+    if (scalar) {
+        double value;
+        export_property_numbers(values, &value);
+        out.numbers.resize(count);
+        std::fill(out.numbers.begin(), out.numbers.end(), value);
+    } else {
+        out.numbers.resize(count);
+        export_property_numbers(values, out.numbers.data());
+    }
+}
+
+// NumPy U columns contain fixed-width UTF-32, padded with trailing zeros.
+// Return the first invalid word so the exporter can report its codec error.
+size_t variable_unicode(ExpressionColumn& out, const char* data, ptrdiff_t stride,
+                        size_t characters, size_t count, bool swapped) {
+    out.text_kind = out.text_numeric = true;
+    out.numbers.resize(count);
+    out.strings.resize(count);
+    out.present.assign(count, 1);
+    const auto rows = std::views::iota(size_t{0}, count);
+    auto invalid = std::ranges::find_if(rows, [&](size_t row) {
+        const char* word = data + static_cast<ptrdiff_t>(row) * stride;
+        auto codepoint = [&](size_t i) {
+            uint32_t ch;
+            std::memcpy(&ch, word + i * sizeof(ch), sizeof(ch));
+            return swapped ? __builtin_bswap32(ch) : ch;
+        };
+        size_t length = characters;
+        while (length && !codepoint(length - 1)) --length;
+        auto& text = out.strings[row];
+        for (size_t i = 0; i < length; ++i) {
+            const uint32_t ch = codepoint(i);
+            if (ch > 0x10ffff || (ch >= 0xd800 && ch <= 0xdfff)) return true;
+            if (ch < 0x80) text.push_back(static_cast<char>(ch));
+            else {
+                const int tails = ch < 0x800 ? 1 : ch < 0x10000 ? 2 : 3;
+                const int lead = tails == 1 ? 0xc0 : tails == 2 ? 0xe0 : 0xf0;
+                text.push_back(static_cast<char>(lead | (ch >> (6 * tails))));
+                for (int shift = 6 * (tails - 1); shift >= 0; shift -= 6)
+                    text.push_back(static_cast<char>(0x80 | ((ch >> shift) & 0x3f)));
+            }
+        }
+        return false;
+    });
+    return invalid == rows.end() ? count : *invalid;
+}
+
+ExpressionProgram::Binding& ExpressionProgram::binding(size_t symbol) {
+    if (symbols_.size() <= symbol) symbols_.resize(symbol + 1);
+    return symbols_[symbol];
+}
+
+void ExpressionProgram::argument(size_t symbol, ExpressionColumn* value) {
+    auto& slot = binding(symbol);
+    slot.column = value ? static_cast<int64_t>(columns.size()) : -1;
+    if (value) columns.push_back(std::move(*value));
+}
+
+int64_t ExpressionProgram::reference(int64_t symbol) {
+    if (symbol < 0 || static_cast<size_t>(symbol) >= symbols_.size()) return -1;
+    const auto& bound = symbols_[symbol];
+    if (bound.local >= 0) return bound.local;
+    if (bound.column < 0) return -1;
+    ExpressionNode node;
+    node.op = "column";
+    node.column = bound.column;
+    return lower(node);
+}
+
+int64_t ExpressionProgram::lower(ExpressionNode& node) {
+    if (node.op == "var") return binding(node.column).local = node.inputs.at(0);
+    if (node.op == "call") {
+        if (node.text == "put") return node.inputs.at(0);
+        node.op = node.text == "skip" ? "skip" : (node.column < 0 ? "missing" : "column");
+    } else if (node.op == "attr") {
+        if (node.text != "shape.area" && node.text != "shape.perimeter" && node.text != "shape.holes" &&
+            node.text != "shape.bbox.width" && node.text != "shape.bbox.height")
+            throw std::invalid_argument("unknown shape measurement");
+        node.op = "shape";
+    }
+    nodes_.push_back(std::move(node));
+    return static_cast<int64_t>(nodes_.size() - 1);
+}
+
+void ExpressionProgram::property(const p8::NumericProps& store, size_t slot) {
+    auto& column = columns.at(slot);
+    column.text_kind = store.textual(slot);
+    column.numbers = store.numbers.at(slot);
+    column.strings = store.text.at(slot);
+    column.present = store.present.at(slot);
+}
+
+void ExpressionProgram::properties(const p8::NumericProps& store) {
+    columns.resize(store.numbers.size());
+    for (size_t i = 0; i < columns.size(); ++i) property(store, i);
+}
+
+std::vector<int64_t> ExpressionProgram::run(api::PolygonSet& source, int64_t dbu, bool rejected) const {
+    return expression_rows(source, nodes_, columns, dbu, rejected);
+}
+
+std::pair<std::vector<int64_t>, std::vector<int64_t>> ExpressionProgram::partition(api::PolygonSet& source,
+                                                                                    int64_t dbu) const {
+    return expression_partition(source, nodes_, columns, dbu);
+}
+
 void image_columns(std::vector<ExpressionColumn>& columns, size_t first,
-                   const std::vector<int64_t>& original) {
+                   p5::ColumnView original) {
     if (first > columns.size()) throw std::invalid_argument("invalid expression column range");
-    for (size_t k = first; k < columns.size(); ++k)
-        for (const auto row : original)
-            if (row < 0 || static_cast<size_t>(row) >= columns[k].numbers.size())
-                throw std::out_of_range("expression image source row outside variable column");
-    std::vector<ExpressionColumn> images(columns.size() - first);
-    for (size_t k = 0; k < images.size(); ++k) {
-        const auto& source = columns[first + k];
-        auto& out = images[k];
-        out.text_kind = source.text_kind; out.text_numeric = source.text_numeric;
+    auto variables = std::span(columns).subspan(first);
+    if (variables.empty()) return;
+    const size_t limit = std::ranges::min_element(variables, {}, [](const auto& col) {
+        return col.numbers.size();
+    })->numbers.size();
+    const auto invalid = [limit](int64_t row) { return row < 0 || static_cast<size_t>(row) >= limit; };
+    if (std::any_of(original.begin(), original.end(), invalid))
+        throw std::out_of_range("expression image source row outside variable column");
+
+    // Release each stored column as its images become available.
+    for (auto& source : variables) {
+        ExpressionColumn out;
+        out.text_kind = source.text_kind;
+        out.text_numeric = source.text_numeric;
         out.numbers.resize(original.size());
         if (!source.strings.empty()) out.strings.resize(original.size());
         if (!source.present.empty()) out.present.resize(original.size());
+        each_row(original.size(), [&](size_t i) {
+            const auto row = original[i];
+            if (invalid(row)) throw std::out_of_range("expression image source row outside variable column");
+            out.numbers[i] = source.numbers[row];
+            if (!out.strings.empty()) out.strings[i] = source.strings[row];
+            if (!out.present.empty()) out.present[i] = source.present[row];
+        });
+        source = std::move(out);
     }
-    std::vector<std::exception_ptr> errors(original.size());
-    #pragma omp parallel for schedule(static)
-    for (int64_t i = 0; i < static_cast<int64_t>(original.size()); ++i) {
-        try {
-            for (size_t k = 0; k < images.size(); ++k) {
-                const auto& source = columns[first + k];
-                auto& out = images[k];
-                out.numbers[i] = source.numbers[original[i]];
-                if (!out.strings.empty()) out.strings[i] = source.strings[original[i]];
-                if (!out.present.empty()) out.present[i] = source.present[original[i]];
-            }
-        } catch (...) { errors[i] = std::current_exception(); }
-    }
-    for (const auto& error : errors) if (error) std::rethrow_exception(error);
-    for (size_t k = 0; k < images.size(); ++k) columns[first + k] = std::move(images[k]);
 }
 
-std::vector<int64_t> expression_rows(api::PolygonSet& source,
-                                    const std::vector<ExpressionNode>& program,
-                                    const std::vector<ExpressionColumn>& columns,
-                                    int64_t dbu, bool rejected) {
+namespace {
+// The program's truth for every stored row, from one evaluation over all rows.
+std::vector<uint8_t> expression_kept(api::PolygonSet& source,
+                                     const std::vector<ExpressionNode>& program,
+                                     const std::vector<ExpressionColumn>& columns,
+                                     int64_t dbu) {
     if (dbu <= 0) throw std::invalid_argument("dbu must be positive");
     const auto kinds=types(program,columns);
     const auto& data = source.get_data();
     // The rows (a hull and the paths it owns), as every row predicate takes them.
     const auto stored = stored_rows(data);
     const size_t n = static_cast<size_t>(stored.rows);
-    std::vector<std::vector<size_t>> groups(n);
-    for (size_t k = 0; k < stored.ring_path.size(); ++k)
-        groups[static_cast<size_t>(stored.ring_row[k])].push_back(static_cast<size_t>(stored.ring_path[k]));
     // the shape columns the program reads, each once over all rows
     std::map<std::string, std::vector<double>> shape;
     bool need_box = false;
@@ -282,7 +390,17 @@ std::vector<int64_t> expression_rows(api::PolygonSet& source,
         }
     if (need_box) {
         std::vector<Measurements> measured(n);
-        each_row(n, [&](size_t r) { measured[r] = measure(data, groups[r], dbu); });
+        // The native row stream already places each hull before its holes.
+        const std::span<const int64_t> paths(stored.ring_path);
+        std::vector<size_t> starts(n + 1);
+        starts.back() = paths.size();
+        std::ranges::for_each(std::views::iota(size_t{0}, paths.size()), [&](size_t i) {
+            if (i == 0 || stored.ring_row[i] != stored.ring_row[i - 1])
+                starts[stored.ring_row[i]] = i;
+        });
+        each_row(n, [&](size_t r) {
+            measured[r] = measure(data, paths.subspan(starts[r], starts[r + 1] - starts[r]), dbu);
+        });
         for (auto& [key, column] : shape) {
             if (key == "shape.perimeter" || key == "shape.holes") continue;
             column.resize(n);
@@ -301,10 +419,31 @@ std::vector<int64_t> expression_rows(api::PolygonSet& source,
         shape["shape.perimeter"] = to_column(stored_perimeters(ops, stored), static_cast<double>(dbu));
     }
     if (shape.count("shape.holes")) shape["shape.holes"] = to_column(stored_hole_counts(ops, stored), 1.0);
-    const auto kept = evaluate_columns(n, program, columns, kinds, shape);
+    return evaluate_columns(n, program, columns, kinds, shape);
+}
+}
+
+std::vector<int64_t> expression_rows(api::PolygonSet& source,
+                                    const std::vector<ExpressionNode>& program,
+                                    const std::vector<ExpressionColumn>& columns,
+                                    int64_t dbu, bool rejected) {
+    const auto kept = expression_kept(source, program, columns, dbu);
     std::vector<int64_t> rows;
-    for (size_t row = 0; row < n; ++row)
+    for (size_t row = 0; row < kept.size(); ++row)
         if (bool(kept[row]) != rejected) rows.push_back(int64_t(row));
     return rows;
+}
+
+std::pair<std::vector<int64_t>, std::vector<int64_t>> expression_partition(
+    api::PolygonSet& source, const std::vector<ExpressionNode>& program,
+    const std::vector<ExpressionColumn>& columns, int64_t dbu) {
+    const auto kept = expression_kept(source, program, columns, dbu);
+    const auto selected = static_cast<size_t>(std::count_if(kept.begin(), kept.end(), [](uint8_t k) { return k != 0; }));
+    std::pair<std::vector<int64_t>, std::vector<int64_t>> out;
+    out.first.reserve(selected);
+    out.second.reserve(kept.size() - selected);
+    for (size_t row = 0; row < kept.size(); ++row)
+        (kept[row] ? out.first : out.second).push_back(int64_t(row));
+    return out;
 }
 }

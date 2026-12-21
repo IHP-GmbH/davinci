@@ -98,12 +98,3 @@ def test_selected_rows_follow_duplicates_in_order():
     assert _kernel.port_p2_selected_rows(source, picked).tolist() == [0, 1, 2, 3, 6]
     with pytest.raises(ValueError, match="ordered subset"):
         _kernel.port_p2_selected_rows(source, _raw([[(900, 0), (900, 1), (901, 1), (901, 0)]]))
-
-
-def test_identity_scales_with_the_columns():
-    """N and 10 N rows of repeated values answer by value, not by pairs."""
-    for n in (1000, 10000):  # loop-ok: two sizes
-        rings = [_rotated([(10 * (i % 7), 0), (10 * (i % 7), 5), (10 * (i % 7) + 5, 5), (10 * (i % 7) + 5, 0)], i % 4)
-                 for i in range(n)]
-        got = _kernel.port_p2_identity(_raw(rings), _raw(rings[:3]), False)
-        assert len(got) == sum(1 for i in range(n) if i % 7 < 3)

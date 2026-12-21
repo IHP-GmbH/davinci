@@ -413,6 +413,284 @@ Path64 distinct_vertices(const Path64& contour) {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// THE REFERENCE'S CONTOUR SIZING, PORTED (W328; decision 349: match KLayout
+// 0.30.9 exactly). A growth's polygon with a sloped edge is sized as the
+// reference sizes it: its contours stored as the reference stores a merged
+// polygon (kl_assign: compressed, started at the least point, the hull
+// clockwise and the holes counter-clockwise), each contour sized by
+// kl_size_points -- the reference's polygon_contour<int>::size (dbPolygon.cc)
+// with compute_normals, dpx and the vprod / sprod sign bands, operation for
+// operation in double precision (every translation unit builds with
+// -ffp-contract=off) -- and the result stored again by kl_assign (no
+// re-orientation). Each polygon's raw contours are then merged on their own
+// (the reference's SizingPolygonFilter: one SimpleMerge, winding > 0, per
+// polygon) and the polygons' answers merged together, which is the
+// reference's region answer read under merged semantics. Measured before this
+// port (15 Dec 2026, the 36 W328 scenes): the engine's merge of the
+// reference's own raw contours is the reference's merge on every hole-free
+// polygon, and merging all raw contours in ONE union instead of per polygon
+// misses the reference in all 36.
+// ---------------------------------------------------------------------------
+
+// The reference's rounding of a double to a coordinate (coord_traits<int>::
+// rounded): a half added away from zero, then truncated.
+inline int64_t kl_round(double v) { return static_cast<int64_t>(v > 0 ? v + 0.5 : v - 0.5); }
+
+struct KlVec {
+    double x = 0.0;
+    double y = 0.0;
+};
+inline KlVec kl_add(const KlVec& a, const KlVec& b) { return {a.x + b.x, a.y + b.y}; }
+inline KlVec kl_sub(const KlVec& a, const KlVec& b) { return {a.x - b.x, a.y - b.y}; }
+inline KlVec kl_scaled(const KlVec& a, double s) { return {a.x * s, a.y * s}; }
+inline double kl_vprod(const KlVec& a, const KlVec& b) { return a.x * b.y - a.y * b.x; }
+inline double kl_sprod(const KlVec& a, const KlVec& b) { return a.x * b.x + a.y * b.y; }
+inline double kl_length(const KlVec& a) { return std::sqrt(a.x * a.x + a.y * a.y); }
+constexpr double kKlEpsilon = 1e-10;                    // db::epsilon
+constexpr double kKlSqrt2 = 1.41421356237309504880;     // M_SQRT2
+constexpr double kKlSqrt1_2 = 0.70710678118654752440;   // M_SQRT1_2
+
+// dpx<Coord>: the reference's multiplication of a unit normal by the offset,
+// keeping an axis or 45-degree edge on the grid.
+KlVec kl_dpx(const KlVec& p, double d) {
+    if (std::fabs(p.x) < kKlEpsilon || std::fabs(p.y) < kKlEpsilon) {
+        return kl_scaled(p, static_cast<double>(kl_round(d)));
+    }
+    if (std::fabs(std::fabs(p.x) - std::fabs(p.y)) < kKlEpsilon) {
+        return kl_scaled(p, kKlSqrt2 * static_cast<double>(kl_round(d * kKlSqrt1_2)));
+    }
+    return kl_scaled(p, d);
+}
+
+// compute_normals: the edge direction ed and the offset nd of an edge vector
+// (vx, vy) for the (positive) offsets dx, dy.
+void kl_normals(int64_t vx, int64_t vy, int64_t dx, int64_t dy, int nsign, KlVec& ed, KlVec& nd) {
+    if (dx == dy) {
+        const double f = std::sqrt(static_cast<double>(vx) * static_cast<double>(vx) +
+                                   static_cast<double>(vy) * static_cast<double>(vy));
+        if (f < 1e-5) {  // coord_traits<double>::prec_distance
+            ed = KlVec{};
+            nd = KlVec{};
+        } else {
+            const double inv = 1.0 / f;
+            ed = KlVec{static_cast<double>(vx) * inv, static_cast<double>(vy) * inv};
+            nd = KlVec{-ed.y, ed.x};
+            nd = kl_dpx(nd, std::fabs(static_cast<double>(dx)) * nsign);
+        }
+    } else {
+        const double fdx = static_cast<double>(dx), fdy = static_cast<double>(dy);
+        const double fvx = static_cast<double>(vx), fvy = static_cast<double>(vy);
+        const double f = std::sqrt(fdx * fdx * fvy * fvy + fdy * fdy * fvx * fvx);
+        if (f < 1e-10) {  // coord_traits<double>::prec_area
+            if (dx == 0) {
+                ed = KlVec{0.0, 1.0};
+            } else if (dy == 0) {
+                ed = KlVec{1.0, 0.0};
+            } else {
+                ed = KlVec{};
+            }
+            nd = KlVec{};
+        } else {
+            const double s = fdx * fdy / f;
+            ed = KlVec{fvx * s, fvy * s};
+            nd = KlVec{static_cast<double>(-vy) * fdx * fdx, fvx * fdy * fdy};
+            const double t = nsign / f;
+            nd = KlVec{nd.x * t, nd.y * t};
+        }
+    }
+}
+
+// vprod_sign_for / sprod_sign_for for integer contours: zero within 1e-2.
+int kl_band_sign(double v) {
+    if (v <= -1e-2) return -1;
+    if (v < 1e-2) return 0;
+    return 1;
+}
+
+// polygon_contour<int>::size: the raw new points of one contour stored as
+// the reference stores it (no repeated point; started at its least point;
+// hull clockwise, hole counter-clockwise). Positive offsets grow.
+void kl_size_points(const Path64& pts, int64_t dx, int64_t dy, int mode, Path64& out) {
+    out.clear();
+    const size_t n = pts.size();
+    if ((dx == 0 && dy == 0) || n < 2) {
+        out = pts;
+        return;
+    }
+    double ext = 100.0;
+    if (mode == 0) {
+        ext = 0.0;
+    } else if (mode == 1) {
+        ext = std::sqrt(2.0) - 1.0;
+    } else if (mode == 2) {
+        ext = 1.0;
+    } else if (mode == 3) {
+        ext = std::sqrt(2.0) + 1.0;
+    } else if (mode == 4) {
+        ext = 10.0;
+    }
+    const bool outside = (dx + dy) > 0;
+    const int nsign = outside ? 1 : -1;
+    dx *= nsign;
+    dy *= nsign;
+    out.reserve(2 * n);
+    size_t p = 0, pp = 1;
+    KlVec ed, nd;
+    kl_normals(pts[pp].x - pts[p].x, pts[pp].y - pts[p].y, dx, dy, nsign, ed, nd);
+    do {
+        size_t ppp = pp + 1;
+        if (ppp == n) ppp = 0;
+        KlVec eed, nnd;
+        kl_normals(pts[ppp].x - pts[pp].x, pts[ppp].y - pts[pp].y, dx, dy, nsign, eed, nnd);
+        const int vpsign = kl_band_sign(kl_vprod(eed, ed)) * nsign;
+        const Point64 v = pts[pp];
+        const auto at = [&v](const KlVec& o) { return Point64(v.x + kl_round(o.x), v.y + kl_round(o.y)); };
+        if (vpsign <= 0) {
+            if (kl_length(nd) < kKlEpsilon) {
+                out.push_back(v);
+                out.push_back(at(nnd));
+            } else if (kl_length(nnd) < kKlEpsilon) {
+                out.push_back(at(nd));
+                out.push_back(v);
+            } else if (vpsign == 0 && kl_band_sign(kl_sprod(nd, nnd)) > 0) {
+                out.push_back(at(nd));
+            } else {
+                out.push_back(at(nd));
+                out.push_back(v);
+                out.push_back(at(nnd));
+            }
+        } else {
+            const double l1max = ext * kl_length(nd) / kl_length(ed);
+            const double l2max = ext * kl_length(nnd) / kl_length(eed);
+            const double dv = kl_vprod(ed, eed);
+            const double l1 = kl_vprod(kl_sub(nnd, nd), eed) / dv;
+            const double l2 = kl_vprod(kl_sub(nd, nnd), ed) / dv;
+            if ((l1 < -kKlEpsilon) != (l2 < -kKlEpsilon)) {
+                out.push_back(at(nd));
+                out.push_back(at(nnd));
+            } else if (l1 < l1max + kKlEpsilon && l2 < l2max + kKlEpsilon) {
+                out.push_back(at(kl_add(nd, kl_scaled(ed, l1))));
+            } else {
+                out.push_back(at(kl_add(nd, kl_scaled(ed, std::min(l1max, l1)))));
+                out.push_back(at(kl_sub(nnd, kl_scaled(eed, std::min(l2max, l2)))));
+            }
+        }
+        p = pp;
+        pp = ppp;
+        ed = eed;
+        nd = nnd;
+    } while (p != 0);
+}
+
+// polygon_contour::is_colinear without remove_reflected: p2 between its
+// collinear neighbours p1 and p3.
+bool kl_colinear(const Point64& p1, const Point64& p2, const Point64& p3) {
+    const Wide v = (Wide(p1.x) - p2.x) * (Wide(p3.y) - p2.y) - (Wide(p1.y) - p2.y) * (Wide(p3.x) - p2.x);
+    if (v != 0) return false;
+    return (Wide(p1.x) - p2.x) * (Wide(p3.x) - p2.x) + (Wide(p1.y) - p2.y) * (Wide(p3.y) - p2.y) < 0;
+}
+
+// point<int>::operator<: y first, then x.
+inline bool kl_less(const Point64& a, const Point64& b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
+
+// polygon_contour::assign with compression (remove_reflected false), no
+// manhattan packing: repeated points and points between two collinear
+// neighbours dropped, the contour started at its least point. With
+// `orient`, the orientation normalized (hull clockwise, hole counter-
+// clockwise: the points after the first reversed); without, kept. Fewer
+// than three points: empty.
+void kl_assign(const Path64& in, bool orient, bool hole, Path64& out) {
+    out.clear();
+    const size_t N = in.size();
+    if (N < 3) return;
+    // First round: count the kept points and find the least.
+    size_t p = 0;
+    Point64 plast = in[p++];
+    size_t pp = p;
+    Point64 pcurr = in[p++];
+    if (pcurr == plast) {
+        do {
+            pp = p;
+            pcurr = in[p++];
+        } while (pcurr == plast && p != N);
+        if (p == N) return;
+    }
+    if (p == N) p = 0;
+    bool min_set = false, one_round = false;
+    Point64 pmin;
+    size_t min = p, pstop = N, n = 0;
+    while (true) {
+        const Point64 pnext = in[p];
+        if (pcurr == plast || pcurr == pnext || kl_colinear(plast, pcurr, pnext)) {
+            // skipped
+        } else {
+            if (one_round) {
+                if (pp == pstop) break;
+            } else if (pstop == N) {
+                pstop = pp;
+            }
+            ++n;
+            if (!min_set || kl_less(pcurr, pmin)) {
+                pmin = pcurr;
+                min = pp;
+                min_set = true;
+            }
+            plast = pcurr;
+        }
+        pcurr = pnext;
+        pp = p;
+        if (++p == N) p = 0;
+        if (pp == 0) {
+            if (one_round) return;
+            one_round = true;
+        }
+    }
+    if (n < 3) return;
+    // Second round: copy from the least point.
+    out.reserve(n);
+    p = min;
+    plast = in[p++];
+    if (p == N) p = 0;
+    pcurr = in[p++];
+    if (p == N) p = 0;
+    Wide area = 0;
+    out.push_back(plast);
+    while (true) {
+        const Point64 pnext = in[p];
+        if (pcurr == plast || pcurr == pnext || kl_colinear(plast, pcurr, pnext)) {
+            // skipped
+        } else if (out.size() == n) {
+            area += Wide(plast.x) * pcurr.y - Wide(plast.y) * pcurr.x;
+            break;
+        } else {
+            out.push_back(pcurr);
+            area += Wide(plast.x) * pcurr.y - Wide(plast.y) * pcurr.x;
+            plast = pcurr;
+        }
+        pcurr = pnext;
+        if (++p == N) p = 0;
+    }
+    if (orient) {
+        const bool clockwise = area < 0;
+        if ((!clockwise) != hole) std::reverse(out.begin() + 1, out.end());
+    }
+}
+
+// One contour of a growth sized as the reference sizes it, as a ring of
+// the engine's orientation (the material to the left: hulls counter-
+// clockwise) for the positive merge: the contour as the reference stores
+// it, sized, stored again and turned back. Empty when nothing is left.
+void kl_sized_ring(const Path64& contour, bool hole, int64_t dx, int64_t dy, CornerMode mode, Path64& ring) {
+    ring.clear();
+    Path64 stored, raw;
+    kl_assign(contour, true, hole, stored);
+    if (stored.size() < 3) return;
+    kl_size_points(stored, dx, dy, static_cast<int>(mode), raw);
+    kl_assign(raw, false, hole, ring);
+    std::reverse(ring.begin(), ring.end());
+}
+
 // THE SWEPT RING of one contour: every joint, in order. With `reversed` the
 // contour is walked backwards -- the material is then on the right, so the
 // offset goes INTO it -- and the ring is reversed back at the end: the
@@ -1094,6 +1372,12 @@ int64_t growth_reach(int64_t dx, int64_t dy, CornerMode mode, int64_t budget) {
 std::atomic<bool> staged_shrink{true};
 // How many shrinks were taken in steps (staged_shrinks_taken).
 std::atomic<uint64_t> staged_shrinks{0};
+// set_shrink_batch's setting: a shrink of more polygons than this is
+// answered in batches of as many (shrink_in_batches); 0 turns it off.
+constexpr size_t kShrinkBatch = size_t{1} << 18;
+std::atomic<size_t> shrink_batch{kShrinkBatch};
+// How many shrinks were answered in batches (batched_shrinks_taken).
+std::atomic<uint64_t> batched_shrinks{0};
 
 // Carry cancellation through contour batches, shrink stages, and exact union.
 SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, int64_t dy, CornerMode mode,
@@ -1291,6 +1575,97 @@ bool shrink_in_stages(const geometry::LayerPolygons& merged, const std::vector<u
     return true;
 }
 
+// How many polygons (hull rings) a merged layer with topology holds.
+size_t hull_count(const geometry::LayerPolygons& merged) {
+    const size_t n = merged.paths.size();
+    size_t hulls = 0;
+    for (size_t k = 0; k < n; ++k) {
+        if (static_cast<size_t>(geometry::topology::normalize_owner_index(merged.owner_idx[k], n, k)) == k) ++hulls;
+    }
+    return hulls;
+}
+
+// A LARGE SHRINK IS ANSWERED IN BATCHES OF POLYGONS. A shrink's work is
+// per polygon: each merged polygon is swept and unioned on its own (its
+// rings travel together, MergePositiveEach), its answer lies inside it, and
+// no polygon's answer touches another's -- so the polygons can be taken in
+// any number of batches and the answers appended (append_answer), the same
+// rows as at once. What the batches change is the transient: a shrink of
+// N polygons at once holds N polygons' swept rings, owners, per-polygon
+// clusters and union output at its peak, about 1 KB per polygon. On
+// basilisk's Metal1 (10,273,794 merged polygons) the opening's first step,
+// ``metal1_drw.sized(-0.15)`` of the M1.e wide-line rule, took 65.7 s and
+// held 9.5 GiB above its answer at the peak (rss 3.0 -> 4.0 GiB, hwm 13.5
+// GiB) -- the metal1 table's peak, and a part of the run's. In batches of
+// kShrinkBatch polygons the transient is a batch's. Each batch is a full
+// shrink of its own (boxes as boxes, polygons shrunk away dropped, the
+// staged ladder where it applies), on a copy of its polygons' paths and
+// renumbered owners; the copy is spent before the next batch is made.
+// Only a shrink without a merged view is batched: a growth's rings are
+// unioned together across polygons; a view is made by the whole union.
+SizeRefusal shrink_in_batches(const geometry::LayerPolygons& merged, int64_t dx, int64_t dy,
+                              CornerMode mode, size_t batch, geometry::LayerPolygons& out,
+                              Cancellation cancel, bool extended_range) {
+    cancel.checkpoint();
+    const size_t n = merged.paths.size();
+    const auto owner_of = [&](size_t k) {
+        return static_cast<size_t>(geometry::topology::normalize_owner_index(merged.owner_idx[k], n, k));
+    };
+    // The hulls in path order, each ring filed under its hull: the rings
+    // of hull h are rings[first[h] .. first[h + 1]).
+    std::vector<int32_t> rank(n, -1);
+    size_t hulls = 0;
+    for (size_t k = 0; k < n; ++k) {
+        if (owner_of(k) == k) rank[k] = static_cast<int32_t>(hulls++);
+    }
+    std::vector<uint32_t> first(hulls + 1, 0);
+    for (size_t k = 0; k < n; ++k) ++first[static_cast<size_t>(rank[owner_of(k)]) + 1];
+    for (size_t h = 0; h < hulls; ++h) first[h + 1] += first[h];
+    std::vector<uint32_t> rings(n);
+    {
+        std::vector<uint32_t> next(first.begin(), first.end() - 1);
+        for (size_t k = 0; k < n; ++k) rings[next[static_cast<size_t>(rank[owner_of(k)])]++] = static_cast<uint32_t>(k);
+    }
+    std::vector<int32_t>().swap(rank);
+    out = geometry::LayerPolygons{};
+    out.layer_key = merged.layer_key;
+    out.topology_valid = true;
+    out.merge_normalized = true;
+    std::vector<int32_t> local(n, -1);  // a ring's index within its batch
+    for (size_t from = 0; from < hulls; from += batch) {
+        cancel.checkpoint();
+        const size_t to = std::min(from + batch, hulls);
+        const size_t begin = first[from];
+        const size_t end = first[to];
+        geometry::LayerPolygons part;
+        part.layer_key = merged.layer_key;
+        part.paths.reserve(end - begin);
+        part.owner_idx.reserve(end - begin);
+        part.parent_idx.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i) local[rings[i]] = static_cast<int32_t>(i - begin);
+        for (size_t i = begin; i < end; ++i) {
+            const size_t k = rings[i];
+            const size_t owner = owner_of(k);
+            part.paths.push_back(merged.paths[k]);
+            part.owner_idx.push_back(local[owner]);
+            part.parent_idx.push_back(owner == k ? -1 : local[owner]);
+        }
+        part.topology_valid = true;
+        part.merge_normalized = merged.merge_normalized;
+        geometry::LayerPolygons answer;
+        const SizeRefusal why =
+            size_merged_impl(part, dx, dy, mode, answer, nullptr, nullptr, true, cancel, extended_range);
+        if (why != SizeRefusal::Answered) {
+            out = geometry::LayerPolygons{};
+            return why;
+        }
+        part = geometry::LayerPolygons{};  // spent
+        append_answer(out, std::move(answer));
+    }
+    batched_shrinks.fetch_add(1, std::memory_order_relaxed);
+    return SizeRefusal::Answered;
+}
+
 }  // namespace
 
 bool set_staged_shrink(bool staged) {
@@ -1303,6 +1678,14 @@ bool set_tight_growth_reach(bool tight) {
 
 uint64_t staged_shrinks_taken() {
     return staged_shrinks.load(std::memory_order_relaxed);
+}
+
+size_t set_shrink_batch(size_t polygons) {
+    return shrink_batch.exchange(polygons, std::memory_order_relaxed);
+}
+
+uint64_t batched_shrinks_taken() {
+    return batched_shrinks.load(std::memory_order_relaxed);
 }
 
 // Poll between sizing stages and delegate cancellation to the final union.
@@ -1363,6 +1746,14 @@ SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, 
         return SizeRefusal::Answered;
     }
     const bool shrink = dx < 0 || dy < 0;
+    // A LARGE SHRINK IS TAKEN IN BATCHES OF POLYGONS (shrink_in_batches);
+    // the batches themselves come back here, each holding at most the batch's
+    // polygons (counted as hulls: a polygon's holes are rings of their own).
+    const size_t batch = shrink_batch.load(std::memory_order_relaxed);
+    if (shrink && may_stage && merged_view == nullptr && batch > 0 && merged.paths.size() > batch &&
+        merged.has_valid_topology() && hull_count(merged) > batch) {
+        return shrink_in_batches(merged, dx, dy, mode, batch, out, cancel, extended_range);
+    }
     SweepRules rules;
     rules.dx = static_cast<double>(std::llabs(dx));
     rules.dy = static_cast<double>(std::llabs(dy));
@@ -1404,6 +1795,28 @@ SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, 
     }
 
     cancel.checkpoint();
+    // THE REFERENCE'S CONTOURS FOR A SLOPED GROWTH (kl_sized_ring): every
+    // polygon of a growth with a sloped edge on any of its rings is sized as
+    // the reference sizes it and merged on its own first (below); a
+    // rectilinear polygon keeps its swept ring, which is the reference's
+    // answer already (its moved edges cross on grid points: nothing to
+    // round). The polygons are the rings' owners; without them the swept
+    // path stands for every ring.
+    const bool kl_growth = !shrink && merged.has_valid_topology();
+    std::vector<uint8_t> kl_polygon;  // per path: its polygon takes the reference's contours
+    size_t kl_paths = 0;
+    if (kl_growth) {
+        kl_polygon.assign(n, 0);
+        for (size_t k = 0; k < n; ++k) {
+            if (!is_rectilinear(merged.paths[k])) {
+                kl_polygon[static_cast<size_t>(geometry::topology::normalize_owner_index(merged.owner_idx[k], n, k))] = 1;
+            }
+        }
+        for (size_t k = 0; k < n; ++k) {
+            kl_polygon[k] = kl_polygon[static_cast<size_t>(geometry::topology::normalize_owner_index(merged.owner_idx[k], n, k))];
+            kl_paths += kl_polygon[k];
+        }
+    }
     // One swept ring per contour, independent of each other; for a box,
     // its answer; none for a polygon the shrink removes whole.
     Paths64 rings(n);
@@ -1414,6 +1827,11 @@ SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, 
         GridBox box;
         if (!boxed.empty() && boxed[k] != 0 && as_box(merged.paths[k], box)) {
             sized_box(box, dx, dy, rings[k]);
+            continue;
+        }
+        if (kl_paths != 0 && kl_polygon[k] != 0) {
+            const auto owner = static_cast<size_t>(geometry::topology::normalize_owner_index(merged.owner_idx[k], n, k));
+            kl_sized_ring(merged.paths[k], owner != k, dx, dy, mode, rings[k]);
             continue;
         }
         const Path64 vertices = distinct_vertices(merged.paths[k]);
@@ -1451,8 +1869,14 @@ SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, 
         }
         return false;
     };
+    // The reference's contours are never noded: their polygon's own merge
+    // settles them as the reference's does.
+    bool swept_sloped = false;
+    for (size_t k = 0; k < n && !swept_sloped; ++k) {
+        swept_sloped = (kl_paths == 0 || kl_polygon[k] == 0) && sloped(rings[k]);
+    }
     if (!shrink && (boxed.empty() || std::any_of(boxed.begin(), boxed.end(), [](uint8_t b) { return b == 0; })) &&
-        std::any_of(rings.begin(), rings.end(), sloped)) {
+        swept_sloped) {
         node_on_pixels(rings, cancel);
     }
     cancel.checkpoint();
@@ -1532,6 +1956,43 @@ SizeRefusal size_merged_impl(const geometry::LayerPolygons& merged, int64_t dx, 
         out = std::move(swept);
         out.topology_valid = true;
         out.merge_normalized = true;
+        return SizeRefusal::Answered;
+    }
+    if (kl_paths != 0 && swept.topology_valid) {
+        // THE REFERENCE'S TWO MERGES: the reference-sized polygons merged
+        // one by one (its SizingPolygonFilter), then everything together.
+        // The swept rings of the rectilinear polygons and the boxes' answers
+        // join the second merge as they are.
+        const size_t m = swept.paths.size();
+        std::vector<uint8_t> kl_path(m, 0);
+        for (size_t k = 0; k < n; ++k) {
+            if (renumbered[k] >= 0 && kl_polygon[k] != 0) kl_path[static_cast<size_t>(renumbered[k])] = 1;
+        }
+        geometry::LayerPolygons each, rest;
+        each.layer_key = rest.layer_key = merged.layer_key;
+        std::vector<int32_t> part_index(m, -1);
+        std::vector<uint8_t> rest_answered;
+        for (size_t i = 0; i < m; ++i) {
+            geometry::LayerPolygons& part = kl_path[i] != 0 ? each : rest;
+            part_index[i] = static_cast<int32_t>(part.paths.size());
+            part.paths.push_back(std::move(swept.paths[i]));
+            if (kl_path[i] == 0 && !answered.empty()) rest_answered.push_back(answered[i]);
+        }
+        for (size_t i = 0; i < m; ++i) {
+            geometry::LayerPolygons& part = kl_path[i] != 0 ? each : rest;
+            const int32_t owner = part_index[static_cast<size_t>(swept.owner_idx[i])];
+            part.owner_idx.push_back(owner);
+            part.parent_idx.push_back(owner == part_index[i] ? -1 : owner);
+        }
+        each.topology_valid = rest.topology_valid = true;
+        Paths64().swap(swept.paths);
+        geometry::LayerPolygons merged_each =
+            exact_boolean_split(each, nullptr, ExactOp::MergePositiveEach, merged.layer_key, nullptr, nullptr, nullptr, cancel);
+        each = geometry::LayerPolygons{};
+        append_answer(rest, std::move(merged_each));
+        if (!rest_answered.empty()) rest_answered.resize(rest.paths.size(), 0);
+        out = exact_boolean_split(rest, nullptr, ExactOp::MergePositive, merged.layer_key, merged_view, view_differs,
+                                  rest_answered.empty() ? nullptr : &rest_answered, cancel);
         return SizeRefusal::Answered;
     }
     out = exact_boolean_split(swept, nullptr, op, merged.layer_key, merged_view, view_differs,

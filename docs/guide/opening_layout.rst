@@ -93,28 +93,33 @@ The name must be a cell of the file:
 
 .. _usage-the-placed-extent:
 
-The placed extent
-^^^^^^^^^^^^^^^^^
+The extent
+^^^^^^^^^^
 
-:attr:`~davinci.Layout.extent` is the bounding box of the whole placed
-design, as a :class:`~davinci.Box`. A density deck turns it into a one-row
+:attr:`~davinci.Layout.extent` is the reference's ``extent``, as a
+:class:`~davinci.Box`: the chosen top cell's box over every layer and text of
+the file -- read or not, texts as their points, children through their
+placements. It is taken by probing the boxes the open already holds, so asking
+reads nothing and no read moves it. A density deck turns it into a one-row
 layer to measure against:
 
 .. doctest::
 
-   >>> str(layout.extent)
+   >>> chip_layout = davinci.Layout("demo.gds")
+   >>> str(chip_layout.extent)                     # nothing read: the top cell's box
    '(-1,-4;23,6)'
-   >>> chip = layout.extent.to_polygon_set()
+   >>> for lay, dt in chip_layout.layers:
+   ...     _ = chip_layout.read_layer(lay, dt)
+   >>> str(chip_layout.extent)                     # the reads do not move it
+   '(-1,-4;23,6)'
+   >>> chip = chip_layout.extent.to_polygon_set()
    >>> chip.size, str(chip.bbox)
    (1, '(-1,-4;23,6)')
 
-The extent bounds every shape the chosen top places, on every layer the file
-carries, labels included as their points -- not only the layers a deck names.
-It does not depend on which layers have been read: on a design whose
-placements are all quarter turns at unit magnification it is carried up from
-per-cell boxes taken in one walk of the file, and otherwise it bounds the
-layers already read from their stored rows and reads the others only to bound
-them.
+The box is built the reference's way: a path is bounded by its outline with
+square ends (round ones too), a placement off the quarter turn or magnified
+carries each layer's box by its four rounded corners, and an array adds its
+extreme sites -- so it is the same box the reference's ``extent`` gives.
 
 Hierarchy depth is computed at open; the native CSR cell graph is built
 when first accessed. It is held in C++ with NumPy accessors, rather than a

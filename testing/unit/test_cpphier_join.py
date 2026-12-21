@@ -45,7 +45,7 @@ import pytest
 from test_cpphier_partial import OTHER, VIA, _pairs, _pairs_kl, _planted
 
 import davinci
-from davinci import _cpphier, _cpphier_join, cpproute
+from davinci import _cpphier, _cpphier_join, _kernel, cpproute
 from davinci.settings import settings
 
 pytestmark = pytest.mark.host
@@ -238,12 +238,13 @@ def test_the_reached_cells_meet_every_image_a_grown_partner_meets(seed):
 
 
 @pytest.mark.parametrize("seed", range(40))
-def test_the_painted_zone_meets_every_box_a_grown_box_meets(seed, monkeypatch):
+def test_the_painted_zone_meets_every_box_a_grown_box_meets(seed):
     # random grown boxes and query boxes, corners often on a cell line or a
     # dbu either side, some queries far outside the grid, a coarse grid
     # (wide cells) or a fine one: a query meeting a grown box is never missed
+    # (the zone is the near join's native P7Zone, built as the join builds it)
     rng = np.random.default_rng(seed)
-    monkeypatch.setattr(_cpphier_join, "ZONE_GRID_SIDE", int(rng.choice([3, 64, 4096])))
+    grid_side = int(rng.choice([3, 64, 4096]))
     grow = int(rng.integers(0, 400))
     side = max(1, grow)
 
@@ -257,12 +258,12 @@ def test_the_painted_zone_meets_every_box_a_grown_box_meets(seed, monkeypatch):
     queries = np.concatenate((boxes(3000, 80 * side, int(rng.choice([1, side, 10 * side]))),
                               partners + (-grow, -grow, grow, grow),
                               np.array([[-10**9, -10**9, -10**9 + 5, -10**9 + 5]], dtype=np.int64)))
-    zone = _cpphier_join._PaintedZone(partners, grow)
+    zone = _kernel.P7Zone(partners, grow, grid_side)
     need = _meets(queries, partners + (-grow, -grow, grow, grow)).any(axis=1)
     got = zone.meets(queries)
     assert need.any() and not got[-1]
     assert not np.any(need & ~got)
-    assert not _cpphier_join._PaintedZone(np.zeros((0, 4), dtype=np.int64), grow).meets(queries).any()
+    assert not _kernel.P7Zone(np.zeros((0, 4), dtype=np.int64), grow, grid_side).meets(queries).any()
 
 
 def test_the_reached_cells_cost_no_more_for_larger_partner_boxes():

@@ -142,9 +142,31 @@ class Readings:
         """
         lane = self.lane_counters()
         reading = {name: int(lane.get(field, 0)) for name, field in LANE_FIELDS.items()}
-        reading["device"] = dict(self.device_counts())
-        reading["fallback"] = dict(self.fallback_counts())
+        # the commands by NAME: a test of the counters themselves may key them by any
+        # object (an int, a str subclass, one whose hash it later refuses); iterating the
+        # snapshot never hashes a key, and names sort and compare whatever the objects were
+        reading["device"] = _by_name(self.device_counts())
+        reading["fallback"] = _by_name(self.fallback_counts())
         return reading
+
+
+def _by_name(counts):
+    """A per-command count table keyed by each command's ``str``, counts of one name summed.
+
+    Parameters
+    ----------
+    counts : dict
+        Command to calls, as the route keeps them.
+
+    Returns
+    -------
+    dict
+        Name to calls.
+    """
+    named = {}
+    for command, calls in counts.items():  # loop-ok: the few commands a run names
+        named[str(command)] = named.get(str(command), 0) + calls
+    return named
 
 
 def difference(after, before):

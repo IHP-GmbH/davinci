@@ -29,11 +29,17 @@ def cell_extent(layout):
     tuple or None or bool
         Top-cell box, empty, or False when per-point projection is required.
     """
+    from davinci._core import Layout as CoreLayout
     from davinci.placement import layout_tree
 
     if layout._gtrans is not None or len(layout._top_ids) != 1:
         return False
     core = layout.core
+    if type(core) is CoreLayout:
+        seed = _kernel.facade_cell_box_seed(*core._cell_box_inputs(), _native=True)
+        if not seed:
+            return False
+        return layout_tree(core)._pinned_cell_extent(seed, int(layout._top_ids[0]))
     seed = _kernel.facade_cell_box_seed(
         core.cell_geometry_boxes(), core.cell_trans_columns())
     if not seed:
@@ -52,18 +58,32 @@ def variant_matrix(columns):
     dict
         Orthogonal codes and compact nonorthogonal entries.
     """
-    from davinci._core import linear_entries
+    return _kernel.placement_variant_matrix(columns)
 
-    cell = columns["cell"]
-    # The identity table is not needed by this compact matrix builder.
-    count = int(_kernel.facade_max(cell)) + 1
-    ortho, q, mirror, non, _ = _kernel.facade_matrix_info(
-        columns["angle"], columns["mag"], columns["mirror"], cell, count)
-    entries = linear_entries(*(
-        _kernel.facade_column(columns[name], rows=non)
-        for name in ("angle", "mag", "mirror")))  # loop-ok: transform columns
-    a, b, c, d = (_kernel.facade_column(c) for c in entries)  # loop-ok: matrix columns
-    return dict(a=a, b=b, c=c, d=d, nvid=non, ortho=ortho, q=q, m=mirror)
+
+def _selection_gather(column, rows, index=False):
+    """Compose a checked selection or gather its net ids.
+
+    Returns
+    -------
+    object
+        A native integer result, retaining the facade's typed conversion for external columns.
+    """
+    import numpy as np
+
+    if index:
+        return _kernel._p2_compose_reference(column, rows)
+    native = isinstance(rows, _kernel._P3Column) or isinstance(column, _kernel._P3Column)
+    if native and (type(column) is np.ndarray or isinstance(column, _kernel._P3Column)):
+        kinds = ("int32", "int64", "uint32", "bool", "uint8")
+        if column.ndim == 1 and column.dtype.isnative and column.dtype.name in kinds:
+            try:
+                return _kernel.port_p3_gather(column, rows, _owned=True)
+            except ValueError as exc:
+                if str(exc) == "row index outside column":
+                    raise IndexError("column row outside bounds") from exc
+                raise
+    return _kernel.facade_column(column, rows=rows)
 
 
 def select_rows(layer, rows):
@@ -78,14 +98,15 @@ def select_rows(layer, rows):
     from davinci.cpproute import CppLayer
 
     layer._check()
-    within = checked_rows(rows, layer.size, "select")
+    native = isinstance(rows, _kernel._P3Column) and rows.dtype.name == "int64"
+    within = (_kernel._p3_select_index(rows, layer.size) if native
+              else checked_rows(rows, layer.size, "select", _native=True))
     base_id = layer._ref_base_id if layer.is_ref else layer._require_registered()
-    idx = (within if not layer.is_ref else
-           _kernel.facade_column(layer._index_ref, "int64", within))
+    idx = _selection_gather(layer._buffer_index_ref, within, index=True) if layer.is_ref else within
     kind = layer._lay_type if layer.is_ref else layer._lay_type + "_ref"
     if isinstance(layer, CppLayer) and layer._cpp_hollow():
         handle = layer._cpp_rows_handle()
-        picked = handle if within.size == layer.size else handle.select(within)
+        picked = handle if len(within) == layer.size else _kernel._layer_pick(handle, within)
         out = layer._cpp_reference("select", handle, within, picked,
                                    merged=None if layer._clean else False)
     else:
@@ -94,8 +115,8 @@ def select_rows(layer, rows):
     out._clean = layer._clean
     if edges_known_merged(layer):
         mark_edges_merged(out)
-    if layer._net is not None:
-        out._net = _kernel.facade_column(layer._net, rows=within)
+    if _kernel._layer_net(layer) is not None:
+        out._net = _kernel._layer_take_net(_kernel._layer_net(layer), within)
         out._net_frame = layer._net_frame
     out._edge_owner_id = layer._edge_owner_id
     if layer._props is not None:
@@ -114,12 +135,10 @@ def flat_owner(like, x, y, sizes):
     from davinci.arrays import PolygonArray
     from davinci.layer import Layer
 
-    counts = _kernel.facade_column(sizes, "uint32")
-    variants = _kernel.facade_sequence(counts.size, "uint32")
+    counts, frames = _kernel._layer_flat_columns(sizes)
     out = Layer.from_vertices(
-        like.layer, like.datatype, x, y,
-        _kernel.facade_column(sizes, "int64"),
-        polygon_array=PolygonArray(variants, counts), layout=None)
+        like.layer, like.datatype, x, y, _kernel._layer_wide(sizes, native=True),
+        polygon_array=PolygonArray(frames, counts), layout=None)
     out._layout = like._layout
     if out._layout is not None:
         out._register(out._layout.store, is_original=False)
@@ -177,7 +196,7 @@ def flatten_layer(layer):
             with_source=layer._props is not None, budget=_memory_box_bytes())
         sizes, x, y = projected[:3]
         sources = projected[3] if len(projected) == 4 else None
-        x, y, sizes = (_kernel.facade_column(c) for c in (x, y, sizes))  # loop-ok: columns
+        x, y, sizes = _kernel.flat_own_columns(x, y, sizes)
     out = flat_owner(layer, x, y, sizes)
     out._props = _kernel.facade_props(layer._props, sources)
     retain_read_lifetime(out)
@@ -194,12 +213,10 @@ def retain_read_lifetime(layer):
     """
     if layer._layout is None or layer.size == 0:
         return
-    pointer = layer._x.ctypes.data
-    for record in layer._layout.store.originals("polygon"):  # loop-ok: read-layer metadata
-        if record.x.ctypes.data == pointer:
-            layer._layout._invalidate_with(
-                record.layer, record.datatype, "polygon", layer, layer.lay_id)
-            return
+    record = _kernel._layer_read_owner(layer)
+    if record is not None:
+        layer._layout._invalidate_with(
+            record.layer, record.datatype, "polygon", layer, layer.lay_id)
 
 
 def raw_layer(layer):
@@ -214,10 +231,10 @@ def raw_layer(layer):
     kind = layer._lay_type.removesuffix("_ref")
     if kind not in ("polygon", "edge"):
         raise TypeError("raw needs a polygon or edge layer")
-    if layer._raw_rows is not None:
-        out = flat_owner(layer, *_kernel.tidy_rings(*layer._raw_rows))
+    if _kernel._layer_raw_rows(layer, probe=True) is not None:
+        out = flat_owner(layer, *_kernel.tidy_rings(*_kernel._layer_raw_rows(layer), _native=True))
     else:
-        rows = _kernel.facade_sequence(layer.size, increment=True)
+        rows = _kernel.facade_sequence(layer.size, increment=True, _native=True)
         out = select_rows(layer, rows)
     out._raw = True
     return out
@@ -351,101 +368,7 @@ def report_rows(rows, size):
     array or None
         Strictly ascending positions.
     """
-    return None if rows is None else checked_rows(rows, size, "output")
-
-
-def polygon_report_arrays(layer, rows):
-    """Prepare report ring offsets, cells and vertices in C++.
-
-    Returns
-    -------
-    tuple
-        Cell ids, ring offsets, vertex offsets and coordinate columns.
-    """
-    from davinci._core import _flat_generated_rows, _top_cell_index
-
-    x, y, sizes, offsets = layer._host_row_vertices()
-    chosen = report_rows(rows, sizes.size)
-    if chosen is not None:
-        x, y, sizes, offsets = _kernel.facade_gather_rings(x, y, sizes, chosen)
-    if _flat_generated_rows(layer):
-        cells = _kernel.facade_sequence(
-            sizes.size, "uint32", _top_cell_index(layer.layout))
-    else:
-        variants = layer.polygon_array.cell_trans_id
-        if chosen is not None:
-            variants = _kernel.facade_column(variants, rows=chosen)
-        cells = report_variant_cells(layer.layout, variants)
-    return (cells, _kernel.facade_sequence(sizes.size + 1, "uint64", increment=True),
-            _kernel.facade_column(offsets, "uint64"), x, y)
-
-
-def pair_report_arrays(layer, rows):
-    """Prepare pair report columns in native storage.
-
-    Returns
-    -------
-    tuple
-        Cells, eight endpoint columns and symmetry.
-    """
-    from davinci._core import _top_cell_index
-
-    array = layer.edge_pair_array
-    chosen = report_rows(rows, array.size)
-    cols = tuple(_kernel.facade_column(getattr(array, name), rows=chosen)
-                 for name in ("a_x1", "a_y1", "a_x2", "a_y2",  # loop-ok: endpoint columns
-                              "b_x1", "b_y1", "b_x2", "b_y2"))
-    sym = (_kernel.facade_sequence(cols[0].size, "uint8")
-           if array.symmetric is None else
-           _kernel.facade_column(array.symmetric, "uint8", chosen))
-    cells = _kernel.facade_sequence(
-        cols[0].size, "uint32", _top_cell_index(layer.layout))
-    return (cells, *cols, sym)
-
-
-def edge_report_arrays(layer, rows):
-    """Resolve edge provenance and report columns in C++.
-
-    Returns
-    -------
-    tuple
-        Cell ids and the four endpoint columns.
-    """
-    from davinci._core import _top_cell_index
-
-    array = layer.edge_array
-    chosen = report_rows(rows, array.size)
-    ids, *cols = (_kernel.facade_column(getattr(array, name), rows=chosen)
-                  for name in ("poly_id", "x1", "y1", "x2", "y2"))  # loop-ok: edge columns
-    source = report_owner(layer)
-    # An edge owner can retain ids from several earlier carriers after joins
-    # and clipping. They are provenance labels, not positions in this owner's
-    # current edge column; only polygon and pair owners supply an index space.
-    if source.lay_type != "edge":
-        report_edge_ids(ids, source.size, source.lay_type)
-    if (source.lay_type in ("edge", "edge_pair")
-            or (not source.is_original and not source.deep_rows)):
-        cells = _kernel.facade_sequence(
-            ids.size, "uint32", _top_cell_index(layer.layout))
-    else:
-        owner_cells = report_variant_cells(layer.layout, source.polygon_array.cell_trans_id)
-        cells = _kernel.facade_column(owner_cells, rows=ids)
-    return (cells, *cols)
-
-
-def report_edge_ids(ids, size, kind="polygon"):
-    """Check provenance without imposing sortedness on edge owners.
-
-    Returns
-    -------
-    None
-        Nothing.
-    """
-    # A gather validates every id; its values are otherwise unused.
-    try:
-        _kernel.facade_column(_kernel.facade_sequence(size, "bool"), rows=ids)
-    except (IndexError, OverflowError) as exc:
-        raise ValueError(f"edge poly_id lies outside its {kind} owner") from exc
+    return None if rows is None else _kernel._report_rows_handle(rows, size).export()
 
 
 def report_owner(layer):
@@ -468,45 +391,6 @@ def report_owner(layer):
     return store.base(owner)
 
 
-def report_variant_cells(core, variants):
-    """Gather native cell ids while preserving the report's error contract.
-
-    Returns
-    -------
-    numpy.ndarray
-        Native-backed cell ids.
-    """
-    try:
-        return _kernel.facade_column(core.cell_trans_columns()["cell"], "uint32", variants)
-    except (IndexError, OverflowError) as exc:
-        raise ValueError("polygon variant id lies outside the layout registry") from exc
-
-
-def deep_report_source(layer, rows):
-    """Project a generated deep polygon subset using the native tree.
-
-    Returns
-    -------
-    Layer or None
-        A flat projection, or None for rows already reportable as stored.
-    """
-    from davinci._core import _in_identity_frames
-
-    if layer.layout is None:
-        return None
-    owner = layer._ref_base_id if layer.is_ref else layer.lay_id
-    rec = layer.layout.store.base(owner) if owner is not None else None
-    deep = rec.deep_rows if rec is not None else layer._deep_rows
-    if not deep:
-        return None
-    if (not layer.is_ref and rec is not None and rec.in_cells
-            and _in_identity_frames(layer, rec.polygon_array.cell_trans_id)):
-        return None
-    chosen = report_rows(rows, layer.size)
-    src = layer if chosen is None else select_rows(layer, chosen)
-    return flatten_layer(src)
-
-
 def deep_boxes(layer, local):
     """Sweep local boxes through the compiled placement tree.
 
@@ -515,26 +399,36 @@ def deep_boxes(layer, local):
     BBoxArray
         Native coordinate and occupancy columns per variant.
     """
-    from davinci._core import linear_entries
+    from davinci._core import Layout as CoreLayout, PlacementTree, _linear_entry_handles, _read_variant_inputs
     from davinci.arrays import BBoxArray
     from davinci.placement import layout_tree
 
-    ct = layer._layout.cell_trans_columns()
+    core = layer._layout
+    native = type(core) is CoreLayout
+    if native:
+        fields, _ = _read_variant_inputs(core)
+        ct = dict(zip(("cell", "angle", "mag", "mirror"), fields))
+    else:
+        ct = core.cell_trans_columns()
     ortho, quarter, mirror, non, ident = _kernel.facade_matrix_info(
         ct["angle"], ct["mag"], ct["mirror"], ct["cell"],
-        layer._layout.cell_count)
-    work = "float64" if non.size else "int64"
+        core.cell_count, _native=native)
+    work = "float64" if len(non) else "int64"
     matrix = _kernel.facade_dense_entries(
-        linear_entries(ct["angle"], ct["mag"], ct["mirror"]),
-        quarter, mirror, ortho)
-    boxes = [_kernel.facade_column(c, work) for c in  # loop-ok: box columns
-             (local.x_ll, local.y_ll, local.x_ur, local.y_ur)]
-    has = _kernel.facade_column(local.has, "uint8")
-    layout_tree(layer._layout).variant_boxes(
-        boxes, has, matrix, ident, _kernel.facade_column(ct["cell"], "int64"))
-    cols = tuple(_kernel.facade_round(c, layer.coord_dtype, k >= 2, has=has)
+        _linear_entry_handles(ct["angle"], ct["mag"], ct["mirror"]),
+        quarter, mirror, ortho, _native=native)
+    boxes, has = _kernel._lift_box_work(local, work, native)
+    tree = layout_tree(core)
+    if native and type(tree) is not PlacementTree:
+        # Custom tree methods receive the public writable arguments.
+        boxes = [col.export() for col in boxes]
+        has, ident = has.export(), ident.export()
+        matrix = tuple(col.export() for col in matrix)
+        native = False
+    tree.variant_boxes(boxes, has, matrix, ident, _kernel.facade_column(ct["cell"], "int64", _native=native))
+    cols = tuple(_kernel.facade_round(c, layer.coord_dtype, k >= 2, has=has, _native=native)
                  for k, c in enumerate(boxes))  # loop-ok: box columns
-    return BBoxArray(*cols, _kernel.facade_column(has, "bool"))
+    return BBoxArray(*cols, _kernel.facade_column(has, "bool", _native=native))
 
 
 def bounds(x, y):
@@ -602,12 +496,7 @@ def identity_frames(layer, variants):
     bool
         Whether every owner names its own identity frame.
     """
-    ct = layer.layout.cell_trans_columns()
-    _, _, _, _, ident = _kernel.facade_matrix_info(
-        ct["angle"], ct["mag"], ct["mirror"], ct["cell"], layer.layout.cell_count)
-    cells = _kernel.facade_column(ct["cell"], "int64", variants)
-    expected = _kernel.facade_column(ident, rows=cells)
-    return _kernel.facade_equal(expected, variants)
+    return _kernel.placement_identity(layer, variants)
 
 
 def as_flat_layer(layer):
@@ -680,22 +569,7 @@ def placement_columns(table, cell_of, live, lattice=False):
     dict
         Single or symbolic-array columns, gathered in C++.
     """
-    if isinstance(live, slice):
-        live = None
-    prefix = "a_" if lattice else "s_"
-    ref = _kernel.facade_column(table["ref_cell_trans_id"], "int64", live)
-    parent = _kernel.facade_column(table["parent_cell_trans_id"], "int64", live)
-    out = {prefix + "ref_ct": ref, prefix + "parent_ct": parent,
-           prefix + "ref_cell": _kernel.facade_column(cell_of, rows=ref),
-           prefix + "parent": _kernel.facade_column(cell_of, rows=parent)}
-    schema = (("x", "x"), ("y", "y"), ("cols", "columns"), ("rows", "rows"),
-              ("csx", "col_step_x"), ("csy", "col_step_y"),
-              ("rsx", "row_step_x"), ("rsy", "row_step_y")) if lattice else (
-                  ("dx", "x"), ("dy", "y"))
-    for name, source in schema:  # loop-ok: fixed placement schema
-        dtype = "int64" if name in ("cols", "rows") else None
-        out[prefix + name] = _kernel.facade_column(table[source], dtype, live)
-    return out
+    return _kernel.placement_columns(table, cell_of, live, lattice)
 
 
 def native_plan(core):
@@ -706,9 +580,19 @@ def native_plan(core):
     dict
         Native-backed numeric views and fixed plan metadata.
     """
-    from davinci.placement import layout_tree
+    from davinci._core import _placement_plan
 
-    tree = layout_tree(core)
+    return _placement_plan(core, False)
+
+
+def _foreign_native_plan(core, tree):
+    """Admit a caller's variant and placement tables through the column interface.
+
+    Returns
+    -------
+    dict
+        A fresh plan for the cached tree, with native-backed column exports.
+    """
     ct = core.cell_trans_columns()
     cell_of = _kernel.facade_column(ct["cell"], "int64")
     _, _, _, _, ident = _kernel.facade_matrix_info(
@@ -717,10 +601,8 @@ def native_plan(core):
     plan = {"cell_of": cell_of, "matrix": variant_matrix(ct),
             "n_cells": int(core.cell_count), "ident": ident,
             "level": _kernel.facade_column(tree.levels()), "top": tree.top,
-            "e_parent": _kernel.facade_column(parent, "int64"),
-            "e_child": _kernel.facade_column(child, "int64"),
-            "n_ct": cell_of.size, "_tree": tree,
-            "_flat_multiplicity": native_multiplicity(core)}
+            "e_parent": _kernel.facade_column(parent, "int64"), "e_child": _kernel.facade_column(child, "int64"),
+            "n_ct": cell_of.size, "_tree": tree, "_flat_multiplicity": native_multiplicity(core)}
     for name in ("angle", "mag", "mirror"):  # loop-ok: transform schema
         plan["ct_" + name] = _kernel.facade_column(ct[name])
     live = tree.live_rows()
@@ -730,7 +612,7 @@ def native_plan(core):
     return plan
 
 
-def row_variants(layer):
+def row_variants(layer, *, _native=False):
     """Resolve each row's stored frame through native provenance gathers.
 
     Returns
@@ -746,7 +628,7 @@ def row_variants(layer):
     base = layer._refbase() if layer.is_ref else None
     variants = getattr(base, "edge_variants", None) if base is not None else layer._edge_variants
     if variants is not None:
-        return _kernel.facade_column(variants, rows=layer._index_ref)
+        return _kernel.facade_column(variants, rows=layer._index_ref, _native=_native)
     source_id = layer.edge_owner_id
     if base is not None and base.lay_type == "polygon":
         owner = base
@@ -757,7 +639,7 @@ def row_variants(layer):
     if owner.lay_type != "polygon" or (not owner.is_original and not owner.deep_rows):
         return None
     return _kernel.facade_column(owner.polygon_array.cell_trans_id,
-                                 rows=layer.edge_array.poly_id)
+                                 rows=layer.edge_array.poly_id, _native=_native)
 
 
 def native_count(layer):
@@ -778,11 +660,9 @@ def native_count(layer):
     variants = row_variants(layer)
     if variants is None:
         return layer.size
-    cells = _kernel.facade_column(layer._layout.cell_trans_columns()["cell"],
-                                  "int64", variants)
-    weights = _kernel.facade_column(native_multiplicity(layer._layout),
-                                    "int64", cells)
-    return _kernel.facade_reduce(weights)
+    return _kernel.flat_weighted_count(
+        layer._layout.cell_trans_columns()["cell"], variants,
+        lambda: native_multiplicity(layer._layout))
 
 
 def native_bbox(layer):
@@ -793,8 +673,28 @@ def native_bbox(layer):
     Box
         Placed coordinates at the layout's run width.
     """
-    from davinci.placement import layout_tree
     from davinci.results import Box
+
+    coords = native_bbox_coords(layer)
+    width = 64 if layer.coord_dtype.name == "int64" else 32
+    return Box(coords, layer._dbu(), width,
+               source=(layer._layout, layer.layer, layer.datatype))
+
+
+def native_bbox_coords(layer):
+    """The placed box's corners in dbu, reduced in C++, before any width check.
+
+    Returns
+    -------
+    tuple or None
+        ``(lo_x, lo_y, hi_x, hi_y)``, or None for a layer with no rows.
+
+    Raises
+    ------
+    OverflowError
+        When the placements may carry a coordinate past the run width.
+    """
+    from davinci.placement import layout_tree
 
     layer._check()
     kind = layer._lay_type.removesuffix("_ref")
@@ -809,13 +709,9 @@ def native_bbox(layer):
     else:
         raise TypeError("bbox reduces a polygon or edge layer")
     if is_flat_rows(layer):
-        coords = bounds(x, y)
-    else:
-        coords = layout_tree(layer._layout).scalar_reduce(
-            x, y, offsets[:-1], sizes, row_variants(layer), "bbox")
-    width = 64 if layer.coord_dtype.name == "int64" else 32
-    return Box(coords, layer._dbu(), width,
-               source=(layer._layout, layer.layer, layer.datatype))
+        return bounds(x, y)
+    return layout_tree(layer._layout).scalar_reduce(
+        x, y, offsets[:-1], sizes, row_variants(layer), "bbox")
 
 
 def native_ratio(layer):
@@ -854,7 +750,7 @@ def native_multiplicity(core):
     return _kernel.facade_column(columns["multiplicity"], "int64")
 
 
-def checked_rows(rows, size, where):
+def checked_rows(rows, size, where, *, _native=False):
     """Validate array metadata and hand row decisions to C++.
 
     Returns
@@ -862,22 +758,7 @@ def checked_rows(rows, size, where):
     numpy.ndarray
         Native-backed strictly ascending int64 positions.
     """
-    import numpy as np
-
-    if isinstance(rows, (list, tuple)) and not rows:
-        return _kernel.facade_sequence(0)
-    raw = np.asarray(rows.cpu().numpy() if hasattr(rows, "cpu") else rows)
-    if raw.ndim != 1:
-        species = "a 1-D index array" if where == "output" else "a one-dimensional index array"
-        raise ValueError(f"{where}: rows must be {species}")
-    if raw.size == 0 and where == "select":
-        return _kernel.facade_sequence(0)
-    if raw.dtype.kind not in "iu" or (where == "select" and raw.dtype.name == "uint64"):
-        raise TypeError(f"{where}: rows must use an integer dtype (integer index positions)")
-    try:
-        return _kernel.facade_checked_rows(raw, size)
-    except (IndexError, OverflowError) as exc:
-        raise ValueError("rows must lie inside the layer") from exc
+    return _kernel._layer_checked_rows(rows, size, where, native=_native)
 
 
 def native_totals(layer):
@@ -902,48 +783,3 @@ def native_totals(layer):
                                   layer.polygon_array.cell_trans_id)
     weights = _kernel.facade_area_weights(plan)
     return count, _core.native_weighted_total(measures, cells, weights)
-
-
-def deep_edge_report_source(layer, rows):
-    """Project stored edge rows through the native placement tree.
-
-    Returns
-    -------
-    Layer or None
-        Top-frame edges, or None for rows already in that frame.
-    """
-    from davinci.arrays import EdgeArray
-    from davinci.layer import Layer
-    from davinci.placement import _memory_box_bytes, layout_tree
-    from davinci.settings import settings
-
-    if layer._lay_type.removesuffix("_ref") != "edge" or is_flat_rows(layer):
-        return None
-    chosen = report_rows(rows, layer.size)
-    src = layer if chosen is None else select_rows(layer, chosen)
-    variants = row_variants(src)
-    if variants is None:
-        return None
-    array = src.edge_array
-    x = _kernel.facade_points(array.x1, array.x2).reshape(-1)
-    y = _kernel.facade_points(array.y1, array.y2).reshape(-1)
-    sizes = _kernel.facade_sequence(array.size, value=2)
-    offsets = _kernel.facade_offsets(sizes)
-    projected = layout_tree(src._layout).expand(
-        x, y, offsets[:-1], sizes, variants, host=True, edge_rows=True,
-        threads=settings.threads or 1, with_source=True, budget=_memory_box_bytes())
-    order = _kernel.facade_stable_order(projected[3])
-    sizes = projected[0]
-    x, y = (_kernel.facade_column(c) for c in projected[1:3])  # loop-ok: columns
-    ids = _kernel.facade_sequence(sizes.size, increment=True)
-    out = Layer("edge", src.layer, src.datatype,
-                edge_array=EdgeArray(ids, *(
-                    _kernel.facade_column(c, rows=order)
-                    for c in (x[::2], y[::2], x[1::2], y[1::2]))),  # loop-ok: columns
-                layout=src._layout)
-    out._register(src._layout.store, is_original=False)
-    out._edge_owner_id = out.lay_id
-    if src._props is not None:
-        out._props = _kernel.facade_props(
-            src._props, _kernel.facade_column(projected[3], rows=order))
-    return out

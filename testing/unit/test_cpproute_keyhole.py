@@ -234,12 +234,14 @@ class TestShapes:
         assert answer.holes().count() == 2 * n * n
         _assert_round_trip(answer, read_back)
 
-    def test_holes_touching_their_hull_at_a_point(self):
-        n = 10
+    @pytest.mark.parametrize("n", [2, 10])
+    def test_holes_touching_their_hull_at_a_point(self, n):
         holes = [_diamond(10, 40 * j + 30, 10) for j in range(n)] + [_diamond(40 * i + 30, 10, 10) for i in range(n)]
         holes += [_rect(40 * i + 25, 40 * j + 25, 40 * i + 35, 40 * j + 35) for i in range(1, n) for j in range(1, n)]
-        answer, (_x, _y, sizes), read_back = _exported([_rect(0, 0, 40 * n + 20, 40 * n + 20)], holes)
+        answer, (x, y, sizes), read_back = _exported([_rect(0, 0, 40 * n + 20, 40 * n + 20)], holes)
         assert len(sizes) == answer.count()
+        for ring in np.split(np.column_stack((x, y)), np.cumsum(sizes)[:-1]):
+            assert np.any(ring != np.roll(ring, 1, axis=0), axis=1).all()
         _assert_round_trip(answer, read_back)
 
     def test_cuts_landing_on_hull_vertices(self):

@@ -52,15 +52,26 @@ and builds nothing, so the program that is installed IS the program that
 is tested. DAVINCI_COVERAGE=1 instruments it too, for the same reason it
 instruments both halves of the extension.
 
-EVERY COMPILE RUNS ON ALL CPUS BUT ONE by default -- the translation
-units of each extension and of the tool alike; DAVINCI_BUILD_JOBS=N sets
-the count instead (for a machine whose memory, not its CPUs, is the limit).
-`_toolbuild.default_jobs()` is the one place the number is decided.
-setuptools' own `--parallel` option could not do this: it fans out across
-EXTENSIONS, one thread per Extension object, so with two extensions it
-would compile at most two sources at once, each extension's sources still
-one after another. See `build_ext.build_extension` below for how the
-fan-out is done instead: per source, within each extension.
+EVERY COMPILE RUNS ON ALL CPUS BUT ONE by default, IN ONE POOL: the
+translation units of both extensions and of the tool go into one queue,
+the largest source first (the longest compile starts first, so the last
+ones to finish are short), and the links follow once the queue is done.
+DAVINCI_BUILD_JOBS=N sets the count instead (for a machine whose memory,
+not its CPUs, is the limit). `_toolbuild.default_jobs()` is the one place
+the number is decided. setuptools' own `--parallel` option could not do
+this: it fans out across EXTENSIONS, one thread per Extension object, so
+with two extensions it would compile at most two sources at once, each
+extension's sources still one after another. See
+`build_ext.build_extensions` below for how the one pool is run instead.
+
+CYTHON RUNS ON EVERY .pyx AT ONCE, one process per module (cythonize's
+`nthreads`, in fork processes: the default start method of python 3.14,
+forkserver, would import the running main script again in each worker),
+and writes the generated C++ under build/cython/, so the standing
+`rm -rf build` clears it with everything else.
+
+NO DEBUG INFORMATION: -g0 comes after python's own -g, so a build is -O3
+-g0 with the target's -march (below) and ships no .debug_* section.
 
 THE BUILD TARGETS THIS MACHINE'S CPU by default: DAVINCI_MARCH=native
 (the default) compiles every translation unit -- both extensions and the
@@ -77,14 +88,29 @@ CPU that has the instruction. The x86-64 baseline has none, so a generic
 build computes exactly what it computed before, and a native build
 computes the same.
 
+A TUNED BUILD, DAVINCI_TUNE=1 (install.sh --tune; off by default), reads
+the machine and adds to the flags above (`_toolbuild.tune_profile`): the
+CPU -march=native stands for, named (-march=NAME -mtune=NAME: on a hybrid
+CPU "native" also carries the core the compiler happens to run on);
+-fno-semantic-interposition -fno-plt -fno-math-errno on every unit and
+-Wl,-O1 -Wl,-Bsymbolic-functions on every link; and, with GCC, link-time
+optimisation, its jobs per link DAVINCI_LTO_JOBS -- which install.sh --tune
+sets from this machine's measured LTO memory (installer/ltomem.py) -- or
+every CPU the build may use (0 switches LTO off). -ffp-contract=off and the
+distance kernels' -fwrapv stay. A tuned build must answer exactly as the
+default one; it becomes the default only once measured faster.
+
 Metadata -- name, version, dependencies, packages -- is NOT here. It is
 in pyproject.toml's [project] table, which is authoritative; repeating
 any of it here creates a second copy to drift. This file declares only
 what a declarative table cannot express: the extension, the tool, and
 how they are built.
 """
+import functools
 import logging
+import multiprocessing
 import os
+import re
 import runpy
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -103,6 +129,7 @@ ENGINE = os.path.dirname(ROOT)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 import _toolbuild                                        # noqa: E402
+import _cudabuild                                        # noqa: E402
 
 # Under build/ so that the standing `rm -rf build davinci/_core.cpp`
 # clears the tool as well -- one gesture, no stale binary surviving it.
@@ -125,6 +152,7 @@ SOURCES = [
     "../src/core/io/parsers/oasis_substrate.cpp",
     # hierarchy
     "../src/core/hierarchy/layout_database.cpp",
+    "../src/core/hierarchy/study_columns.cpp",
     "../src/core/hierarchy/layout_database_probe.cpp",
     "../src/core/io/layout_probe.cpp",
     "../src/core/io/route_select.cpp",
@@ -136,6 +164,7 @@ SOURCES = [
     "../src/core/hierarchy/layer_reader.cpp",
     "../src/core/hierarchy/lift_walk.cpp",
     "../src/core/hierarchy/placement_tree.cpp",
+    "../src/core/hierarchy/klayout_extent.cpp",
     "../src/core/hierarchy/deep_scalar.cpp",
     "../src/core/hierarchy/row_frames.cpp",
 ]
@@ -154,7 +183,9 @@ MACROS = [("DAVINCI_ENGINE_VERSION", '"' + runpy.run_path(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "davinci", "_version.py"))["__version__"] + '"')]
 DIRECTIVES = {"language_level": 3}
 
-COMPILE_ARGS += _toolbuild.march_flags()
+# THE TUNED BUILD (DAVINCI_TUNE=1, see the top of this file): None unless asked for.
+TUNE = None if COVERAGE else _toolbuild.tune_profile()
+COMPILE_ARGS += TUNE.march if TUNE else _toolbuild.march_flags()
 
 if COVERAGE:
     # -fprofile-update=atomic because the reader is OpenMP: the default
@@ -177,7 +208,17 @@ if COVERAGE:
                ("CYTHON_USE_SYS_MONITORING", "0")]
     DIRECTIVES.update(linetrace=True, binding=True)
 else:
-    COMPILE_ARGS += ["-O3"]
+    # -g0 after python's default -g: optimised, without debug information.
+    COMPILE_ARGS += ["-O3", "-g0"]
+
+if TUNE:
+    # After -O3: the tuned flags, and the link flags (an LTO link is given
+    # the compile flags too, so it optimises the program as the units were).
+    COMPILE_ARGS += TUNE.compile
+    LINK_ARGS += _toolbuild.tune_link_args(TUNE, COMPILE_ARGS)
+
+# Cython's output goes under build/, cleared by the standing `rm -rf build`.
+CYTHON_BUILD_DIR = os.path.join("build", "cython")
 
 extension = Extension(
     name="davinci._core",
@@ -206,8 +247,19 @@ KERNEL_SOURCES = ["davinci/_kernel.pyx"] + [
         "bridge/rings.cpp",
         "bridge/keyhole.cpp",
         "bridge/exact.cpp",
+        "bridge/exact_walks.cpp",
+        "bridge/exact_tasks.cpp",
+        "bridge/exact_split.cpp",
+        "bridge/exact_crossings.cpp",
+        "bridge/manhattan_union.cpp",
+        "bridge/exact_reach_spans.cpp",
+        "bridge/exact_merge_spans32.cpp",
+        "bridge/exact_merge_spans64.cpp",
         "bridge/piece_sort.cpp",
         "bridge/edge_clip.cpp",
+        "bridge/edge_clip_cutters.cpp",
+        "bridge/edge_clip_walk.cpp",
+        "bridge/edge_clip_rows.cpp",
         "bridge/sizer.cpp",
         "bridge/distance.cpp",
         "bridge/edge_lines.cpp",
@@ -220,6 +272,9 @@ KERNEL_SOURCES = ["davinci/_kernel.pyx"] + [
         "bridge/edge_extend.cpp",
         "bridge/corner_marks.cpp",
         "checks/distance_checks.cpp",
+        "checks/distance_checks_rows.cpp",
+        "checks/distance_checks_positive.cpp",
+        "checks/distance_checks_empty.cpp",
         "checks/pipeline.cpp",
         "checks/pair_rules.cpp",
         # the device lane of the self-pool checks (GPU libraries loaded at run time)
@@ -248,6 +303,9 @@ KERNEL_SOURCES = ["davinci/_kernel.pyx"] + [
         # the hierarchical two-layer index and driver (davinci._cpphier, davinci._cppgpu)
         "hier/index.cpp",
         "hier/two_layer.cpp",
+        "hier/two_layer_build.cpp",
+        "hier/two_layer_solve.cpp",
+        "hier/two_layer_run.cpp",
         # the merge audit of one hierarchical layer (davinci._cpphier)
         "hier/merge_audit.cpp",
         # the halo map of one hierarchical layer (the deep resolve's pairs)
@@ -258,12 +316,19 @@ KERNEL_SOURCES = ["davinci/_kernel.pyx"] + [
         "hier/lift_clip.cpp",
         # the hierarchical read merge of one layer (davinci._cpphmerge)
         "hier/hier_merge.cpp",
+        "hier/hier_merge_search.cpp",
+        "hier/hier_merge_resolve.cpp",
+        "hier/hier_merge_views.cpp",
         # the deep merge under bending placements: clusters level by level (davinci._cppcmds)
         "hier/bent_merge.cpp",
         # how an audited layer's placed images lie against a flat region
         "hier/image_relation.cpp",
         "api/layout_cache.cpp",
         "api/polygon_set.cpp",
+        "api/polygon_set_edges.cpp",
+        "api/polygon_set_filters.cpp",
+        "api/polygon_set_join.cpp",
+        "api/polygon_set_booleans.cpp",
         "api/polygon/component_grouping.cpp",
         "api/polygon/grid.cpp",
         "api/edge_set.cpp",
@@ -282,12 +347,19 @@ KERNEL_SOURCES = ["davinci/_kernel.pyx"] + [
         "io/memory_cache.cpp",
         "io/stream_reader.cpp",
         "geometry/polygon_merger.cpp",
+        "geometry/polygon_merger_holes.cpp",
+        "geometry/polygon_merger_stitch.cpp",
+        "geometry/polygon_merger_union.cpp",
+        "geometry/merge_snap.cpp",
         "geometry/packed_rings.cpp",
         "geometry/polygon_healer.cpp",
+        "geometry/polygon_healer_paths.cpp",
+        "geometry/polygon_healer_heal.cpp",
         "geometry/polygon_stitcher.cpp",
         "geometry/topology.cpp",
         "geometry/edge_pair_marker.cpp",
         "geometry/boolean_engine.cpp",
+        "geometry/boolean_engine_groups.cpp",
         "geometry/density_analyzer.cpp",
         "filtering/polygon_relation.cpp",
         "filtering/edge_relation.cpp",
@@ -362,6 +434,41 @@ kernel_extension = Extension(
     language="c++",
 )
 
+# THE KERNEL'S PARTS. davinci._kernel is compiled from _kernel.pyx and every
+# davinci/_kernel_<part>.pyx beside it: each is its own Cython module, so
+# each is one generated C++ unit and they compile side by side, where the
+# one module was a 37 MiB unit that held a single core for minutes. They
+# are all linked into _kernel's ONE shared object, so the C++ kernel and its
+# state exist once. A part is cythonized under its own name (its own
+# PyInit__kernel_<part>); davinci/_kernelparts.py imports it from that
+# file, and davinci._kernel re-exports every name.
+KERNEL_PARTS = [
+    Extension(f"davinci.{name[:-4]}", [f"davinci/{name}"], include_dirs=kernel_extension.include_dirs,
+              language="c++")
+    for name in sorted(os.listdir(os.path.join(ROOT, "davinci")))
+    if name.startswith("_kernel_") and name.endswith(".pyx")]
+
+
+def _with_parts(modules):
+    """The two extensions to build, the kernel's parts linked into the kernel.
+
+    Parameters
+    ----------
+    modules : list of Extension
+        `_cythonize`'s answer for the core, the kernel and every part.
+
+    Returns
+    -------
+    list of Extension
+        ``davinci._core`` and ``davinci._kernel``, the latter with every
+        part's generated C++ among its sources.
+    """
+    by_name = {module.name: module for module in modules}
+    kernel = by_name["davinci._kernel"]
+    for part in KERNEL_PARTS:                       # loop-ok: one per part
+        kernel.sources += by_name[part.name].sources
+    return [by_name["davinci._core"], kernel]
+
 
 class build_ext(_build_ext):
     """Build the extensions, and the tool beside them.
@@ -388,25 +495,27 @@ class build_ext(_build_ext):
     sys.prefix: the same place, without the text path.
     """
 
-    def build_extension(self, ext):
-        """Compile the extension's sources in parallel, then link.
-
-        Parameters
-        ----------
-        ext : Extension
-            One of the two extensions this build declares.
+    def build_extensions(self):
+        """Compile every unit of both extensions and the tool in one pool, then link.
 
         Notes
         -----
-        The compiler's `compile` is REPLACED FOR THE DURATION OF THIS
-        CALL with one that hands each source to a thread pool of
-        `_toolbuild.default_jobs()` workers. It is written in terms of
-        the same three internals distutils' own `compile` is --
-        `_setup_compile` (which objects to build, and their directories
-        made), `_get_cc_args` (the preprocessor and `-c` arguments) and
-        `_compile` (one source to one object) -- so nothing about WHAT
-        is compiled changes, only how many at once. The link that
-        follows is untouched.
+        Three steps:
+
+        1. Each extension goes through setuptools' own `build_extension`
+           with the compiler's `compile` and `link_shared_object` REPLACED
+           FOR THE DURATION OF THIS CALL: `compile` records one job per
+           object still to build and returns the object list, the link is
+           recorded and deferred. The jobs are written in terms of the
+           same three internals distutils' own `compile` is --
+           `_setup_compile` (which objects to build, and their directories
+           made), `_get_cc_args` (the preprocessor and `-c` arguments) and
+           `_compile` (one source to one object) -- so nothing about WHAT
+           is compiled changes, only how many at once. The tool's units
+           (`_toolbuild.plan`) join the same list.
+        2. One thread pool of `_toolbuild.default_jobs()` workers runs
+           them all, the largest source first.
+        3. The links run, side by side, once every compile is done.
 
         UNIX COMPILERS ONLY. MSVC overrides `compile()` wholesale and
         has no per-object step to fan out; the `-std=c++20 -fopenmp`
@@ -414,86 +523,82 @@ class build_ext(_build_ext):
         this project has.
         """
         compiler = self.compiler
+        self.announce("davinci: " + _toolbuild.describe(TUNE), logging.INFO)
         if compiler.compiler_type != "unix":
-            super().build_extension(ext)
+            super().build_extensions()
+            self._tool = _toolbuild.build(TOOL_DIR, coverage=COVERAGE)
             return
-
-        jobs = _toolbuild.default_jobs()
-        serial = compiler.compile
-
-        def compile(sources, output_dir=None, macros=None, include_dirs=None,
-                    debug=0, extra_preargs=None, extra_postargs=None,
-                    depends=None):
-            """distutils' `compile`, with the per-object step fanned out.
-
-            Parameters
-            ----------
-            sources : list of str
-                The translation units.
-            output_dir, macros, include_dirs, debug, extra_preargs, \
-            extra_postargs, depends
-                Exactly as `CCompiler.compile` takes them.
-
-            Returns
-            -------
-            list of str
-                Every object file, built or not, in source order.
-            """
-            macros, objects, extra_postargs, pp_opts, build = \
-                compiler._setup_compile(output_dir, macros, include_dirs,
-                                        sources, depends, extra_postargs)
-            cc_args = compiler._get_cc_args(pp_opts, debug, extra_preargs)
-            todo = [(obj, *build[obj]) for obj in objects if obj in build]
-            if not todo:
-                return objects
-            workers = min(jobs, len(todo))
-            self.announce(
-                f"davinci: compiling {len(todo)} translation units, "
-                f"{workers} at a time", logging.INFO)
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [
-                    pool.submit(compiler._compile, obj, src, kind,
-                                cc_args, _postargs_for(src, extra_postargs),
-                                pp_opts)
-                    for obj, src, kind in todo]
-                try:
-                    for future in futures:          # loop-ok: one per source
-                        future.result()
-                except BaseException:
-                    # The first failure is the one that matters; do not
-                    # spend the remaining cpus on compiles whose result
-                    # nobody will link.
-                    pool.shutdown(cancel_futures=True)
-                    raise
-            return objects
-
-        compiler.compile = compile
+        self.check_extensions_list(self.extensions)
+        units, links = [], []
+        serial = (compiler.compile, compiler.link_shared_object)
+        compiler.compile = functools.partial(_record_compiles, compiler, units)
+        compiler.link_shared_object = functools.partial(_record_link, serial[1], links)
         try:
-            super().build_extension(ext)
+            for ext in self.extensions:             # loop-ok: one per extension
+                self.build_extension(ext)
         finally:
-            compiler.compile = serial
+            compiler.compile, compiler.link_shared_object = serial
+        tool = _toolbuild.plan(TOOL_DIR, coverage=COVERAGE)
+        if tool is not None:
+            units += [(os.path.getsize(src), functools.partial(_toolbuild.compile_unit, argv))
+                      for src, argv in tool.units]
+            links.append(functools.partial(_toolbuild.finish, tool))
+        units += self._cuda_units()
+        _run_pool(self, units, "compiling {n} translation units, {w} at a time")
+        results = _run_pool(self, [(0, link) for link in links], "linking {n} products")
+        self._tool = results[-1] if tool is not None else None
+
+    def _cuda_units(self):
+        """The CUDA routes' programs as compile jobs of the pool (python/_cudabuild.py).
+
+        Returns
+        -------
+        list of tuple
+            ``(cost, job)`` per program: each writes its fatbin beside the
+            kernel extension, the costliest first in the pool (nvcc is the
+            slowest compile). None when the builder's probe finds no CUDA
+            compiler or no card; the log says which.
+        """
+        cuda = _cudabuild.plan()
+        package = os.path.dirname(self.get_ext_fullpath("davinci._kernel"))
+        decision = (f"built for {cuda.arch_text} by {cuda.nvcc} ({cuda.version})" if cuda.programs
+                    else f"not built: {cuda.reason}")
+        # route 3 (unified memory): the same programs, where a card and the driver can run it
+        unified_built, unified = _cudabuild.unified_verdict(
+            cuda, _cudabuild.unified_facts() if cuda.programs else {},
+            os.environ.get("DAVINCI_CUDA_UVM", "").strip())
+        _cudabuild.record(package, decision, unified)
+        self.announce(f"davinci: the CUDA routes are {decision}",
+                      logging.INFO if cuda.programs else logging.WARNING)
+        self.announce(f"davinci: {unified}", logging.INFO if unified_built else logging.WARNING)
+        if not cuda.programs:
+            return []
+        scratch = os.path.join(self.build_temp, "cuda")
+        return [(1 << 40, functools.partial(_cudabuild.compile_program, cuda, program, package, scratch))
+                for program in cuda.programs]
 
     def run(self):
-        """Build the extensions, then the tool into build/tools/.
+        """Build the extensions and the tool into build/tools/.
 
         A build tree kept from a build with other flags (another
-        DAVINCI_MARCH) is rebuilt whole: setuptools reuses an object by
-        its timestamp alone, so a generic build would otherwise link the
-        native objects left from the build before it.
+        DAVINCI_MARCH, or DAVINCI_TUNE) is rebuilt whole: setuptools reuses
+        an object by its timestamp alone, so a generic build would otherwise
+        link the native objects left from the build before it.
         """
         stamp = os.path.join(self.build_temp, "davinci-flags.txt")
-        flags = " ".join(KERNEL_COMPILE_ARGS + CHECKS_EXTRA_FLAGS)
+        flags = " ".join(KERNEL_COMPILE_ARGS + CHECKS_EXTRA_FLAGS + LINK_ARGS)
         try:
             with open(stamp, encoding="utf-8") as handle:
                 if handle.read() != flags:
                     self.force = True
         except OSError:
             self.force = True
+        self._tool = None
         super().run()
         os.makedirs(self.build_temp, exist_ok=True)
         with open(stamp, "w", encoding="utf-8") as handle:
             handle.write(flags)
-        if _toolbuild.build(TOOL_DIR, coverage=COVERAGE) is None:
+        if self._tool is None:
             # No C++ compiler -- which cannot happen if the extension
             # above just compiled, so this is the path where setup() was
             # reached some other way. Say so; silence would look like
@@ -504,9 +609,153 @@ class build_ext(_build_ext):
                 logging.WARNING)
 
 
+def _record_compiles(compiler, units, sources, output_dir=None, macros=None,
+                     include_dirs=None, debug=0, extra_preargs=None,
+                     extra_postargs=None, depends=None):
+    """distutils' `compile`, recording one job per object instead of compiling.
+
+    Parameters
+    ----------
+    compiler : CCompiler
+        The unix compiler the jobs run on.
+    units : list
+        Receives ``(cost, job)`` per object still to build: the source's
+        size in bytes, and a callable that compiles it.
+    sources : list of str
+        The translation units.
+    output_dir, macros, include_dirs, debug, extra_preargs, \
+    extra_postargs, depends
+        Exactly as `CCompiler.compile` takes them.
+
+    Returns
+    -------
+    list of str
+        Every object file, built or not, in source order.
+    """
+    macros, objects, extra_postargs, pp_opts, build = compiler._setup_compile(
+        output_dir, macros, include_dirs, sources, depends, extra_postargs)
+    cc_args = compiler._get_cc_args(pp_opts, debug, extra_preargs)
+    units += [(_unit_cost(build[obj][0]),
+               functools.partial(compiler._compile, obj, build[obj][0], build[obj][1], cc_args,
+                                 _postargs_for(build[obj][0], extra_postargs), pp_opts))
+              for obj in objects if obj in build]
+    return objects
+
+
+def _record_link(link, links, *args, **kwargs):
+    """distutils' `link_shared_object`, deferred until every compile is done.
+
+    Parameters
+    ----------
+    link : callable
+        The compiler's own `link_shared_object`.
+    links : list
+        Receives the deferred call.
+    *args, **kwargs
+        Exactly as `CCompiler.link_shared_object` takes them.
+    """
+    links.append(functools.partial(link, *args, **kwargs))
+
+
+def _unit_cost(source):
+    """A translation unit's expected compile cost, for the largest-first order.
+
+    Parameters
+    ----------
+    source : str
+        The translation unit's path.
+
+    Returns
+    -------
+    int
+        The source's size in bytes, plus the size of each private
+        ``<name>_detail.hpp`` beside it that it includes. A source split
+        into parts keeps what the parts share -- types, templates, small
+        helpers -- in that header, so a part of a few lines of its own can
+        instantiate most of the header's templates; counting the header
+        starts such a part among the first instead of the last.
+    """
+    cost = os.path.getsize(source)
+    folder = os.path.dirname(source)
+    with open(source, encoding="utf-8", errors="replace") as handle:
+        head = handle.read(4096)
+    for name in re.findall(r'#include "(?:[\w/]+/)?(\w+_detail\.hpp)"', head):  # loop-ok: a few includes
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            cost += os.path.getsize(path)
+    return cost
+
+
+def _run_pool(command, jobs, what):
+    """Run jobs on `_toolbuild.default_jobs()` threads, the costliest first.
+
+    Parameters
+    ----------
+    command : Command
+        The build command, for its log.
+    jobs : list of tuple
+        ``(cost, callable)``; each callable runs one compile or link.
+    what : str
+        The log line, with ``{n}`` jobs and ``{w}`` workers.
+
+    Returns
+    -------
+    list
+        Each job's result, in the order given.
+
+    Raises
+    ------
+    BaseException
+        The first failure, after the jobs not yet started are cancelled:
+        the remaining cpus are not spent on work nobody will link.
+    """
+    if not jobs:
+        return []
+    workers = min(_toolbuild.default_jobs(), len(jobs))
+    command.announce("davinci: " + what.format(n=len(jobs), w=workers), logging.INFO)
+    order = sorted(range(len(jobs)), key=lambda i: -jobs[i][0])
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {i: pool.submit(jobs[i][1]) for i in order}
+        try:
+            return [futures[i].result() for i in range(len(jobs))]
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+
+
+def _cythonize(modules):
+    """Cython over every module at once, into build/cython/.
+
+    Parameters
+    ----------
+    modules : list of Extension
+        The extensions, with their ``.pyx`` sources.
+
+    Returns
+    -------
+    list of Extension
+        The same extensions, their ``.pyx`` replaced by the generated C++.
+
+    Notes
+    -----
+    One process per ``.pyx`` (at most `_toolbuild.default_jobs()`), FORKED:
+    python 3.14's default start method on Linux is forkserver, whose server
+    imports the running main script again -- a ``python setup.py ...`` run
+    would then run setup() inside it. A fork copies the parent instead. At
+    this point the build has started no thread, so the fork is safe.
+    """
+    count = sum(src.endswith(".pyx") for ext in modules for src in ext.sources)
+    previous = multiprocessing.get_start_method(allow_none=True)
+    multiprocessing.set_start_method("fork", force=True)
+    try:
+        return cythonize(modules, compiler_directives=DIRECTIVES, build_dir=CYTHON_BUILD_DIR,
+                         nthreads=min(_toolbuild.default_jobs(), count))
+    finally:
+        multiprocessing.set_start_method(previous, force=True)
+
+
 setup(
-    ext_modules=cythonize([extension, kernel_extension],
-                          compiler_directives=DIRECTIVES),
+    ext_modules=_with_parts(_cythonize([extension, kernel_extension] + KERNEL_PARTS)),
     data_files=([("bin", [TOOL_PATH])] if _toolbuild.available() else []) + [
         ("share/davinci/licenses", ["../LICENSE", "../NOTICE"]),
         ("share/davinci/licenses/clipper2", ["../src/third_party/clipper2/LICENSE"]),

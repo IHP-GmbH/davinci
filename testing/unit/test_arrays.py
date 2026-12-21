@@ -34,6 +34,7 @@ import pytest
 
 from davinci.arrays import (BBoxArray, EdgeArray, EdgePairArray,
                             InteractionArray, PolygonArray, TextArray)
+from _deliberate import set_header
 
 # The container kind every block must work over: a layer's columns are
 # numpy arrays on the C++ route. A parameter rather than a constant so
@@ -121,12 +122,48 @@ class TestPolygonArray:
     def test_repr_names_the_count(self, kind):
         assert "3" in repr(self._make(kind, 3))
 
-    def test_it_declares_its_columns(self):
-        """Two stored columns, two derived facts (deferred to first read)."""
-        assert PolygonArray.__slots__ == ("cell_trans_id", "vertex_count",
-                                          "_ortho", "_ring", "_facts")
+    @pytest.mark.parametrize("form", ["stored", "pinned", "external"])
+    def test_repr_observes_ring_without_settling(self, kind, form):
+        from davinci import _kernel
+
+        table = PolygonArray(col([0, 1, 2], kind), col([4, 4, 4], kind))
+        assert repr(table) == "<PolygonArray polygons=3 derived=no with_holes=->"
+        flags = col([True, False, True], kind, "bool")
+        if form == "stored":
+            table.ring = flags
+        elif form == "pinned":
+            table.ring = _kernel.facade_column(flags, _native=True)
+        else:
+            table._ring = flags[::-1]
+        table.ortho = flags
+        assert repr(table) == "<PolygonArray polygons=3 derived=yes with_holes=2>"
+        ring = table.ring
+        table.defer_facts(lambda: pytest.fail("repr forced polygon facts"))
+        ring[0] = False
+        assert repr(table) == "<PolygonArray polygons=3 derived=pending with_holes=1>"
+        set_header(ring, shape=(1, 3))
+        with pytest.raises(TypeError, match="^expected a one-dimensional numeric column$"):
+            repr(table)
+
+    def test_it_declares_its_columns(self, kind):
+        """Two writable columns and two facts computed together on first access."""
+        block = PolygonArray(col([3], kind), col([4], kind))
+        calls = []
+
+        def facts():
+            calls.append(True)
+            return col([False], kind, "bool"), col([True], kind, "bool")
+
+        block.defer_facts(facts)
+        block.cell_trans_id[0] = 5
+        block.vertex_count[0] = 7
+        assert (block.cell_trans_id[0], block.vertex_count[0]) == (5, 7)
+        assert not calls and not hasattr(block, "__dict__")
+        assert len(PolygonArray.__slots__) == 5
         assert isinstance(PolygonArray.ortho, property)
         assert isinstance(PolygonArray.ring, property)
+        assert block.ring.tolist() == [True] and block.ortho.tolist() == [False]
+        assert calls == [True]
 
 
 class TestEdgeArray:

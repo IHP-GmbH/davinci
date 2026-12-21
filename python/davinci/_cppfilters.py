@@ -965,6 +965,7 @@ def _ring_boundary_edges(layer, region):
     """
     import numpy as np
 
+    from davinci import _kernel
     from davinci.arrays import EdgeArray
     from davinci.cpproute import count_route
     from davinci.layer import Layer
@@ -976,13 +977,8 @@ def _ring_boundary_edges(layer, region):
             f"to_edges: layer {layer._layer}/{layer._datatype} reaches past the "
             f"32-bit coordinate range of this run (bbox {region.bbox()})")
     x, y, sizes = region.hull_and_hole_rings()
-    x, y = np.asarray(x).astype(width, copy=False), np.asarray(y).astype(width, copy=False)
-    sizes = np.asarray(sizes, dtype=np.int64)
-    from davinci import _kernel
-
-    ids = _kernel.facade_sequence(x.shape[0], increment=True)
-    columns = _kernel.facade_implicit_edges(x, y, _kernel.facade_offsets(sizes), ids)
-    edges = EdgeArray(ids, *columns[1:])
+    # ONE NATIVE PASS: the cast to the run's width, the ring offsets and the edge columns
+    edges = EdgeArray(*_kernel.selection_ring_boundary_edges(x, y, sizes, width == np.int32))
     answer = Layer.from_edge_array(source, edges)
     count_route("to_edges")
     return answer

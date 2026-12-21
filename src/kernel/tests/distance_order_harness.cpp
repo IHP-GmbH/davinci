@@ -37,6 +37,9 @@ void counted_subject_run_pairs(Scratch& sc, i64 si, const Polys& a, const Polys&
 }
 #define subject_run_pairs counted_subject_run_pairs
 #include "checks/distance_checks.cpp"
+#include "checks/distance_checks_rows.cpp"
+#include "checks/distance_checks_positive.cpp"
+#include "checks/distance_checks_empty.cpp"
 #undef subject_run_pairs
 
 using namespace davinci::checks;
@@ -119,6 +122,16 @@ bool run_self_check(const SelfCheck& job, SelfAnswer& answer, std::string&) {
 
 // Ordering harness has no admission state; scalar feedback is outside its scope. O(1).
 void finish_run_call(Op, const RunKey&, double, double, double, bool, CallPrediction) {}
+
+// The self-pool harness offers no two-layer check: declined, the CPU answers. O(1).
+bool run_two_layer_check(const SelfCheck&, SelfAnswer&, std::string& reason) {
+    reason = "not in this harness";
+    return false;
+}
+void finish_widened_call(const RunKey&, double, double, double, bool, CallPrediction) {}
+
+// The substitute device answers every subject: no tandem (route 4) here. O(1).
+double tandem_share(Op, double) { return 0; }
 
 // Copy the substituted device delivery, or report a failed read. O(rows).
 bool SelfAnswer::widen_rows_into(std::int64_t* destination, int) {

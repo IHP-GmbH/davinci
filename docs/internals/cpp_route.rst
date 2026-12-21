@@ -3,8 +3,8 @@ The C++ route
 
 Geometry commands are answered in C++, by the commands' C++ route: the second
 extension that holds the geometry, ``davinci._kernel``. A GPU run takes the
-same route, and its kernels reach the device through their OpenCL lane
-(:doc:`device_path`). This page is the C++ route: the extension, how a
+same route, and its kernels reach the device through their device lane
+(OpenCL, or the CUDA driver where the build compiled it; :doc:`device_path`). This page is the C++ route: the extension, how a
 command reaches it and what it answers.
 
 .. contents:: On this page
@@ -18,10 +18,10 @@ The commands ``davinci._cppops.ROUTED_COMMANDS`` names are answered in
 ``davinci._kernel``; an argument form the route does not translate is
 refused by the command's interface, with the command and the reason in the
 message (`Interface refusals`_). On a GPU run the one-layer distance checks and
-large net extractions may use the kernels' OpenCL device lane; every other
+large net extractions may use the kernels' device lane; every other
 command answers as on a CPU run. A deck names neither the route nor the lane:
-a deck run takes the device from ``DAVINCI_DEVICE`` in the runner's
-environment (:doc:`../guide/hardware`).
+a deck run takes the device from the runner's ``--device`` (``"auto"`` unless
+given; :doc:`../guide/hardware`).
 
 The second extension
 --------------------

@@ -213,8 +213,16 @@ class TestGdsMalformed:
 
         The distinction matters because the alternative is a layout
         that opens with whatever cells happened to fit before the cut.
+
+        WHICH OF TWO REFUSALS DEPENDS ON THE ZLIB. zlib 1.3.1 (Ubuntu
+        24.04's) leaves its "unexpected end of file" error set on the
+        read that meets the cut, and the reader refuses the stream
+        ("cannot decompress"). zlib 1.3.2 (conda-forge's, measured on the
+        installer's environment route) reports the cut as the stream's
+        end, and the GDS reader refuses the record that runs past it
+        ("truncated GDS"). Either way the layout does not open.
         """
-        with pytest.raises(RuntimeError, match="decompress"):
+        with pytest.raises(RuntimeError, match="decompress|truncated GDS"):
             Layout(layouts["gz_truncated"])
 
 

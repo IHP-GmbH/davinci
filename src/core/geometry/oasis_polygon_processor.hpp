@@ -39,6 +39,13 @@ namespace davinci::geometry {
     const common::Transform& transform,
     bool* stroke_range_refused = nullptr);
 
+// A POLYGON or PATH record's point list as the file states it, in the cell's
+// frame (the record's origin first, no point dropped). O(points). Invalid
+// point-list indices throw.
+[[nodiscard]] common::Ring oasis_record_points(
+    const io::parsers::oasis::OasisLayoutIndex& index,
+    const io::parsers::oasis::GeometryRecord& record);
+
 // One layer bucket of a cell's LOCAL OASIS geometry, materialized in the
 // cell's own frame: winding-normalized rings plus the per-ring
 // precise-union preference the merge machinery expects.

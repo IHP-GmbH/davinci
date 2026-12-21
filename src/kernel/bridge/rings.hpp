@@ -69,6 +69,14 @@ std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
     uint32_t layer_key, const int64_t* x, const int64_t* y,
     const int64_t* sizes, size_t ring_count, bool merge);
 
+// Read a borrowed ring stream within its admitted vertex extent at either width.
+std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
+    uint32_t layer_key, const int32_t* x, const int32_t* y,
+    const int64_t* sizes, size_t ring_count, size_t vertices, bool merge);
+std::unique_ptr<api::PolygonSet> polygon_set_from_rings(
+    uint32_t layer_key, const int64_t* x, const int64_t* y,
+    const int64_t* sizes, size_t ring_count, size_t vertices, bool merge);
+
 // A MERGED PolygonSet over a product ring stream at either coordinate width,
 // read in place (exact_merge_spans): what polygon_set_from_rings(..., merge)
 // answers for the same stream widened to int64, with no widened copy and no
@@ -178,6 +186,13 @@ bool has_sloped_edge(api::PolygonSet& set);
 // nothing allocated beyond the ring starts (8 B a ring).
 bool rings_have_sloped_edge(const int32_t* x, const int32_t* y, const int64_t* sizes, size_t ring_count);
 bool rings_have_sloped_edge(const int64_t* x, const int64_t* y, const int64_t* sizes, size_t ring_count);
+// A prefix of the available vertices may be consumed. Negative sizes take
+// precedence over an overrun, and the checked starts bound every worker read.
+bool rings_have_sloped_edge(const int32_t* x, const int32_t* y, const int64_t* sizes, size_t ring_count,
+                            size_t available);
+bool rings_have_sloped_edge(const int64_t* x, const int64_t* y, const int64_t* sizes, size_t ring_count,
+                            size_t available);
+
 
 // A boolean of two flat operands given both as drawn (`*_rows`, one
 // polygon per row) and merged (`*_merged`). Only where sloped edges cross
@@ -360,6 +375,33 @@ std::unique_ptr<api::PolygonSet> polygons_near_partner_edges(api::PolygonSet& se
 // grid's limit; the caller then asks the geometry core's relation.
 bool rows_sharing_area(api::PolygonSet& rows, api::PolygonSet& partner, bool negate,
                        std::vector<int64_t>& out);
+
+// THE SAME ROWS WITH THE DEVICE LANE'S CANDIDATES (`not_outside` / `outside` / `overlapping`,
+// both sides merged): the polygon pairs sharing a POINT come from the nets' device join
+// (filtering::device_polygon_pairs: every device pair re-derived on the host), and only the
+// receiver polygons in some pair are decided -- by polygons_sharing_area's own test, B read
+// whole (its `only_flagged` form) -- the rest sharing no area. Exact: sharing area is sharing a
+// point, and that test answers "shares" only for a polygon holding a point of B (piece_sort.hpp),
+// so `out` is rows_sharing_area's, byte for byte. False (`out` untouched; the caller then calls
+// rows_sharing_area) where rows_sharing_area decides nothing, where a ring of either set has
+// fewer than three vertices (no ring to the join, an edge to the area test), and wherever
+// device_polygon_pairs declines (`lane_min_rings` 0, fewer rings than the join's minimum, holes
+// the lane does not take, a coordinate past +-2^29, the admission, the budget). The admission
+// compares the device path's host bytes with the area test's (area_test_host_bytes); in an
+// automatic run a call whose int32 columns alone pass them is refused before anything is
+// built (checks::lane::automatic_run). Work:
+// O(vertices) for the columns, the device join, then the area test of the candidate polygons;
+// memory: the join's (released before the test), then the test's, with the flags in its own
+// 1 B a path.
+bool rows_sharing_area_on_device(api::PolygonSet& rows, api::PolygonSet& partner, bool negate,
+                                 int64_t lane_budget, int64_t lane_min_rings, int64_t lane_min_join_rings,
+                                 int threads, std::vector<int64_t>& out);
+
+// The host bytes polygons_sharing_area holds for `a` against `b` (piece_sort.hpp's account): 1 B
+// a path of A and 8 B a hole of it; 4 B a path of B, 45 B a polygon of it (grouping, box grid,
+// stamps, a cell, the rectilinear flag) and 40 B an edge of each polygon of B past
+// kIndexedEdges edges. O(paths); 4 B a path of B while it counts.
+int64_t area_test_host_bytes(const geometry::LayerPolygons& a, const geometry::LayerPolygons& b);
 
 // The positions in `whole` of the edges of `subset`, an in-order selection
 // of `whole`'s edges; -1 from the first edge the forward walk cannot find.

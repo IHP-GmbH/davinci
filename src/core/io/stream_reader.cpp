@@ -85,7 +85,7 @@ namespace davinci::io {
         // A forced copy skips the mapping and reads with `fp`, still open.
         if (!copy) {
         fp.reset();
-        m_fd = open(filepath.c_str(), O_RDONLY);
+        m_fd = open(filepath.c_str(), O_RDONLY | O_CLOEXEC);
         if (m_fd != -1 && m_size > 0) {
             void* mapped = mmap(nullptr, m_size, PROT_READ, MAP_PRIVATE, m_fd, 0);
             if (mapped != MAP_FAILED) {
@@ -94,6 +94,14 @@ namespace davinci::io {
 #if defined(MADV_SEQUENTIAL)
                 (void)madvise(mapped, m_size, MADV_SEQUENTIAL);
 #endif
+                // THE MAPPING HOLDS THE FILE, NOT THE DESCRIPTOR (POSIX mmap:
+                // closing it does not unmap). Kept open, every layout alive in
+                // the process held one descriptor for its whole life, so a
+                // process holding a few hundred layouts (a test worker, a
+                // long session) ran out of RLIMIT_NOFILE (EMFILE) while the
+                // in-memory caches still had their half of it.
+                close(m_fd);
+                m_fd = -1;
                 return;
             }
         }

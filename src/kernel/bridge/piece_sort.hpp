@@ -195,8 +195,17 @@ std::vector<uint8_t> pieces_apart(const geometry::LayerPolygons& a, const geomet
 // per path and 4 B per polygon -- and grid -- 32 B per polygon box, its
 // stamps and 4 B per cell; 40 B per edge of a B polygon of more than 64
 // edges. Nothing per pair and no copy of either operand.
+//
+// `only_flagged` (the device lane's candidates, bridge::rows_sharing_area_on_device): `shares`
+// comes in holding one flag per path of A, and only the polygons whose hull is flagged are
+// decided -- each by the very test above, B read whole -- every other path leaving with 0. A
+// polygon of A that shares no point with any polygon of B is never answered "shares" by this
+// test (every way it answers so names a point of the open polygon in a polygon of B: an edge of
+// B entering it, a probe point inside it held by B, a rectilinear B polygon wholly inside it, or
+// an intersection that -- with no crossing to round -- is exact), so leaving such a polygon
+// unflagged changes no answer. False, `shares` untouched, when the flags are not one per path.
 bool polygons_sharing_area(const geometry::LayerPolygons& a, const geometry::LayerPolygons& b,
-                           std::vector<uint8_t>& shares);
+                           std::vector<uint8_t>& shares, bool only_flagged = false);
 
 // THE SAME RULE PER PAIR OF RINGS, for meet relations asked ring by ring: for
 // pair k, receiver ring pair_a[k] of the stream (ax, ay, a_sizes) against

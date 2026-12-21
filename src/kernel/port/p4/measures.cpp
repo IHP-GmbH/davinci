@@ -34,11 +34,20 @@ using I = std::int64_t;
 using W = __int128_t;
 using U = __uint128_t;
 }
-std::vector<double> measure(const I* x, const I* y, const I* sizes, const I* offsets,
+std::vector<double> measure(p5::ColumnView x, p5::ColumnView y, p5::ColumnView sizes, p5::ColumnView offsets,
                             I n, const std::string& key, I dbu) {
     if (key != "area" && key != "perimeter" && key != "holes" && key != "bbox.width" && key != "bbox.height")
         throw std::invalid_argument("unsupported shape measurement");
     if (dbu <= 0) throw std::invalid_argument("database units must be positive");
+    if (n < 0 || static_cast<size_t>(n) > sizes.size() || static_cast<size_t>(n) > offsets.size())
+        throw std::out_of_range("shape measurement row out of range");
+    const auto vertices = key == "bbox.width" ? x.size() :
+                          key == "bbox.height" ? y.size() : std::min(x.size(), y.size());
+    auto check_window = [vertices](I offset, I count) {
+        if (count < 0 || offset < 0 || static_cast<size_t>(offset) > vertices ||
+            static_cast<size_t>(count) > vertices - offset)
+            throw std::out_of_range("shape measurement vertex out of range");
+    };
     std::vector<double> out(n, 0);
     if (key == "perimeter") {
         // Every row at once (port/ring_measures.hpp): the rows' vertices as one stream, gathered
@@ -47,20 +56,30 @@ std::vector<double> measure(const I* x, const I* y, const I* sizes, const I* off
         bool contiguous = n == 0 || offsets[0] == 0;
         for (I r = 0; r < n; ++r) {
             if (sizes[r] < 0) throw std::invalid_argument("negative row size");
-            off[r + 1] = off[r] + sizes[r];
+            if (sizes[r]) check_window(offsets[r], sizes[r]);
+            if (__builtin_add_overflow(off[r], sizes[r], &off[r + 1]))
+                throw std::overflow_error("shape measurement vertex count overflow");
             contiguous = contiguous && offsets[r] == off[r];
         }
         std::vector<I> gx, gy;
-        const I* sx = x;
-        const I* sy = y;
-        if (!contiguous) {
-            gx.resize(static_cast<std::size_t>(off[n])); gy.resize(gx.size());
-#pragma omp parallel for schedule(dynamic, 1024)
+        const I* sx = nullptr;
+        const I* sy = nullptr;
+        if (contiguous && !x.narrow() && !y.narrow()) {
+            sx = x.data();
+            sy = y.data();
+        } else {
+            // The perimeter kernel consumes int64. Widen only its selected vertices.
+            gx.resize(static_cast<size_t>(off[n]));
+            gy.resize(gx.size());
+#pragma omp parallel for schedule(static)
             for (I r = 0; r < n; ++r) {
-                std::copy(x + offsets[r], x + offsets[r] + sizes[r], gx.begin() + off[r]);
-                std::copy(y + offsets[r], y + offsets[r] + sizes[r], gy.begin() + off[r]);
+                for (I k = 0; k < sizes[r]; ++k) {
+                    gx[off[r] + k] = x[offsets[r] + k];
+                    gy[off[r] + k] = y[offsets[r] + k];
+                }
             }
-            sx = gx.data(); sy = gy.data();
+            sx = gx.data();
+            sy = gy.data();
         }
         machine::math::ColumnOps ops;
         const auto perimeters = ring_perimeters(ops, sx, sy, off);
@@ -72,7 +91,8 @@ std::vector<double> measure(const I* x, const I* y, const I* sizes, const I* off
 #pragma omp parallel for schedule(static)
     for (I r = 0; r < n; ++r) try {
         const I count = sizes[r], off = offsets[r];
-        if (!count || key == "holes") continue;
+        if (!count || key == "holes" || (count < 0 && key == "area")) continue;
+        check_window(off, count);
         if (key == "area") {
             W area = 0;
             const I ox = x[off], oy = y[off];
@@ -85,8 +105,8 @@ std::vector<double> measure(const I* x, const I* y, const I* sizes, const I* off
             if (area > std::numeric_limits<I>::max()) throw std::overflow_error("shape area exceeds int64");
             out[r] = static_cast<double>(area) / (2.0 * dbu * dbu);
         } else {
-            const I* values = key == "bbox.width" ? x : y;
-            const auto bounds = std::minmax_element(values + off, values + off + count);
+            const auto& values = key == "bbox.width" ? x : y;
+            const auto bounds = std::minmax_element(values.begin() + off, values.begin() + off + count);
             const W span = W(*bounds.second) - *bounds.first;
             if (span > std::numeric_limits<I>::max()) throw std::overflow_error("shape extent exceeds int64");
             out[r] = static_cast<double>(span) / dbu;

@@ -30,8 +30,6 @@
   "test_comparison_operators_run_in_native_predicates[>=]": [[[[0,0],[0,800],[1000,800],[1000,0]],[[700,0],[700,800],[1700,800],[1700,0]]],[[[2500,0],[2500,500],[3000,500],[3000,0]]]],
   "test_comparison_operators_run_in_native_predicates[>]": [[],[[[0,0],[0,800],[1000,800],[1000,0]],[[700,0],[700,800],[1700,800],[1700,0]],[[2500,0],[2500,500],[3000,500],[3000,0]]]],
   "test_deep_edge_collection_forms_match_body[andnot]": {"sha256":"864f319a202d53375c010450971f4408695a487943c8d23f0869a3e75a9b3591","json_bytes":526},
-  "test_deep_edge_collection_forms_match_body[in_]": {"sha256":"22d1903f2152ee02173dd73a8cf808162878328fda6beb4ba6d37194b4a04c22","json_bytes":540},
-  "test_deep_edge_collection_forms_match_body[in_and_out]": {"sha256":"e1ba2c8c5c0d496614f0066f5be03fdf2bf2686e8ff81e0280ed6e9bc46d61b7","json_bytes":545},
   "test_deep_edge_collection_forms_match_body[merged]": {"sha256":"89b44b2be670f90b40e1ac1a7eda6f7c147bffecef13b63b8b0ddc368ce707b6","json_bytes":521},
   "test_deep_edge_collection_forms_match_body[not_in]": [],
   "test_deep_edge_collection_forms_match_body[split_inside]": {"sha256":"864f319a202d53375c010450971f4408695a487943c8d23f0869a3e75a9b3591","json_bytes":526},

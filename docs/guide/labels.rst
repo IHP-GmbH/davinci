@@ -223,8 +223,8 @@ merge's own groups (see :doc:`../internals/cpp_route`).
    merged polygon and takes the maximum of each contributing property.
    The resulting geometry and property columns follow the merged rows, not
    one unchanged row per source placement. Row count and order can therefore
-   change. In 1.3.1 that direct property projection writes no ``[FLAT]`` log
-   line (:doc:`properties`). See
+   change. In 1.3.1 that direct property projection wrote no ``[FLAT]`` log
+   line (:doc:`properties`; not re-checked for 1.4.0). See
    :ref:`syntax-deep-and-flat-where-a-command-runs`.
 
 Per-net expressions

@@ -11,6 +11,7 @@
 #include "common/checked_math.hpp"
 #include "common/log.hpp"
 #include "geometry/path_stroke.hpp"
+#include "geometry/klayout_box.hpp"
 #include "geometry/oasis_polygon_processor.hpp"
 #include "hierarchy/hierarchy_reader_shared.hpp"
 #include "hierarchy/layer_reader.hpp"
@@ -276,6 +277,45 @@ void tally_oasis_cell(const oasis::OasisLayoutIndex& index,
             tally.shape_box_area +=
                 oasis_copy_box_area(index, record) * static_cast<double>(copies);
         }
+        // THE REFERENCE'S BOX of the record over its repetition, by its own
+        // reader's keep rules (not the read's yield above): a rectangle always
+        // (a zero side included); a polygon of three or more points; a circle
+        // of positive radius; a path of two or more points, by the reference's
+        // path box (hierarchy/klayout_extent); trapezoids as built.
+        common::BBox kbox;
+        switch (record.kind) {
+            case oasis::IndexedRecordKind::Rectangle:
+            case oasis::IndexedRecordKind::Trapezoid:
+            case oasis::IndexedRecordKind::CTrapezoid:
+                kbox = record.bbox;
+                break;
+            case oasis::IndexedRecordKind::Polygon:
+                if (record.point_list_index < index.point_lists.size() &&
+                    index.point_lists[record.point_list_index].point_count >= 3u) {
+                    kbox = record.bbox;
+                }
+                break;
+            case oasis::IndexedRecordKind::Circle:
+                if (record.circle_radius() > 0) kbox = record.bbox;
+                break;
+            case oasis::IndexedRecordKind::Path:
+                if (record.point_list_index < index.point_lists.size() &&
+                    index.point_lists[record.point_list_index].point_count >= 2u) {
+                    const common::Ring points = geometry::oasis_record_points(index, record);
+                    const geometry::klayout::KBox copy = geometry::klayout::path_box(
+                        points, common::checked_mul(record.path_halfwidth(), 2, "oasis path width"),
+                        record.path_extension_start(), record.path_extension_end());
+                    if (!copy.empty()) {
+                        const common::BBox d = oasis::repetition_extent(index, record.repetition_index);
+                        kbox = common::BBox {copy.x0 + d.min_x, copy.y0 + d.min_y,
+                                             copy.x1 + d.max_x, copy.y1 + d.max_y};
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        if (!kbox.is_empty()) tally.cover_k(kbox.min_x, kbox.min_y, kbox.max_x, kbox.max_y);
     }
     std::unordered_map<uint32_t, size_t> label_slot;
     for (const uint32_t record_index : cell.text_record_indices) {
@@ -306,6 +346,11 @@ void tally_oasis_cell(const oasis::OasisLayoutIndex& index,
         }
         auto& texts = labels[slot.first->second].texts;
         texts = sat_add(texts, copies);
+        // The reference's box of the text over its repetition: its point at
+        // every copy.
+        const common::BBox d = oasis::repetition_extent(index, text.repetition_index);
+        labels[slot.first->second].cover_k(text.position.x + d.min_x, text.position.y + d.min_y,
+                                           text.position.x + d.max_x, text.position.y + d.max_y);
     }
     const auto by_key = [](const auto& a, const auto& b) { return a.key < b.key; };
     std::sort(layers.begin(), layers.end(), by_key);

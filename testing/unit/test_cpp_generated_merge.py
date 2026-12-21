@@ -33,11 +33,10 @@ What is pinned, against KLayout 0.30.9 computing the same chain:
   another command has read the layer;
 - the C++ merge of the trapezoids alone answers the same; it once spent
   O(n) on every two-anchor cut of a path stitched from point-touching
-  pieces (on 9,065 of those trapezoids, 53 s against 0.4 s now), so both
-  are also held to a time far above what they take now.
+  pieces (on 9,065 of those trapezoids, 53 s against 0.4 s now); the time
+  bound both are held to is in
+  testing/performance/scaling/test_cpp_generated_merge_scaling.py.
 """
-
-import time
 
 import numpy as np
 import pytest
@@ -53,10 +52,6 @@ pytestmark = pytest.mark.host
 
 #: Lattice side: 50 x 50 wells, 9,600 trapezoids.
 SIDE = 50
-
-#: A bound far above the time either merge takes now (well under a second
-#: for this lattice) and far below what the per-cut search took.
-SECONDS = 20.0
 
 
 def _write_lattice(path):
@@ -125,13 +120,11 @@ def _holes(region):
 def test_the_markers_merge_on_the_cpp_core(lattice, cpp):
     """A C++-route layer with KLayout's count, holes and area."""
     path, (count, holes, area, raw_count) = lattice
-    started = time.perf_counter()
     markers = _markers(path)
     assert isinstance(markers, CppLayer)
     assert markers.size == count
     assert _holes(markers._handle) == holes             # noqa: SLF001
     assert int(markers.area().value) == area
-    assert time.perf_counter() - started < SECONDS
     assert count < 100 and holes > 1000 and raw_count > 9000   # the scene's shape
 
 
@@ -145,11 +138,9 @@ def test_raw_gives_the_trapezoids_after_another_command(lattice, cpp):
 
 
 def test_the_trapezoids_merge_alone(lattice, cpp):
-    """The C++ merge of the raw rows: KLayout's answer, in bounded time."""
+    """The C++ merge of the raw rows: KLayout's answer."""
     path, (count, holes, area, _raw_count) = lattice
     raw = _markers(path).raw()
     x, y, sizes = (np.asarray(c).astype(np.int64) for c in (raw.x, raw.y, raw.sizes))
-    started = time.perf_counter()
     region = _kernel.Region.from_rings(0, x, y, sizes, merge=True)
-    assert time.perf_counter() - started < SECONDS
     assert (region.count(), _holes(region), region.exact_area()) == (count, holes, area)

@@ -16,6 +16,7 @@
 """Exact native report-calibration policy and its callback boundaries."""
 
 import errno
+import tempfile
 
 import pytest
 
@@ -26,8 +27,11 @@ from davinci.writer import lyrdb_calibration as cal
 
 
 @pytest.fixture(autouse=True)
-def _isolated_process_cache(monkeypatch):
-    monkeypatch.setattr(cal, "_CACHE", {})
+def _isolated_process_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    cal.clear_cache()
+    yield
+    cal.clear_cache()
 
 
 @pytest.mark.parametrize("values,want", [
@@ -106,10 +110,9 @@ def test_schedule_and_reductions_are_native(monkeypatch, widths):
     def refuse(*_args):
         raise AssertionError("Python schedule or median executed")
 
-    monkeypatch.setattr(_core, "lyrdb_format_probe", probe)
     monkeypatch.setattr(cal, "balanced_orders", refuse)
     monkeypatch.setattr(cal, "_median_int", refuse)
-    result = cal.measure_formatter(widths, 17)
+    result = cal.measure_formatter(widths, 17, _probe=probe)
     schedule = [width for order in (widths, widths[::-1], widths[::-1], widths)
                 for width in order]
     assert calls == [(widths[0], 17)] + [(width, 17) for width in schedule]
@@ -161,22 +164,18 @@ def test_report_bytes_match_before_and_after_native_calibration(monkeypatch, tmp
     layout = Layout(path)
     layer = layout.read_layer(1, 0)
     seen = []
-    real = _kernel.facade_calibration_measure
 
-    def measured(widths, items, probe):
-        seen.append((tuple(widths), items))
-        return real(widths, items, probe)
+    def measured(width, items):
+        seen.append((width, items))
+        return _core.lyrdb_format_probe(width, items)
 
-    monkeypatch.setattr(_kernel, "facade_calibration_measure", measured)
-    monkeypatch.setattr(cal, "measure_destination", lambda _path: {"ok": False})
-    monkeypatch.setattr(cal, "_cached", lambda _key: None)
-    monkeypatch.setattr(cal, "_write_cache", lambda *_args: None)
     original_calibrate = cal.calibrate
 
-    def bounded_calibrate(path, threads, runtime_cap):
+    def bounded_calibrate(path, threads, runtime_cap, *, _native):
         if not native:
             return {"threads": 1}
-        return original_calibrate(path, threads, runtime_cap, items=16)
+        return original_calibrate(path, threads, runtime_cap, items=16,
+                                  _probe=measured, _native=_native)
 
     monkeypatch.setattr(cal, "calibrate", bounded_calibrate)
     first = tmp_path / "first.lyrdb"
@@ -187,34 +186,33 @@ def test_report_bytes_match_before_and_after_native_calibration(monkeypatch, tmp
             assert report.threads == 1
         report.add_output(layer, category="same")
         report.save(deep)
-    assert seen == [((1,), 16)]
+    assert seen == [(1, 16)] * 5
     assert first.read_bytes() == second.read_bytes()
 
 
-def test_policy_wrappers_enter_each_native_boundary(monkeypatch):
+def test_policy_wrappers_enter_each_native_boundary(monkeypatch, tmp_path):
     calls = []
-    for name in ("widths", "orders", "median", "select", "availability", "cap", "required", "rate"):
-        attribute = "facade_calibration_" + name
-        original = getattr(_kernel, attribute)
+    entries = ["facade_calibration_" + name for name in ("widths", "orders", "median", "select",
+                                                         "cap", "required", "rate")]
+    entries += ["_sp11_availability", "_sp11_decide"]
+    for name in entries:
+        original = getattr(_kernel, name)
 
         def traced(*args, _name=name, _original=original):
             calls.append(_name)
             return _original(*args)
 
-        monkeypatch.setattr(_kernel, attribute, traced)
+        monkeypatch.setattr(_kernel, name, traced)
     cal.candidate_widths(3)
     cal.balanced_orders((1, 2))
     cal._median_int([1, 2])
     cal.select_width({"median_ns": {1: 1}}, {"ok": False})
     cal.process_cpu_availability()
-    monkeypatch.setattr(cal, "_cached", lambda _key: None)
-    monkeypatch.setattr(cal, "_write_cache", lambda *_args: None)
-    monkeypatch.setattr(cal, "measure_destination", lambda _path: {"ok": False})
-    monkeypatch.setattr(cal, "measure_formatter", lambda *_args: {"median_ns": {1: 1}})
-    cal.calibrate("output.lyrdb", 1, 1)
+    result = cal.calibrate(str(tmp_path / "output.lyrdb"), 1, 1, items=16)
+    assert result["cap"] == _kernel.facade_calibration_cap(result["available"], 1, 1)
     _kernel.facade_calibration_required(4, 0)
     _kernel.facade_calibration_rate(4, 1, 2)
-    assert set(calls) == {"widths", "orders", "median", "select", "availability", "cap", "required", "rate"}
+    assert set(calls) == set(entries)
 
 
 def test_native_integer_marshalling_accepts_booleans():

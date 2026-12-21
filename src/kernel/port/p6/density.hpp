@@ -18,6 +18,7 @@
 
 #pragma once
 #include "api/polygon_set.hpp"
+#include "../core/hierarchy/owner_view.hpp"
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,6 +36,10 @@ struct DensityResult {
 DensityResult density(api::PolygonSet& input, api::PolygonSet* boundary,
                       const DensityOptions& options, api::PolygonSet* other,
                       api::PolygonSet* overlap);
+std::vector<hierarchy::TypedSpan> take_box_columns(std::vector<int64_t>& boxes);
+size_t note_width(const std::vector<std::string>& lines);
+void write_note_grid(const std::vector<std::string>& lines, size_t width, uint32_t* grid);
+
 // {scans, rectilinear copies}: the scans run, and the times a scan copied a layer's rectilinear
 // polygons apart from its sloped ones (only when the in-place window sum refused).
 std::vector<uint64_t> stats(bool reset);

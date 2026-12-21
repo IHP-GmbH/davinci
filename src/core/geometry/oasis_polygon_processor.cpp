@@ -800,4 +800,12 @@ void OasisPolygonProcessor::collect_cell_local_subjects(
     }
 }
 
+common::Ring oasis_record_points(const OasisLayoutIndex& index, const GeometryRecord& record) {
+    if (record.point_list_index >= index.point_lists.size()) {
+        throw std::runtime_error("oasis polygon processor: invalid point-list index");
+    }
+    return decode_point_list(index, index.point_lists[record.point_list_index], record.origin_x,
+                             record.origin_y, Transform::identity());
+}
+
 } // namespace davinci::geometry

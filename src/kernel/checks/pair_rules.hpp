@@ -175,6 +175,15 @@ private:
 // The connectors are named on the quadrilateral taken the larger-area way round and
 // oriented clockwise (spec amendment A1), so the order of marker.first and
 // marker.second matters.
+// Amendment A2 (05 Dec 2026): a shield that runs ALONG one of the marker's parts in that
+// part's own direction -- collinear, sharing length, so that the material it bounds lies on
+// the part's material side -- hides nothing when the other part lies on the part's empty
+// side: that material is behind the part, not between the two. (Two layers sharing an edge,
+// the second derived from the first: metal1 against its own wide parts. KLayout 0.30.14
+// hides such a pair whenever the twin edge meets both connectors, so flat always, and deep
+// wherever the hierarchy leaves the twin edge whole -- a true violation lost; the owner's
+// ruling on IHP M1.e, FMD_QNC_07a.) A pair measured across material (enclosing, enclosed,
+// overlap) and a touching pair keep the connector rule.
 // The answer is all or nothing for the marker (a shield never shortens it). `marker` is
 // exactly what PairRules::find_marker returned (whole edges under whole_edges).
 //

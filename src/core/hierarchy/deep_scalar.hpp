@@ -18,9 +18,32 @@
 #pragma once
 
 #include "hierarchy/placement_tree.hpp"
+#include "hierarchy/owner_view.hpp"
 #include <string>
 
 namespace davinci::hierarchy {
+
+// A contiguous argument admitted from another extension. Matching columns
+// borrow the pinned storage. A width change or strided input takes one pass.
+class DeepColumnInput {
+public:
+    void bind(const TypedSpan& span, ColumnKind target);
+    const void* data = nullptr;
+    bool writable = false;
+
+private:
+    CheckedView pin_;
+    std::unique_ptr<std::byte[]> converted_;
+};
+
+void widen_cell_ids(const std::vector<uint32_t>& ids, int64_t* out) noexcept;
+enum class RingLengthError { Valid, Rows, Vertices };
+RingLengthError ring_length_error(size_t x, size_t y, size_t starts,
+                                  size_t sizes, size_t owners) noexcept;
+
+double projection_extent(double extent) noexcept;
+struct ProjectionBytes { int64_t high; uint64_t low; };
+ProjectionBytes projection_bytes(uint64_t rings, uint64_t vertices, int width, int ring_columns) noexcept;
 
 // The four whole-layer reductions; the binding returns only one scalar/box.
 enum class ScalarOperation : uint8_t { Bbox, IsEmpty, Area, Perimeter };
@@ -32,6 +55,20 @@ struct DeepScalarResult {
     // that single integer; the binding only parses its decimal carrier.
     std::string integer_text;
     bool empty = true;
+};
+
+// Copy public writable buffers before releasing the interpreter lock. Unaligned
+// external arrays are permitted. Row owner checks precede weight arithmetic.
+class WeightedScalarRows {
+public:
+    void assign(const void* measures, const void* owners, ColumnKind owner_kind,
+                size_t rows, const void* weights, size_t cells);
+    DeepScalarResult total() const;
+
+private:
+    std::vector<int64_t> measures_;
+    std::vector<uint32_t> owners_;
+    std::vector<double> weights_;
 };
 
 // One closed stored/projected ring's nonnegative doubled area or rounded

@@ -31,7 +31,7 @@ SITES = {
     "_port_p5_cmds.py": ("fork_owner", "attributed_rows", "split_totals"),
     "connectivity.py": ("_register_text", "_violating_metal", "_native_totals", "_native_primary"),
     "cppnets.py": ("_rows_and_forks", "_relabelled", "_copies_record"),
-    "_kernel.pyx": ("relate_to",),
+    "_port_hier_merge.pxi": ("relate_to",),
     "_port_p5.pxi": ("_p5_map_result",),
     "_port_p7.pxi": ("p7_box_rings",),
     "_native_payloads.pxi": ("put",),

@@ -28,6 +28,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include <omp.h>
 
@@ -57,9 +58,9 @@ using Wide = __int128;
 // refused (std::overflow_error) when its layer is prepared.
 constexpr int64_t kCoordinateLimit = int64_t{1} << 60;
 
-// Rings with more vertices than this get an edge index; below it a pair of
-// rings is tested edge against edge (at most 32 x 32 segment tests).
-constexpr uint64_t kIndexedRingVertices = 32;
+// Rings with more vertices than kIndexedRingVertices (the header's constant)
+// get an edge index; below it a pair of rings is tested edge against edge (at
+// most 32 x 32 segment tests).
 
 // The most vertices an indexed ring may have: its index lists edge numbers
 // and up to 8 slots per edge in uint32.
@@ -80,8 +81,18 @@ struct Box {
     int64_t y1;
 };
 
+// The box of a ring of an int32 layer, as the box tree keeps it: 16 B a leaf
+// instead of 32. Compared with a Box through promotion.
+struct Box32 {
+    int32_t x0;
+    int32_t y0;
+    int32_t x1;
+    int32_t y1;
+};
+
 // Whether two closed boxes share at least one point (touching counts).
-inline bool boxes_meet(const Box& a, const Box& b) {
+template <class A, class B>
+inline bool boxes_meet(const A& a, const B& b) {
     return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
 }
 
@@ -332,13 +343,33 @@ bool rings_meet(const RingView& p, const RingView& q) {
     return ring_holds_point(other, walk.at(0)) || ring_holds_point(walk, other.at(0));
 }
 
+// HOW two rings whose boxes meet share a point, as rings_meet decides it: kOutlinesMeet when
+// their outlines meet (then nothing else is asked: a first vertex on the other's outline is
+// such a meeting); otherwise kSecondHoldsFirst when q holds p's first vertex and
+// kFirstHoldsSecond when p holds q's first vertex, both possible at once only for rings that
+// cross without an edge meeting, which merged rings never do. 0: apart. O(as rings_meet).
+uint8_t rings_meeting_class(const RingView& p, const RingView& q) {
+    if (p.count == 0 || q.count == 0) {
+        return 0;
+    }
+    const Box clip{std::max(p.box.x0, q.box.x0), std::max(p.box.y0, q.box.y0), std::min(p.box.x1, q.box.x1),
+                   std::min(p.box.y1, q.box.y1)};
+    const bool p_walks = p.count <= q.count;
+    if (outlines_meet(p_walks ? p : q, p_walks ? q : p, clip)) {
+        return kOutlinesMeet;
+    }
+    return static_cast<uint8_t>((ring_holds_point(q, p.at(0)) ? kSecondHoldsFirst : 0) |
+                                (ring_holds_point(p, q.at(0)) ? kFirstHoldsSecond : 0));
+}
+
 // One layer's rings, prepared once for every join that reads it: vertex
 // offsets, a packed box tree (sort-tile-recursive, kFanout children a node)
 // and an edge index per large ring. Memory per ring: 32 B (box, in tree
-// order) + 8 B (vertex offset) + 4 + 4 B (slot <-> ring) + 4 B (index slot)
-// + ~2.3 B of tree nodes, ~54 B in all (measured on a 900,350-ring stack);
-// per indexed edge at most 8 slots of 4 B. A build also holds one 32 B box
-// per ring, and the sorts' keys (at most 16 B a ring), until the tree is packed.
+// order; 16 B on an int32 layer, Box32) + 8 B (vertex offset) + 4 + 4 B
+// (slot <-> ring) + 4 B (index slot) + ~2.3 B of tree nodes, ~54 B in all
+// (measured on a 900,350-ring stack; ~38 B on an int32 layer); per indexed
+// edge at most 8 slots of 4 B. A build holds the boxes once (they become the
+// leaves) and the sorts' keys (at most 16 B a ring) until the tree is packed.
 void sort_by_key(std::vector<uint32_t>& order, const std::vector<int64_t>& key);
 
 class PreparedRings {
@@ -368,6 +399,7 @@ public:
         threads_ = threads > 0 ? threads : omp_get_max_threads();
         team_ = threads_for(static_cast<int64_t>(n), kTeamGrain, threads_);
         searchable_ = searchable;
+        narrow_ = !span.wide;
         first_.resize(n + 1);
         first_[0] = 0;
         for (size_t i = 0; i < n; ++i) {
@@ -384,12 +416,15 @@ public:
         if (first_[n] != span.vertices) {
             throw std::invalid_argument("net extraction: ring sizes do not add up to the vertex count");
         }
-        std::vector<Box> boxes(n);
-        if (rings_ >= 2 * static_cast<size_t>(kTeamGrain)) prepare_team_regions.fetch_add(1, std::memory_order_relaxed);
-#pragma omp parallel for schedule(static) num_threads(team_) if (team_ > 1)
-        for (int64_t i = 0; i < static_cast<int64_t>(n); ++i) {
-            boxes[i] = ring_box(first_[i], first_[i + 1] - first_[i]);
+        if (narrow_) {
+            // int32 coordinates are inside the geometry core's range
+            if (searchable) {
+                build_tree(ring_boxes<Box32>(), leaf_box32_);
+            }
+            build_indexes();
+            return;
         }
+        std::vector<Box> boxes = ring_boxes<Box>();
         for (const Box& b : boxes) {
             if (b.x0 <= b.x1 && (b.x0 < -kCoordinateLimit || b.y0 < -kCoordinateLimit || b.x1 > kCoordinateLimit ||
                                  b.y1 > kCoordinateLimit)) {
@@ -397,7 +432,7 @@ public:
             }
         }
         if (searchable) {
-            build_tree(boxes);
+            build_tree(std::move(boxes), leaf_box_);
         }
         build_indexes();
     }
@@ -419,7 +454,7 @@ public:
     // tree; the stack holds at most kFanout nodes per level.
     template <class Visit>
     void query(const Box& q, Visit&& visit) const {
-        if (leaf_box_.empty()) {
+        if (ring_at_.empty()) {
             return;
         }
         std::array<std::pair<uint32_t, uint32_t>, 256> stack;
@@ -435,10 +470,18 @@ public:
             }
             const size_t lo = static_cast<size_t>(node) * kFanout;
             if (level == 0) {
-                const size_t hi = std::min(lo + kFanout, leaf_box_.size());
-                for (size_t s = lo; s < hi; ++s) {
-                    if (boxes_meet(leaf_box_[s], q)) {
-                        visit(ring_at_[s]);
+                const size_t hi = std::min(lo + kFanout, ring_at_.size());
+                if (narrow_) {
+                    for (size_t s = lo; s < hi; ++s) {
+                        if (boxes_meet(leaf_box32_[s], q)) {
+                            visit(ring_at_[s]);
+                        }
+                    }
+                } else {
+                    for (size_t s = lo; s < hi; ++s) {
+                        if (boxes_meet(leaf_box_[s], q)) {
+                            visit(ring_at_[s]);
+                        }
                     }
                 }
                 continue;
@@ -463,6 +506,7 @@ public:
     // Bytes this preparation holds (its own containers, not the vertices).
     uint64_t bytes() const {
         uint64_t total = first_.capacity() * sizeof(uint64_t) + leaf_box_.capacity() * sizeof(Box) +
+                         leaf_box32_.capacity() * sizeof(Box32) +
                          (ring_at_.capacity() + slot_of_.capacity()) * sizeof(uint32_t) +
                          index_of_.capacity() * sizeof(uint32_t) + indexes_.capacity() * sizeof(EdgeBands);
         for (const auto& level : levels_) {
@@ -477,6 +521,39 @@ public:
     // Drop everything; the layer's last join has run.
     void release() { *this = PreparedRings(); }
 
+    // Drop the box tree alone; no later join searches this layer, it only
+    // asks. The vertex offsets and the edge indexes stay, and a ring's box
+    // is taken from its vertices when it asks, as on a layer prepared
+    // without the tree: about 12 B a ring instead of 54. A layer whose self
+    // join is its only searched join (the IHP nwell stack's 70.9 M contacts
+    // on basilisk, which then ask eight more joins) holds 3.8 GB less from
+    // its second join on. query() must not be called after this.
+    void drop_tree() {
+        std::vector<Box>().swap(leaf_box_);
+        std::vector<Box32>().swap(leaf_box32_);
+        std::vector<uint32_t>().swap(ring_at_);
+        std::vector<uint32_t>().swap(slot_of_);
+        std::vector<std::vector<Box>>().swap(levels_);
+        searchable_ = false;
+    }
+
+    // Build the box tree of a layer prepared without it, for the one join
+    // that searches it: an asker-only layer's self join, which runs after
+    // its cross joins (join_order), so the tree lives for that join alone
+    // and beside no partner's. The boxes are taken from the vertices again.
+    // O(rings log rings) on the layer's team; query() may follow.
+    void make_searchable() {
+        if (searchable_ || rings_ == 0) {
+            return;
+        }
+        if (narrow_) {
+            build_tree(ring_boxes<Box32>(), leaf_box32_);
+        } else {
+            build_tree(ring_boxes<Box>(), leaf_box_);
+        }
+        searchable_ = true;
+    }
+
 private:
     // index_of_'s mark for a ring without an edge index.
     static constexpr uint32_t kNoIndex = std::numeric_limits<uint32_t>::max();
@@ -485,6 +562,38 @@ private:
     // its x1 below every x0.
     static constexpr Box kEmptyBox{std::numeric_limits<int64_t>::max(), std::numeric_limits<int64_t>::max(),
                                    std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min()};
+    static constexpr Box32 kEmptyBox32{std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::max(),
+                                       std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()};
+
+    // A ring's box at the leaf width: Box as it is; Box32 by narrowing (an
+    // int32 layer's coordinates fit), the empty box staying empty.
+    template <class B>
+    static B leaf_of(const Box& b) {
+        if constexpr (std::is_same_v<B, Box>) {
+            return b;
+        } else {
+            if (b.x0 > b.x1) {
+                return kEmptyBox32;
+            }
+            return {static_cast<int32_t>(b.x0), static_cast<int32_t>(b.y0), static_cast<int32_t>(b.x1),
+                    static_cast<int32_t>(b.y1)};
+        }
+    }
+
+    static Box widen(const Box32& b) { return {b.x0, b.y0, b.x1, b.y1}; }
+
+    // Every ring's box, in ring order, at the leaf width, on the layer's team.
+    template <class B>
+    std::vector<B> ring_boxes() const {
+        const size_t n = rings_;
+        std::vector<B> boxes(n);
+        if (rings_ >= 2 * static_cast<size_t>(kTeamGrain)) prepare_team_regions.fetch_add(1, std::memory_order_relaxed);
+#pragma omp parallel for schedule(static) num_threads(team_) if (team_ > 1)
+        for (int64_t i = 0; i < static_cast<int64_t>(n); ++i) {
+            boxes[i] = leaf_of<B>(ring_box(first_[i], first_[i + 1] - first_[i]));
+        }
+        return boxes;
+    }
 
     // The closed box of the ring of `count` vertices from vertex `first`; an
     // empty ring gets kEmptyBox, so no query visits it.
@@ -507,7 +616,10 @@ private:
     // Ring i's box: the tree's copy on a searchable layer, else taken from
     // its vertices (O(ring size); an asking ring asks once per join).
     Box box_of(size_t i) const {
-        return searchable_ ? leaf_box_[slot_of_[i]] : ring_box(first_[i], first_[i + 1] - first_[i]);
+        if (!searchable_) {
+            return ring_box(first_[i], first_[i + 1] - first_[i]);
+        }
+        return narrow_ ? widen(leaf_box32_[slot_of_[i]]) : leaf_box_[slot_of_[i]];
     }
 
     // Sort-tile-recursive packing: rings by box centre x into vertical
@@ -524,8 +636,15 @@ private:
     // twice a comparison: on a 26-layer IHP stack of 33.9 M rings
     // (OpenTestChip_R1's nwell nets) the preparation was about 40 % of the
     // extraction.
-    void build_tree(const std::vector<Box>& boxes) {
+    template <class B>
+    void build_tree(std::vector<B>&& boxes, std::vector<B>& leaf) {
         const size_t n = boxes.size();
+        // The boxes become the leaf boxes: in ring order until the slots are
+        // known, then permuted in place (below), so the build holds one copy
+        // of them (32 B a ring, 16 on an int32 layer) and not two -- the
+        // 70.9 M contacts of the IHP deck's stacks on basilisk built their
+        // tree 2.3 GB lighter, and hold it 1.1 GB lighter as Box32.
+        leaf = std::move(boxes);
         ring_at_.resize(n);
         std::iota(ring_at_.begin(), ring_at_.end(), 0u);
         {
@@ -533,7 +652,7 @@ private:
             if (rings_ >= 2 * static_cast<size_t>(kTeamGrain)) prepare_team_regions.fetch_add(1, std::memory_order_relaxed);
 #pragma omp parallel for schedule(static) num_threads(team_) if (team_ > 1)
             for (int64_t i = 0; i < static_cast<int64_t>(n); ++i) {
-                centre_x[i] = boxes[i].x0 / 2 + boxes[i].x1 / 2;
+                centre_x[i] = static_cast<int64_t>(leaf[i].x0) / 2 + static_cast<int64_t>(leaf[i].x1) / 2;
             }
             sort_by_key(ring_at_, centre_x);
         }
@@ -551,42 +670,64 @@ private:
             const size_t hi = std::min(lo + per_slice, n);
             std::vector<std::pair<int64_t, uint32_t>> keyed(hi - lo);  // (centre y, ring)
             for (size_t k = lo; k < hi; ++k) {
-                const Box& b = boxes[ring_at_[k]];
-                keyed[k - lo] = {b.y0 / 2 + b.y1 / 2, ring_at_[k]};
+                const B& b = leaf[ring_at_[k]];
+                keyed[k - lo] = {static_cast<int64_t>(b.y0) / 2 + static_cast<int64_t>(b.y1) / 2, ring_at_[k]};
             }
             std::sort(keyed.begin(), keyed.end());
             for (size_t k = lo; k < hi; ++k) {
                 ring_at_[k] = keyed[k - lo].second;
             }
         }
-        leaf_box_.resize(n);
+        // slot s takes ring ring_at_[s]'s box: along each cycle of the
+        // permutation, every box read before its slot is overwritten
         slot_of_.resize(n);
+        std::vector<bool> placed(n, false);
         for (size_t s = 0; s < n; ++s) {
-            leaf_box_[s] = boxes[ring_at_[s]];
             slot_of_[ring_at_[s]] = static_cast<uint32_t>(s);
+            if (placed[s]) {
+                continue;
+            }
+            const B held = leaf[s];
+            size_t at = s;
+            for (;;) {
+                const size_t from = ring_at_[at];
+                placed[at] = true;
+                if (from == s) {
+                    leaf[at] = held;
+                    break;
+                }
+                leaf[at] = leaf[from];
+                at = from;
+            }
         }
         levels_.clear();
-        const std::vector<Box>* below = &leaf_box_;
-        do {
-            std::vector<Box> level((below->size() + kFanout - 1) / kFanout);
-            for (size_t i = 0; i < level.size(); ++i) {
-                Box b = kEmptyBox;
-                bool any = false;
-                for (size_t c = i * kFanout; c < std::min((i + 1) * kFanout, below->size()); ++c) {
-                    const Box& cb = (*below)[c];
-                    if (cb.x0 > cb.x1) {
-                        continue;  // an empty ring's box meets nothing
-                    }
-                    b = any ? Box{std::min(b.x0, cb.x0), std::min(b.y0, cb.y0), std::max(b.x1, cb.x1),
-                                  std::max(b.y1, cb.y1)}
-                            : cb;
-                    any = true;
+        levels_.push_back(parents_of(leaf));
+        while (levels_.back().size() > kFanout) {
+            levels_.push_back(parents_of(levels_.back()));
+        }
+    }
+
+    // One level of the tree over `below`: kFanout consecutive boxes a node,
+    // the node's box their union (an empty box joins nothing).
+    template <class B>
+    static std::vector<Box> parents_of(const std::vector<B>& below) {
+        std::vector<Box> level((below.size() + kFanout - 1) / kFanout);
+        for (size_t i = 0; i < level.size(); ++i) {
+            Box b = kEmptyBox;
+            bool any = false;
+            for (size_t c = i * kFanout; c < std::min((i + 1) * kFanout, below.size()); ++c) {
+                const B& cb = below[c];
+                if (cb.x0 > cb.x1) {
+                    continue;  // an empty ring's box meets nothing
                 }
-                level[i] = b;
+                b = any ? Box{std::min<int64_t>(b.x0, cb.x0), std::min<int64_t>(b.y0, cb.y0),
+                              std::max<int64_t>(b.x1, cb.x1), std::max<int64_t>(b.y1, cb.y1)}
+                        : Box{cb.x0, cb.y0, cb.x1, cb.y1};
+                any = true;
             }
-            levels_.push_back(std::move(level));
-            below = &levels_.back();
-        } while (below->size() > kFanout);
+            level[i] = b;
+        }
+        return level;
     }
 
     // An edge index for every ring above kIndexedRingVertices, built in
@@ -624,10 +765,12 @@ private:
     size_t rings_ = 0;
     int threads_ = 1;  // the threads the caller asked for
     int team_ = 1;     // threads_for(rings_, kTeamGrain, threads_)
-    bool searchable_ = true;  // the box tree (leaf_box_, ring_at_, slot_of_, levels_) is built
+    bool searchable_ = true;  // the box tree (the leaf boxes, ring_at_, slot_of_, levels_) is built
+    bool narrow_ = false;     // an int32 layer: the leaves are leaf_box32_, else leaf_box_
     VertexReader vertices_;
     std::vector<uint64_t> first_;
     std::vector<Box> leaf_box_;
+    std::vector<Box32> leaf_box32_;
     std::vector<uint32_t> ring_at_;
     std::vector<uint32_t> slot_of_;
     std::vector<std::vector<Box>> levels_;
@@ -805,16 +948,21 @@ void unite_touching(const PreparedRings& query_side, uint32_t query_base,
 
 // The order the joins run in, each declared layer pair once (as (low, high)).
 // A layer is prepared just before its first join and released after its
-// last, so the order sets how many layers are prepared at once: the cross
+// last (its box tree already after the last join that searches it), so the
+// order sets how many layers are prepared at once: the cross
 // joins run in stack order -- a declared stack is usually a chain (diffusion
 // - contact - metal1 - via1 - ...), whose joins then hold two layers at a
 // time instead of all of them -- and each layer's self join runs right
 // before its first cross join, so its pieces are one set before a partner
 // asks. A layer with no cross join has its self join at the end, alone.
-// The net partition does not depend on this order. Throws std::out_of_range
-// for a pair naming a layer past `n_layers`. O(P log P) for P pairs.
+// `self_after[k]` (empty: 0 for every layer) moves layer k's self join to
+// after its first `self_after[k]` cross joins (at or past their count: right
+// after its last) -- for a layer that only ASKS its cross joins, whose box
+// tree serves its self join alone (self_join_slots, make_searchable). The
+// net partition does not depend on this order. Throws std::out_of_range for
+// a pair naming a layer past `n_layers`. O(P log P) for P pairs.
 std::vector<std::pair<uint32_t, uint32_t>> join_order(const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
-                                                      size_t n_layers) {
+                                                      size_t n_layers, const std::vector<uint32_t>& self_after) {
     std::vector<std::pair<uint32_t, uint32_t>> cross;
     std::vector<bool> self_declared(n_layers, false);
     for (auto [a, b] : pairs) {
@@ -829,6 +977,11 @@ std::vector<std::pair<uint32_t, uint32_t>> join_order(const std::vector<std::pai
     }
     std::sort(cross.begin(), cross.end());
     cross.erase(std::unique(cross.begin(), cross.end()), cross.end());
+    std::vector<uint32_t> cross_left(n_layers, 0);
+    for (auto [a, b] : cross) {
+        ++cross_left[a];
+        ++cross_left[b];
+    }
     std::vector<std::pair<uint32_t, uint32_t>> jobs;
     jobs.reserve(cross.size() + n_layers);
     std::vector<bool> self_queued(n_layers, false);
@@ -838,15 +991,149 @@ std::vector<std::pair<uint32_t, uint32_t>> join_order(const std::vector<std::pai
             self_queued[k] = true;
         }
     };
+    // a layer's self join once its first `after(k)` cross joins are behind it
+    std::vector<uint32_t> cross_done(n_layers, 0);
+    const auto after = [&](uint32_t k) {
+        return self_after.size() == n_layers ? std::min(self_after[k], cross_left[k]) : 0u;
+    };
     for (auto [a, b] : cross) {
-        queue_self(a);
-        queue_self(b);
+        for (uint32_t k : {a, b}) {
+            if (cross_done[k] >= after(k)) queue_self(k);
+        }
         jobs.emplace_back(a, b);
+        for (uint32_t k : {a, b}) {
+            if (++cross_done[k] >= after(k)) queue_self(k);
+        }
     }
     for (uint32_t k = 0; k < n_layers; ++k) {
         queue_self(k);
     }
     return jobs;
+}
+
+// For each layer in `own_tree` (one that only asks its cross joins, whose box
+// tree is built for its self join alone), the number of its cross joins to
+// run before that self join: the slot -- before its first cross join, between
+// two of them, or after its last -- where the fewest bytes of OTHER layers
+// are live, each live layer counted as its expanded copies (8 B a vertex, 16 B
+// a ring) plus what it holds prepared (54 B a ring while its tree stands, 12
+// after; 8 B a banded edge), so that the tree and the build's own transient
+// (the boxes, 32 B a ring) land where they add the least. The two IHP stacks
+// on basilisk differ: the antenna deck's contacts (70.9 M rings) first meet
+// poly and gate, both searched later and both live until their own cross
+// joins are done, so their self join goes LAST (17.4 -> 14.4 GB); the deck's
+// full connectivity brings the contacts their eight partners in turn with the
+// smallest first and metal1 (36.6 M rings, live on into the via1 join) last,
+// so there the self join goes FIRST, before any partner is expanded. Layers
+// not in `own_tree` get 0 (their self join before their first cross join).
+std::vector<uint32_t> self_join_slots(const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
+                                     const std::vector<LayerSummary>& summaries, const std::vector<bool>& own_tree,
+                                     const std::vector<bool>& searched) {
+    const size_t n = summaries.size();
+    std::vector<std::pair<uint32_t, uint32_t>> cross;
+    for (auto [a, b] : pairs) {
+        if (a != b) cross.emplace_back(std::min(a, b), std::max(a, b));
+    }
+    std::sort(cross.begin(), cross.end());
+    cross.erase(std::unique(cross.begin(), cross.end()), cross.end());
+    const auto asker = [&](uint32_t a, uint32_t b) { return summaries[a].rings >= summaries[b].rings ? a : b; };
+    // per layer: its first and last cross job, and the last one that searches it
+    std::vector<int64_t> first(n, -1), last(n, -1), searched_to(n, -1);
+    for (size_t j = 0; j < cross.size(); ++j) {
+        const auto [a, b] = cross[j];
+        for (uint32_t k : {a, b}) {
+            if (first[k] < 0) first[k] = static_cast<int64_t>(j);
+            last[k] = static_cast<int64_t>(j);
+        }
+        searched_to[asker(a, b) == a ? b : a] = static_cast<int64_t>(j);
+    }
+    // bytes live for layer l at the slot right before cross job s: its copies and
+    // what it holds prepared, with its tree while a later cross job still searches it
+    const auto live_bytes = [&](size_t l, int64_t s) -> uint64_t {
+        if (first[l] < 0 || first[l] >= s || s > last[l]) return 0;
+        const bool tree = searched[l] && !own_tree[l] && searched_to[l] >= s;
+        return summaries[l].vertices * 8 + summaries[l].rings * (16 + (tree ? 54 : 12)) + summaries[l].banded_edges * 8;
+    };
+    std::vector<uint32_t> slots(n, 0);
+    for (size_t k = 0; k < n; ++k) {
+        if (!own_tree[k] || first[k] < 0) continue;
+        uint64_t best = std::numeric_limits<uint64_t>::max();
+        uint32_t passed = 0, chosen = 0;
+        for (int64_t s = first[k]; s <= last[k] + 1; ++s) {
+            uint64_t live = 0;
+            for (size_t l = 0; l < n; ++l) {
+                if (l != k) live += live_bytes(l, s);
+            }
+            if (live < best) {
+                best = live;
+                chosen = passed;
+            }
+            if (s <= last[k] && (cross[static_cast<size_t>(s)].first == k || cross[static_cast<size_t>(s)].second == k)) ++passed;
+        }
+        slots[k] = chosen;
+    }
+    return slots;
+}
+
+// THE TWO PATHS' HOST MEMORY, estimated from the ring sizes alone before anything is built,
+// for the device's admission (NetSession::admit: an automatic run gives the device only an
+// extraction whose device path holds no more host memory than the host join -- the owner's
+// optimization curve, W222: at the same speed no more memory).
+// - The host join holds a layer's PreparedRings from its first join to its last: about 54 B
+//   a ring while its box tree stands -- from the job in `tree_from` to the one in `tree_to`,
+//   per layer, when the caller knows them: a searched layer's first job to the last job that
+//   searches it (the tree is dropped then), an asker-only layer's self join alone (built for
+//   it, after its cross joins) -- and 12 B a ring otherwise, plus its large rings' edge bands
+//   (counted at 8 B per edge of a ring past kIndexedRingVertices). Its peak is the largest
+//   sum over the layers live at one join.
+// - The device path holds, for the whole extraction, every layer's ring columns (first
+//   vertex, count, box, band slot: 28 B a ring), the bands twice (kept and flattened), the
+//   touching pairs read back (counted at one 8 B pair a ring), and the host join's layers of
+//   the joins too small for the device (`min_join_rings`).
+// O(rings) over the sizes, O(jobs x layers) over the joins.
+struct HostBytes {
+    uint64_t device = 0, host = 0;
+};
+HostBytes estimate_host_bytes(const std::vector<LayerSummary>& layers,
+                              const std::vector<std::pair<uint32_t, uint32_t>>& jobs,
+                              const std::vector<bool>& searched, int64_t min_join_rings,
+                              const std::vector<int64_t>* tree_from = nullptr,
+                              const std::vector<int64_t>* tree_to = nullptr) {
+    const size_t n = layers.size();
+    std::vector<uint64_t> layer_bytes(n, 0), asking_bytes(n, 0);
+    std::vector<int64_t> first(n, -1), last(n, -1);
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        for (const uint32_t k : {jobs[j].first, jobs[j].second}) {
+            if (first[k] < 0) first[k] = static_cast<int64_t>(j);
+            last[k] = static_cast<int64_t>(j);
+        }
+    }
+    HostBytes bytes;
+    for (size_t k = 0; k < n; ++k) {
+        // the summary's banded edges: the vertices of the rings past kIndexedRingVertices
+        const uint64_t bands = 8 * layers[k].banded_edges;
+        layer_bytes[k] = layers[k].rings * (searched[k] ? 54 : 12) + bands;
+        asking_bytes[k] = layers[k].rings * 12 + bands;
+        bytes.device += layers[k].rings * (28 + 8) + 2 * bands;
+    }
+    uint64_t small_joins = 0;
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        uint64_t live = 0;
+        for (size_t k = 0; k < n; ++k) {
+            if (first[k] >= 0 && first[k] <= static_cast<int64_t>(j) && static_cast<int64_t>(j) <= last[k]) {
+                const bool tree = tree_from == nullptr || tree_to == nullptr ||
+                                  ((*tree_from)[k] <= static_cast<int64_t>(j) && static_cast<int64_t>(j) <= (*tree_to)[k]);
+                live += tree ? layer_bytes[k] : asking_bytes[k];
+            }
+        }
+        bytes.host = std::max(bytes.host, live);
+        const auto [a, b] = jobs[j];
+        if (layers[a].rings + layers[b].rings < static_cast<size_t>(std::max<int64_t>(min_join_rings, 0))) {
+            small_joins = std::max(small_joins, layer_bytes[a] + (a == b ? 0 : layer_bytes[b]));
+        }
+    }
+    bytes.device += small_joins;
+    return bytes;
 }
 
 // THE DEVICE'S PART (checks/lane/lane.hpp, NetSession): the stack's rings as the device join
@@ -858,17 +1145,53 @@ std::vector<std::pair<uint32_t, uint32_t>> join_order(const std::vector<std::pai
 class DeviceStack {
 public:
     // Builds the columns and opens the session. False (nothing held) when the stack is
-    // smaller than `lane.min_rings`, the lane is not configured, a coordinate lies outside
-    // the device's +-2^29 window, or the session declines; the extraction then runs here.
-    // Validates the sizes as PreparedRings::prepare does, before any vertex is read.
-    // O(vertices) on `team` threads.
+    // smaller than `lane.min_rings`, the lane is not configured or would not take it (asked
+    // before any column is built), a coordinate lies outside the device's +-2^29 window, or
+    // the session declines; the extraction then runs here. Validates the sizes as
+    // PreparedRings::prepare does, before any vertex is read. O(vertices) on `team` threads.
     bool open(const std::vector<RingSpan>& layers, const std::vector<uint64_t>& ring_base,
+              const std::vector<std::pair<uint32_t, uint32_t>>& jobs, const std::vector<bool>& searched,
               const NetLaneOptions& lane, int team, std::string& why) {
+        std::vector<LayerSummary> summaries(layers.size());
+        for (size_t k = 0; k < layers.size(); ++k) {
+            summaries[k] = summarize(layers[k]);
+        }
+        return admit(summaries, ring_base, jobs, searched, lane, why) && build(layers, ring_base, lane, team, why);
+    }
+
+    // The run's admission (host memory, the measured payback, the device's lock), from the
+    // layers' summaries alone: a stack the lane would not take builds no column and reads no
+    // ring (a source stack is not even acquired), and runs the extraction on the host.
+    bool admit(const std::vector<LayerSummary>& layers, const std::vector<uint64_t>& ring_base,
+               const std::vector<std::pair<uint32_t, uint32_t>>& jobs, const std::vector<bool>& searched,
+               const NetLaneOptions& lane, std::string& why, const std::vector<int64_t>* tree_from = nullptr,
+               const std::vector<int64_t>* tree_to = nullptr) {
         const uint64_t total = ring_base.back();
         if (lane.min_rings <= 0 || total < static_cast<uint64_t>(lane.min_rings) || !checks::lane::ready()) {
             why = "the device is not asked";
             return false;
         }
+        uint64_t vertices = 0;
+        for (const LayerSummary& layer : layers) {
+            vertices += layer.vertices;
+        }
+        if (vertices >= (uint64_t{1} << 31)) {
+            why = "the stack is past 2^31 vertices";
+            return false;
+        }
+        HostBytes bytes = estimate_host_bytes(layers, jobs, searched, lane.min_join_rings, tree_from, tree_to);
+        if (lane.host_path_bytes >= 0) {
+            bytes.host = static_cast<uint64_t>(lane.host_path_bytes);
+        }
+        bytes.device += static_cast<uint64_t>(std::max<int64_t>(lane.caller_device_bytes, 0));
+        return session.admit(total, bytes.device, bytes.host, why);
+    }
+
+    // The columns and the session, after `admit`: false (the session not opened) when a
+    // coordinate lies outside the device's window or the session declines.
+    bool build(const std::vector<RingSpan>& layers, const std::vector<uint64_t>& ring_base,
+               const NetLaneOptions& lane, int team, std::string& why) {
+        const uint64_t total = ring_base.back();
         readers_.clear();
         vertex_base_.assign(layers.size() + 1, 0);
         for (size_t k = 0; k < layers.size(); ++k) {
@@ -1102,35 +1425,166 @@ std::vector<std::pair<uint32_t, uint32_t>> finish_device_join(const DeviceStack&
 
 uint64_t prepare_team_regions_count() { return prepare_team_regions.load(std::memory_order_relaxed); }
 
+namespace {
+
+// The spans of a source stack, acquired on first use and released when this
+// leaves, however it leaves (an exception included): no span outlives the call.
+class AcquiredSpans {
+public:
+    explicit AcquiredSpans(const LayerSource& source)
+        : source_(source), spans_(source.layers), held_(source.layers, false) {}
+    AcquiredSpans(const AcquiredSpans&) = delete;
+    AcquiredSpans& operator=(const AcquiredSpans&) = delete;
+    ~AcquiredSpans() {
+        for (size_t k = 0; k < spans_.size(); ++k) {
+            drop(static_cast<uint32_t>(k));
+        }
+    }
+
+    // Layer k's span, acquired now if not yet. A source that cannot read the
+    // layer throws std::runtime_error; a span of other than the summary's rings
+    // std::invalid_argument (released again either way).
+    const RingSpan& take(uint32_t k) {
+        if (!held_[k]) {
+            if (!source_.acquire(source_.ctx, k, &spans_[k])) {
+                throw std::runtime_error("net extraction: layer " + std::to_string(k) + " could not be read");
+            }
+            held_[k] = true;
+            if (spans_[k].rings != source_.summaries[k].rings) {
+                throw std::invalid_argument("net extraction: layer " + std::to_string(k) + " holds " +
+                                            std::to_string(spans_[k].rings) + " rings, its summary " +
+                                            std::to_string(source_.summaries[k].rings));
+            }
+        }
+        return spans_[k];
+    }
+
+    // Every layer's span (the device path uploads the whole stack at once).
+    const std::vector<RingSpan>& all() {
+        for (size_t k = 0; k < spans_.size(); ++k) {
+            take(static_cast<uint32_t>(k));
+        }
+        return spans_;
+    }
+
+    void drop(uint32_t k) {
+        if (held_[k]) {
+            held_[k] = false;
+            spans_[k] = RingSpan{};
+            source_.release(source_.ctx, k);
+        }
+    }
+
+private:
+    const LayerSource& source_;
+    std::vector<RingSpan> spans_;
+    std::vector<bool> held_;
+};
+
+bool span_source_acquire(void* ctx, uint32_t k, RingSpan* out) {
+    *out = (*static_cast<const std::vector<RingSpan>*>(ctx))[k];
+    return true;
+}
+
+void span_source_release(void*, uint32_t) {}
+
+}  // namespace
+
+LayerSummary summarize(const RingSpan& span) {
+    LayerSummary out;
+    out.rings = span.rings;
+    out.vertices = span.vertices;
+    const int64_t* sizes = span.sizes;
+    const int64_t rings = static_cast<int64_t>(span.rings);
+    uint64_t banded_edges = 0;
+#pragma omp parallel for reduction(+ : banded_edges) schedule(static) if (rings > kTeamGrain)
+    for (int64_t i = 0; i < rings; ++i) {
+        if (sizes[i] > static_cast<int64_t>(kIndexedRingVertices)) banded_edges += static_cast<uint64_t>(sizes[i]);
+    }
+    out.banded_edges = banded_edges;
+    return out;
+}
+
 void net_components(const std::vector<RingSpan>& layers, const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
                     int threads, int64_t* component, NetComponentStats& stats, const NetLaneOptions& lane) {
-    stats = NetComponentStats{};
-    std::vector<uint64_t> base(layers.size() + 1, 0);
+    std::vector<LayerSummary> summaries(layers.size());
     for (size_t k = 0; k < layers.size(); ++k) {
-        base[k + 1] = base[k] + layers[k].rings;
+        summaries[k] = summarize(layers[k]);
+    }
+    LayerSource source;
+    source.ctx = const_cast<void*>(static_cast<const void*>(&layers));
+    source.summaries = summaries.data();
+    source.layers = layers.size();
+    source.acquire = &span_source_acquire;
+    source.release = &span_source_release;
+    net_components(source, pairs, threads, component, stats, lane);
+}
+
+void net_components(const LayerSource& source, const std::vector<std::pair<uint32_t, uint32_t>>& pairs,
+                    int threads, int64_t* component, NetComponentStats& stats, const NetLaneOptions& lane) {
+    stats = NetComponentStats{};
+    const size_t n = source.layers;
+    const std::vector<LayerSummary> summaries(source.summaries, source.summaries + n);
+    std::vector<uint64_t> base(n + 1, 0);
+    for (size_t k = 0; k < n; ++k) {
+        base[k + 1] = base[k] + summaries[k].rings;
     }
     const uint64_t total = base.back();
     if (total >= std::numeric_limits<uint32_t>::max()) {
         throw std::length_error("net extraction: " + std::to_string(total) + " rings, past the 2^32 a run labels");
     }
-    const std::vector<std::pair<uint32_t, uint32_t>> jobs = join_order(pairs, layers.size());
-    std::vector<int64_t> last_job(layers.size(), -1);
-    for (size_t j = 0; j < jobs.size(); ++j) {
-        last_job[jobs[j].first] = last_job[jobs[j].second] = static_cast<int64_t>(j);
-    }
-
     // The layer with more rings asks: many small queries share out well. A
     // layer is searched in a self join and wherever it is the smaller side;
     // one that only ever asks is prepared without its box tree.
-    const auto asker = [&](uint32_t a, uint32_t b) { return (a == b || layers[a].rings >= layers[b].rings) ? a : b; };
-    std::vector<bool> searched(layers.size(), false);
-    for (const auto& [a, b] : jobs) {
-        searched[asker(a, b) == a ? b : a] = true;
+    const auto asker = [&](uint32_t a, uint32_t b) {
+        return (a == b || summaries[a].rings >= summaries[b].rings) ? a : b;
+    };
+    // A layer that asks every cross join it has (and has a self join) gets its
+    // box tree for its self join alone (make_searchable), and that self join
+    // where the fewest bytes of other layers are live (self_join_slots,
+    // join_order): before its first cross join, between two, or after its last.
+    std::vector<bool> has_self(n, false), has_cross(n, false), cross_searched(n, false);
+    for (auto [a, b] : pairs) {
+        if (a >= n || b >= n) {
+            throw std::out_of_range("net extraction: a connection names a layer past the stack");
+        }
+        if (a == b) {
+            has_self[a] = true;
+        } else {
+            has_cross[a] = has_cross[b] = true;
+            cross_searched[asker(a, b) == a ? b : a] = true;
+        }
     }
+    std::vector<bool> self_last(n, false);
+    for (uint32_t k = 0; k < n; ++k) {
+        self_last[k] = has_self[k] && has_cross[k] && !cross_searched[k];
+    }
+    const std::vector<std::pair<uint32_t, uint32_t>> jobs =
+        join_order(pairs, n, self_join_slots(pairs, summaries, self_last, cross_searched));
+    std::vector<int64_t> first_job(n, -1), last_job(n, -1);
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        for (uint32_t k : {jobs[j].first, jobs[j].second}) {
+            if (first_job[k] < 0) first_job[k] = static_cast<int64_t>(j);
+            last_job[k] = static_cast<int64_t>(j);
+        }
+    }
+    std::vector<bool> searched(n, false);
+    // per layer, the jobs its box tree stands for: a searched layer's from
+    // its first job to the last job that searches it (the tree goes after
+    // that one), an asker-only layer's (self_last) its self join alone
+    std::vector<int64_t> tree_from(n, -1), tree_to(n, -1);
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        const auto [a, b] = jobs[j];
+        const uint32_t t = asker(a, b) == a ? b : a;
+        searched[t] = true;
+        tree_to[t] = static_cast<int64_t>(j);
+        if (tree_from[t] < 0) tree_from[t] = self_last[t] ? static_cast<int64_t>(j) : first_job[t];
+    }
+    const std::vector<int64_t>& last_searched = tree_to;
 
     const int team = threads > 0 ? threads : omp_get_max_threads();
-    std::vector<PreparedRings> prepared(layers.size());
-    std::vector<bool> ready(layers.size(), false);
+    std::vector<PreparedRings> prepared(n);
+    std::vector<bool> ready(n, false);
     DisjointSets sets(static_cast<size_t>(total));
     uint64_t held = 0;
     using Clock = std::chrono::steady_clock;
@@ -1138,12 +1592,17 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
     const auto seconds_since = [](Clock::time_point from) {
         return std::chrono::duration<double>(Clock::now() - from).count();
     };
+    // THE SPANS ARE ACQUIRED AS THE JOINS NEED THEM: a layer's span just
+    // before its first join (`prepare`), released after its last, so a chain
+    // stack holds two or three layers' spans at a time (`spans` is declared
+    // before `device`: the device, which reads every span, goes first).
+    AcquiredSpans spans(source);
     // Prepare layer k once, with its box tree only when some join searches it; the time
     // goes to prepare_seconds.
     auto prepare = [&](uint32_t k) {
         const Clock::time_point mark = Clock::now();
         if (!ready[k]) {
-            prepared[k].prepare(layers[k], searched[k], team);
+            prepared[k].prepare(spans.take(k), searched[k] && !self_last[k], team);
             ready[k] = true;
             held += prepared[k].bytes();
             stats.indexed_rings += prepared[k].indexed_rings();
@@ -1152,14 +1611,31 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
         stats.peak_prepared_bytes = std::max(stats.peak_prepared_bytes, held);
         stats.prepare_seconds += seconds_since(mark);
     };
-    // THE DEVICE, when asked and able: the whole stack uploaded once, each join tried there
-    // first; a join it declines runs here as before
+    // The box tree of an asker-only layer (self_last), built for its self join alone.
+    auto ensure_tree = [&](uint32_t k) {
+        if (prepared[k].searchable()) {
+            return;
+        }
+        if (!self_last[k]) {
+            throw std::logic_error("net extraction: a join searches a layer prepared without its box tree");
+        }
+        const Clock::time_point mark = Clock::now();
+        held -= prepared[k].bytes();
+        prepared[k].make_searchable();
+        held += prepared[k].bytes();
+        stats.peak_prepared_bytes = std::max(stats.peak_prepared_bytes, held);
+        stats.prepare_seconds += seconds_since(mark);
+    };
+    // THE DEVICE, when asked and able: admitted from the summaries (nothing acquired for a
+    // stack it declines), then the whole stack acquired and uploaded once, each join tried
+    // there first; a join it declines runs here as before
     std::unique_ptr<DeviceStack> device;
     if (lane.min_rings > 0) {
         const Clock::time_point opening = Clock::now();
         device = std::make_unique<DeviceStack>();
         std::string why;
-        if (!device->open(layers, base, lane, team, why)) {
+        if (!device->admit(summaries, base, jobs, searched, lane, why, &tree_from, &tree_to) ||
+            !device->build(spans.all(), base, lane, team, why)) {
             device.reset();
         }
         stats.device_stack_seconds = seconds_since(opening);
@@ -1175,16 +1651,17 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
         std::vector<std::pair<uint32_t, uint32_t>> found;
         checks::lane::NetJoinAnswer answer;
         std::string why;
-        const bool large_join = layers[q].rings + layers[t].rings >= static_cast<size_t>(std::max<int64_t>(
-                                                                         lane.min_join_rings, 0));
+        const bool large_join = summaries[q].rings + summaries[t].rings >=
+                                static_cast<uint64_t>(std::max<int64_t>(lane.min_join_rings, 0));
         if (device && large_join &&
-            device->session.join(static_cast<uint32_t>(base[q]), static_cast<uint32_t>(layers[q].rings),
-                                           static_cast<uint32_t>(base[t]), static_cast<uint32_t>(layers[t].rings), a == b,
-                                           answer, why)) {
+            device->session.join(static_cast<uint32_t>(base[q]), static_cast<uint32_t>(summaries[q].rings),
+                                 static_cast<uint32_t>(base[t]), static_cast<uint32_t>(summaries[t].rings), a == b,
+                                 answer, why)) {
             ++stats.device_joins;
             stats.device_join_seconds += answer.seconds;
             if (!answer.host_queries.empty()) {
                 prepare(t);
+                ensure_tree(t);
             }
             const Clock::time_point finishing = Clock::now();
             found = finish_device_join(*device, answer, answer.host_queries.empty() ? nullptr : &prepared[t],
@@ -1194,9 +1671,10 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
             static const bool traced = std::getenv("DAVINCI_NETS_LANE_TRACE") != nullptr;
             if (traced) {
                 std::fprintf(stderr,
-                             "nets lane: join %u/%u rings %zu/%zu grid %.4f candidates %.4f (%llu) decide %.4f read "
+                             "nets lane: join %u/%u rings %llu/%llu grid %.4f candidates %.4f (%llu) decide %.4f read "
                              "%.4f s; pairs %zu, host: %zu undecided + %zu queries in %.4f s\n",
-                             q, t, layers[q].rings, layers[t].rings, answer.grid_s, answer.candidates_s,
+                             q, t, static_cast<unsigned long long>(summaries[q].rings),
+                             static_cast<unsigned long long>(summaries[t].rings), answer.grid_s, answer.candidates_s,
                              static_cast<unsigned long long>(answer.candidates), answer.decide_s, answer.read_s,
                              answer.touching.size(), answer.undecided.size(), answer.host_queries.size(),
                              seconds_since(finishing));
@@ -1214,9 +1692,7 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
         } else {
             prepare(a);
             prepare(b);
-            if (!prepared[t].searchable()) {
-                throw std::logic_error("net extraction: a join searches a layer prepared without its box tree");
-            }
+            ensure_tree(t);
             Clock::time_point mark = Clock::now();
             if (!forest_flat) {
                 sets.flatten();
@@ -1235,11 +1711,25 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
         }
         // Release before the next job can prepare either of its layers.
         // The parallel join has ended, so no query still reads this index.
+        // The span goes with it unless the device holds the stack (its
+        // exact tests read every span until the labels are written). A
+        // layer that stays for later joins only to ask drops its box tree
+        // now (the asking side takes a ring's box from its vertices).
         for (uint32_t k : {a, b}) {
-            if (ready[k] && last_job[k] == static_cast<int64_t>(j)) {
+            if (!ready[k]) {
+                continue;
+            }
+            if (last_job[k] == static_cast<int64_t>(j)) {
                 held -= prepared[k].bytes();
                 prepared[k].release();
                 ready[k] = false;
+                if (!device) {
+                    spans.drop(k);
+                }
+            } else if (last_searched[k] == static_cast<int64_t>(j) && prepared[k].searchable()) {
+                held -= prepared[k].bytes();
+                prepared[k].drop_tree();
+                held += prepared[k].bytes();
             }
         }
     }
@@ -1259,6 +1749,111 @@ void net_components(const std::vector<RingSpan>& layers, const std::vector<std::
     device.reset(); // release the operation lock before acquiring the run-ledger lock
     checks::lane::finish_run_call(checks::lane::Op::Nets, {}, total, 0, seconds_since(call_began),
                                   stats.device_joins > 0, prediction);
+}
+
+bool device_meeting_pairs(const RingSpan& first, const RingSpan& second, int threads, const NetLaneOptions& lane,
+                          std::vector<std::pair<uint32_t, uint32_t>>& pairs, NetComponentStats& stats,
+                          std::vector<uint8_t>* classes) {
+    stats = NetComponentStats{};
+    pairs.clear();
+    if (classes != nullptr) classes->clear();
+    const uint64_t total = static_cast<uint64_t>(first.rings) + static_cast<uint64_t>(second.rings);
+    if (lane.min_rings <= 0 || first.rings == 0 || second.rings == 0 ||
+        total < static_cast<uint64_t>(std::max<int64_t>({lane.min_rings, lane.min_join_rings, 0})) ||
+        total >= std::numeric_limits<uint32_t>::max()) {
+        return false;
+    }
+    using Clock = std::chrono::steady_clock;
+    const auto seconds_since = [](Clock::time_point from) {
+        return std::chrono::duration<double>(Clock::now() - from).count();
+    };
+    // the layer with more rings asks (the device's work-items; the searched side's grid is the
+    // smaller), as in the extraction's joins
+    const bool first_asks = first.rings >= second.rings;
+    const std::vector<RingSpan> layers{first_asks ? first : second, first_asks ? second : first};
+    const std::vector<uint64_t> base{0, layers[0].rings, total};
+    const std::vector<std::pair<uint32_t, uint32_t>> jobs{{0, 1}};
+    const std::vector<bool> searched{false, true};
+    const int team = threads > 0 ? threads : omp_get_max_threads();
+    const Clock::time_point opening = Clock::now();
+    DeviceStack device;
+    std::string why;
+    if (!device.open(layers, base, jobs, searched, lane, team, why)) {
+        return false;
+    }
+    stats.device_stack_seconds = seconds_since(opening);
+    stats.device_startup_seconds = device.session.prediction.startup_seconds;
+    checks::lane::NetJoinAnswer answer;
+    const uint32_t tree_base = static_cast<uint32_t>(base[1]);
+    if (!device.session.join(0, static_cast<uint32_t>(layers[0].rings), tree_base, static_cast<uint32_t>(layers[1].rings),
+                             false, answer, why)) {
+        return false;
+    }
+    stats.device_joins = 1;
+    stats.device_join_seconds = answer.seconds;
+    // the host's share: the pairs the device left undecided, the query rings it left whole
+    PreparedRings tree;
+    if (!answer.host_queries.empty()) {
+        tree.prepare(layers[1], true, team);
+    }
+    const std::vector<std::pair<uint32_t, uint32_t>> found =
+        finish_device_join(device, answer, answer.host_queries.empty() ? nullptr : &tree, 0, tree_base, false, team, stats);
+    // EVERY PAIR THE DEVICE DECIDED, re-derived here with the host's exact test (one ring of each
+    // layer, sharing a point): one wrong pair and the whole answer goes back to the CPU. The
+    // test's verdict is kept as the pair's class where the caller asks for it.
+    const auto& touching = answer.touching;
+    std::vector<uint8_t> kinds(classes != nullptr ? touching.size() + found.size() : 0, 0);
+    bool confirmed = true;
+#pragma omp parallel for num_threads(team) schedule(dynamic, 256) reduction(&& : confirmed)
+    for (int64_t k = 0; k < static_cast<int64_t>(touching.size()); ++k) {
+        const uint32_t lo = std::min(touching[static_cast<size_t>(k)].first, touching[static_cast<size_t>(k)].second);
+        const uint32_t hi = std::max(touching[static_cast<size_t>(k)].first, touching[static_cast<size_t>(k)].second);
+        const bool placed = lo < tree_base && hi >= tree_base && hi < total;
+        const uint8_t kind = placed ? rings_meeting_class(device.view(lo), device.view(hi)) : 0;
+        confirmed = confirmed && kind != 0;
+        if (classes != nullptr) kinds[static_cast<size_t>(k)] = kind;
+    }
+    stats.exact_tests += touching.size();
+    if (classes != nullptr) {
+        // the host's own pairs are classified too (the host's test found them meeting)
+#pragma omp parallel for num_threads(team) schedule(dynamic, 256) if (found.size() > 4096)
+        for (int64_t k = 0; k < static_cast<int64_t>(found.size()); ++k) {
+            const uint32_t lo = std::min(found[static_cast<size_t>(k)].first, found[static_cast<size_t>(k)].second);
+            const uint32_t hi = std::max(found[static_cast<size_t>(k)].first, found[static_cast<size_t>(k)].second);
+            kinds[touching.size() + static_cast<size_t>(k)] = rings_meeting_class(device.view(lo), device.view(hi));
+        }
+    }
+    device.session.close();
+    if (!confirmed) {
+        checks::lane::reject_answer(checks::lane::Op::Nets, "relation join", static_cast<int64_t>(touching.size()), 1);
+        return false;
+    }
+    // each pair as (ring of `first`, ring of `second`), in layer numbering; a class's held-vertex
+    // bits follow the pair's orientation (the asking layer was the class's `p`)
+    pairs.reserve(touching.size() + found.size());
+    const auto local = [&](uint32_t a, uint32_t b) {
+        const uint32_t asking = std::min(a, b);
+        const uint32_t searched_ring = std::max(a, b) - tree_base;
+        return first_asks ? std::make_pair(asking, searched_ring) : std::make_pair(searched_ring, asking);
+    };
+    for (const auto& [a, b] : touching) {
+        pairs.push_back(local(a, b));
+    }
+    for (const auto& [a, b] : found) {
+        pairs.push_back(local(a, b));
+    }
+    if (classes != nullptr) {
+        if (!first_asks) {
+            for (uint8_t& kind : kinds) {
+                const uint8_t held = static_cast<uint8_t>(((kind & kSecondHoldsFirst) ? kFirstHoldsSecond : 0) |
+                                                          ((kind & kFirstHoldsSecond) ? kSecondHoldsFirst : 0));
+                kind = static_cast<uint8_t>((kind & kOutlinesMeet) | held);
+            }
+        }
+        *classes = std::move(kinds);
+    }
+    stats.touching_pairs = pairs.size();
+    return true;
 }
 
 int64_t edge_components(size_t nodes, const int64_t* a, const int64_t* b,

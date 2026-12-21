@@ -236,16 +236,31 @@ def test_the_pair_edges_on_a_cpu_run_are_the_frozen_answer(request, tmp_path, ro
     finally:
         settings.mode = before
     assert answer[0], "the case must make pairs"
+    if check != "separation" and accessor != "to_edges":
+        # A ONE-LAYER PAIR'S SPLIT IS THE PAIR'S OWN ORDER since decision 349 (the reference's box scanner's
+        # order, test_first_edges_pick), no longer 1.2.0's lesser edge first: the side the pair holds, and with
+        # the other side every edge of the pairs (the frozen to_edges answer pins those).
+        arr = pairs.edge_pair_array
+        side = "a" if accessor == "first_edges" else "b"
+        held = sorted(zip(*[np.asarray(getattr(arr, f"{side}_{c}")).tolist()   # loop-ok: four
+                            for c in ("x1", "y1", "x2", "y2")]))
+        assert answer[0] == held
+        other = _edge_rows(pairs.second_edges() if side == "a" else pairs.first_edges())
+        assert sorted(answer[0] + other[0]) == _edge_rows(pairs.to_edges())[0]
+        return
     assert _matches(request, answer, route)
 
 
-def test_the_host_split_is_the_1_2_0_split(request):
+def test_the_host_split_is_the_pairs_own_order():
+    # the reference's first_edges / second_edges of a hand-built pair are the pair as it was built, symmetric or
+    # not (the table's own lists), and so is the host split since decision 349
     records = TABLE["pairs"]
     first, second = _columns(records)
     sym = np.array([r["symmetric"] for r in records], dtype=bool)
     lo, hi = _host_split(first, second, sym)
-    # the 1.2.0 split (compute.pairconv.split_symmetric), frozen
-    assert _matches(request, [[c.tolist() for c in lo], [c.tolist() for c in hi]])
+    lo, hi = np.stack(lo, 1).tolist(), np.stack(hi, 1).tolist()
+    assert lo == [r["first_edges"][0] for r in records]
+    assert hi == [r["second_edges"][0] for r in records]
 
 
 def test_a_layer_without_pairs_is_refused_by_its_interface(tmp_path):
@@ -262,7 +277,7 @@ def test_a_layer_without_pairs_is_refused_by_its_interface(tmp_path):
 
 
 def _host_split(first, second, symmetric):
-    """The kernel's split of a pair table: a symmetric pair's lesser edge first.
+    """The kernel's split of a pair table: each pair in its own order (decision 349).
 
     Returns
     -------

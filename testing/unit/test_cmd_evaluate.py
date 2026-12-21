@@ -187,9 +187,9 @@ def counted_measurements(monkeypatch):
     names = {"area": "row_area2", "perimeter": "row_perimeter", "holes": "row_hole_count",
              "bbox.width": "row_bbox", "bbox.height": "row_bbox"}
 
-    def native_counted(layer, key):
+    def native_counted(layer, key, **kwargs):
         calls.append(names[key])
-        return real(layer, key)
+        return real(layer, key, **kwargs)
 
     monkeypatch.setattr(_kernel, "port_p4_measure", native_counted)
     return calls

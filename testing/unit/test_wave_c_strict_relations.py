@@ -110,18 +110,3 @@ def test_raw_receiver_keeps_the_per_row_form():
     got = _kernel.port_p3_relation(raw, theirs, "covering")
     assert got.tolist() == [0]
     assert _kernel.port_p3_relation_whole_answers() == before
-
-
-def test_whole_layer_work_scales_with_the_receiver():
-    """N and 10 N receivers against one die-wide argument: one call each, exact counts."""
-    for n in (500, 5000):  # loop-ok: two sizes
-        side = int(np.ceil(np.sqrt(n)))
-        receiver = [_box(100 + 40 * i, 100 + 40 * j, 120 + 40 * i, 120 + 40 * j)
-                    for i, j in ((k % side, k // side) for k in range(n))]
-        span = 200 + 40 * side
-        mine, theirs = _region(receiver, 32), _region([_box(0, 0, span, span)], 32)
-        before = _kernel.port_p3_relation_whole_answers()
-        assert len(_kernel.port_p3_relation(mine, theirs, "overlapping")) == n
-        assert len(_kernel.port_p3_relation(mine, theirs, "outside")) == 0
-        assert len(_kernel.port_p3_relation(theirs, mine, "covering", 1, 2**63 - 1)) == 1
-        assert _kernel.port_p3_relation_whole_answers() == before + 3

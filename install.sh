@@ -45,6 +45,10 @@
 #   --prefix DIR               the environment (default ~/davinci; /opt/davinci as root)
 #   --python 3.10..3.14        the environment's Python
 #   --march native|generic|NAME  the CPU a source build targets (default native)
+#   --tune                     a TUNED source build: this CPU by name, link-time
+#                              optimisation (its jobs from this machine's MEASURED LTO
+#                              memory, installer/ltomem.py), -fno-plt and the like
+#                              (DAVINCI_TUNE=1; answers unchanged; off by default)
 #   --runtimes local|system|skip, --runtime NAME=CHOICE   the optional run-times
 #   --wheelhouse DIR           prebuilt wheels (default ./wheels beside this)
 #   --source DIR               engine checkout to build (default: this folder)
@@ -107,6 +111,7 @@ parse_args() {
             --save-config) PASS+=(--save-config "$(realpath -m "$2")"); shift ;;
             --deck) die 2 "install.sh installs Davinci only; install a rule deck afterwards with ./install_pdk.sh <deck checkout> (or: source <prefix>/activate, then pip install <deck checkout>)" ;;
             --no-link) PASS+=(--no-link) ;;
+            --tune) PASS+=(--tune) ;;
             --probe) PASS+=(--probe) ;;
             --report) ACTION=report ;;
             --dry-run) ACTION=dry-run ;;
@@ -346,9 +351,38 @@ engine() {
     else
         # DAVINCI_BUILD_JOBS, when set, overrides the planned count (as for build.sh)
         local jobs=${DAVINCI_BUILD_JOBS:-$BUILD_JOBS}
-        say "engine    building from source for -march=$MARCH with $jobs compilers"
-        export DAVINCI_BUILD_JOBS=$jobs DAVINCI_MARCH=$MARCH
-        with_toolset epip install -q --log "$WORK/build.log" "$ENGINE_PATH/python" || return 1
+        local tuned=""
+        [ "${TUNE:-0}" = 1 ] && tuned=", tuned (DAVINCI_TUNE=1)"
+        say "engine    building from source for -march=$MARCH$tuned with $jobs compilers"
+        export DAVINCI_BUILD_JOBS=$jobs DAVINCI_MARCH=$MARCH DAVINCI_TUNE=${TUNE:-0}
+        # THE TUNED BUILD'S LTO JOBS ARE MEASURED ON THIS MACHINE (installer/ltomem.py):
+        # this machine's record of an earlier tuned build's LTO memory gives the jobs per
+        # link for the memory available now (none yet: every usable CPU), and this build's
+        # own LTO processes are measured into the record for the next one.
+        # DAVINCI_LTO_JOBS, when set, decides instead.
+        local meter=""
+        if [ "${TUNE:-0}" = 1 ]; then
+            local lto_cxx=${BUILD_CXX:-${CXX:-g++}}
+            if [ -z "${DAVINCI_LTO_JOBS:-}" ]; then
+                local lto_jobs
+                lto_jobs=$("$DPY" -I "$HERE/installer/ltomem.py" jobs --compiler "$lto_cxx" 2>"$WORK/lto-jobs.txt") \
+                    && [ -n "$lto_jobs" ] && export DAVINCI_LTO_JOBS=$lto_jobs
+                say "lto       jobs per link $(cat "$WORK/lto-jobs.txt")"
+            else
+                say "lto       jobs per link $DAVINCI_LTO_JOBS (DAVINCI_LTO_JOBS)"
+            fi
+            "$DPY" -I "$HERE/installer/ltomem.py" watch --compiler "$lto_cxx" --root $$ \
+                --jobs "${DAVINCI_LTO_JOBS:-0}" > "$WORK/lto-memory.txt" 2>&1 &
+            meter=$!
+        fi
+        local built=0
+        with_toolset epip install -q --log "$WORK/build.log" "$ENGINE_PATH/python" || built=1
+        if [ -n "$meter" ]; then
+            kill -TERM "$meter" 2>/dev/null
+            wait "$meter" 2>/dev/null
+            say "lto       $(tail -1 "$WORK/lto-memory.txt")"
+        fi
+        [ "$built" = 0 ] || return 1
     fi
     # shellcheck disable=SC2086
     [ -z "$PIP_PKGS" ] || epip install -q $PIP_PKGS || return 1
@@ -410,24 +444,56 @@ verify() {
            warn "davinci-lyrdb2layout does not run"; return 1 ;;
     esac
     # What the engine itself picks on this machine (threads, memory budget,
-    # devices), recorded in the machine profile beside the install.
+    # devices), recorded in the machine profile beside the install: with each
+    # OpenCL device's launch facts (compute units, work-group and local
+    # memory limits, vector widths, NVIDIA compute capability and warp size),
+    # each CUDA device's (compute capability, launch limits, and whether its
+    # kernels read pageable host memory: HMM / UVM), what the build decided
+    # about the CUDA routes (its probe found nvcc and the cards: the kernels
+    # compiled for them, or why not; the package's cuda-routes.txt), and the
+    # device lane measured once for this build where the machine has a GPU
+    # (every route it offers, in a child process; a run then starts with the
+    # evidence).
     (cd "$WORK" && "$EPY" -I - "$WORK/engine.json" <<'PY'
 import json
 import sys
 out = {}
+FACTS = ("name", "compute_units", "memory_bytes", "max_alloc_bytes", "max_work_group",
+         "local_memory_bytes", "preferred_int_width", "native_int_width",
+         "preferred_long_width", "native_long_width", "compute_capability", "warp_size")
+CUDA_FACTS = ("name", "compute_units", "memory_bytes", "compute_capability", "driver_version",
+              "max_work_group", "local_memory_bytes", "warp_size", "pageable_memory_access",
+              "managed_memory", "concurrent_managed_access")
 try:
+    import os
     import davinci
     import davinci.host as host
     import davinci.machine as machine
+    record = os.path.join(os.path.dirname(davinci.__file__), "cuda-routes.txt")
+    cuda_routes = open(record).read().strip() if os.path.exists(record) else "(no record)"
+    print("CUDA routes: " + cuda_routes)
     profile = machine.probe(calibrate=False)
     budget = machine.resources(profile)
     out = {"version": davinci.__version__, "threads": host.resolve_threads(),
            "plan_gib": round(budget.plan_bytes / float(1 << 30), 1),
            "gpu_on": budget.gpu_on,
            "devices": [d.get("name") or d.get("key") for d in budget.usable_devices],
+           "opencl": [{k: a.get(k) for k in FACTS} for a in profile.accelerators
+                      if a.get("api") == "opencl"],
+           "cuda": [{k: a.get(k) for k in CUDA_FACTS} for a in profile.accelerators
+                    if a.get("api") == "cuda"],
+           "cuda_routes": cuda_routes,
            "machine": profile.log_line, "resources": budget.log_lines}
     print(profile.log_line)
     print(budget.log_lines)
+    try:
+        from davinci import _cppgpu, _kernel
+        if _cppgpu.uses_device() and _cppgpu._machine_has_gpu():
+            _cppgpu.lane_ready()
+            out["lane"] = _kernel.lane_choice()
+            print(out["lane"].rstrip())
+    except Exception as error:  # the measurement is information too
+        out["lane"] = "(not measured: %r)" % (error,)
 except Exception as error:  # the probe is information; the install stands
     out = {"error": repr(error)}
     print("(the machine probe did not run: %r)" % (error,))

@@ -17,6 +17,10 @@ DEBUG level, and writes nothing to stdout of its own. (The development
 switches the C++ kernels read are listed in the settings guide; none of
 them is a supported setting.)
 """
+# THE KERNEL'S PARTS are modules inside davinci._kernel's shared object; the
+# finder that imports them is in place before anything imports the kernel.
+from davinci import _kernelparts  # noqa: E402
+_kernelparts.install()
 # THE NATIVE GUARD reads DAVINCI_NATIVE_STRICT once, here, before any
 # command can run (see davinci._native_guard).
 from davinci import _native_guard  # noqa: E402,F401
@@ -32,8 +36,8 @@ from davinci.results import Box, ScaledInteger  # noqa: E402
 # the top cell. The C class stays reachable for callers that want the bare
 # open.
 from davinci.layout import Layout  # noqa: E402
-from davinci._core import Layout as CoreLayout  # noqa: E402
-from davinci._core import Report, apply_settings, report  # noqa: E402
+from davinci._core import Layout as CoreLayout  # noqa: E402  # pylint: disable=import-error,no-name-in-module
+from davinci._core import Report, apply_settings, report  # noqa: E402  # pylint: disable=import-error,no-name-in-module
 
 # THE SIZING CORNER MODES, as the decks import them:
 # `from davinci import octagon_limit`, then `.sized(0.5, octagon_limit)`.

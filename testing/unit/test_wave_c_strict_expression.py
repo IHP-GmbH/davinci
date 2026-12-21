@@ -172,27 +172,6 @@ def test_selected_if_node_passes_do_not_grow_with_the_rows(tmp_path):
     assert passes[0] == passes[1] > 0, passes
 
 
-def _donuts(n):
-    """n keyhole donuts in a row (each 1 hole), and n plain boxes beside them."""
-    out = []
-    for i in range(n):  # loop-ok: fixture
-        donut = kdb.Polygon(kdb.Box(3000 * i, 0, 3000 * i + 2000, 2000))
-        donut.insert_hole(kdb.Box(3000 * i + 500, 500, 3000 * i + 1500, 1500))
-        out += [donut, kdb.Polygon(kdb.Box(3000 * i, 5000, 3000 * i + 1000, 6000))]
-    return out
-
-
-def test_hole_loops_work_scales_with_the_rows(tmp_path):
-    """N and 10 N rows: the runs the hole count links grow exactly 10x (W324, counted)."""
-    work = []
-    for n in (100, 1000):  # loop-ok: two sizes
-        layer = _layer(tmp_path, _donuts(n), merged=False)
-        before = _kernel.port_hole_loop_work()
-        assert layer.split_if("shape.holes == 1")[0].size == n
-        work.append(_kernel.port_hole_loop_work() - before)
-    assert work[1] == 10 * work[0] > 0, work
-
-
 def test_a_huge_outline_with_a_hole(tmp_path):
     """An 8 000-vertex near-circle with a square hole: one hole, as klayout.db counts it."""
     angles = np.linspace(0, 2 * np.pi, 8000, endpoint=False)

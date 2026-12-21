@@ -592,20 +592,15 @@ void edge_sets_two_layer_pairs(api::EdgeSet& subject, api::EdgeSet& partner, che
 PairColumns::~PairColumns() { std::free(block_); }
 
 void PairColumns::allocate(std::int64_t rows, bool wide) {
+    const size_t row_bytes = 8 * (wide ? sizeof(std::int64_t) : sizeof(std::int32_t));
+    if (rows < 0 || static_cast<uint64_t>(rows) > PTRDIFF_MAX / row_bytes)
+        throw std::overflow_error("edge-pair table is too large");
+    void* block = rows ? std::malloc(static_cast<size_t>(rows) * row_bytes) : nullptr;
+    if (rows && !block) throw std::bad_alloc();
     std::free(block_);
-    block_ = nullptr;
+    block_ = block;
     rows_ = rows;
     wide_ = wide;
-    if (rows <= 0) {
-        rows_ = 0;
-        return;
-    }
-    const std::size_t bytes = static_cast<std::size_t>(rows) * 8u *
-                              (wide ? sizeof(std::int64_t) : sizeof(std::int32_t));
-    block_ = std::malloc(bytes);
-    if (block_ == nullptr) {
-        throw std::bad_alloc();
-    }
 }
 
 void* PairColumns::release() {

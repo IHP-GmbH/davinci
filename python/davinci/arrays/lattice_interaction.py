@@ -51,10 +51,15 @@ exactly what it is.
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import (_StorageTable, _array_reduce, _bind_array, _storage_columns,
+                             _storage_length)
 
 
-class LatticeInteractionArray:
+_COLUMNS = ("pid_1", "pid_2", "aref", "dcol", "drow", "cell")
+
+
+@_storage_columns(None, *_COLUMNS)
+class LatticeInteractionArray(_StorageTable):
     """Interactions across an array's own lattice. One row per offset.
 
     Holds no geometry and computes nothing. ``pid_1`` and ``pid_2``
@@ -62,7 +67,7 @@ class LatticeInteractionArray:
     instance records.
     """
 
-    __slots__ = ("pid_1", "pid_2", "aref", "dcol", "drow", "cell")
+    __slots__ = _COLUMNS
 
     def __init__(self, pid_1, pid_2, aref, dcol, drow, cell):
         """Bind the columns.
@@ -84,12 +89,8 @@ class LatticeInteractionArray:
             both images exist in, and where a merge has to resolve the
             group.
         """
-        self.pid_1 = native_column(pid_1)
-        self.pid_2 = native_column(pid_2)
-        self.aref = native_column(aref)
-        self.dcol = native_column(dcol)
-        self.drow = native_column(drow)
-        self.cell = native_column(cell)
+        _bind_array(self, LatticeInteractionArray, (pid_1, pid_2, aref, dcol, drow, cell),
+                    (1, 1, 1, 1, 1, 1))
 
     @property
     def size(self) -> int:
@@ -100,7 +101,7 @@ class LatticeInteractionArray:
         int
             Rows in the array.
         """
-        return int(self.pid_1.shape[0])
+        return _storage_length(self, "pid_1")
 
     def __len__(self) -> int:
         """Row count.
@@ -132,6 +133,4 @@ class LatticeInteractionArray:
         int
             Distinct array records.
         """
-        from davinci._kernel import facade_reduce
-
-        return facade_reduce(self.aref, unique=True)
+        return _array_reduce(self, "aref", unique=True)

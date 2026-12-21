@@ -110,6 +110,12 @@ public:
                    const int64_t* x, const int64_t* y,
                    const int64_t* sizes, size_t polygon_count);
 
+    // The same layer from typed columns whose lengths are known: dispatches on the
+    // width, refuses a layer whose polygon sizes would read outside the vertex
+    // columns, and skips an empty layer. x and y are int32 or int64 per `wide`.
+    void add_columns(uint32_t layer, uint32_t datatype, bool wide, const void* x, const void* y,
+                     size_t x_length, size_t y_length, const int64_t* sizes, size_t polygon_count);
+
     // A CELL record. OASIS has no cell terminator: a cell runs until the
     // next CELL or the END record.
     void begin_cell(const std::string& name);

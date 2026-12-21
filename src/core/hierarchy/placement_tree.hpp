@@ -116,6 +116,11 @@ void linear_entries_columns(const double* angle_degrees, const double* magnifica
                             const uint8_t* mirror, std::size_t count, double* a, double* b,
                             double* c, double* d) noexcept;
 
+// Same batch for selected source rows, in the supplied order.
+void linear_entries_columns(const double* angle_degrees, const double* magnification,
+                            const uint8_t* mirror, std::size_t count, double* a, double* b,
+                            double* c, double* d, const int64_t* rows, std::size_t source_count);
+
 // The absolute transform of one occurrence of a cell: its composed linear
 // part, what applying it needs, and its offset at the run's width T.
 template <typename T>
@@ -314,6 +319,7 @@ public:
     // The distinct NON-orthogonal linear parts the top can compose, in a
     // fixed order; each carries linear_entries(part) as its matrix.
     [[nodiscard]] std::vector<LinearPart> nonorthogonal_parts() const;
+    [[nodiscard]] bool has_nonorthogonal_parts() const noexcept { return !m_nonortho_parts.empty(); }
     // How many times a walk met a non-orthogonal part outside the closure
     // and computed its entries on the spot. Zero unless the closure is
     // wrong; a test asserts it.
@@ -427,6 +433,14 @@ public:
     // grown outward by a dbu past the float bound for any other, so it never
     // misses a vertex the walk will place.
     [[nodiscard]] CoordBox box_through_placement(uint32_t ref, const CoordBox& box) const;
+
+    // THE REFERENCE'S CELL BOX of `top_cell` -- what its DRC `extent` answers:
+    // every layer and text beneath it, by the reference's own rules for path
+    // boxes, placement carries and lattices (hierarchy/klayout_extent.cpp),
+    // from the probe's per-cell boxes; nothing read. {x0, y0, x1, y1} in dbu,
+    // or empty when nothing is beneath it. O(cells + placements), per key only
+    // beneath a placement off the quarter turn.
+    [[nodiscard]] std::vector<int64_t> klayout_cell_box(uint32_t top_cell) const;
 
 private:
     // Seed local variant boxes from valid identity-owned rows, then use the
@@ -568,8 +582,8 @@ public:
     // Index the layer's rings by cell and plan the output. O(rings + vertices
     // + placement rows into cells with content), plus the counting walk when
     // `windows` is given (it must outlive the expansion; a set with no window
-    // keeps nothing). Throws std::runtime_error
-    // when a cell with content is never reached, and when the store's width
+    // keeps nothing). A cell with content the top never places has no image.
+    // Throws std::runtime_error when the store's width
     // moved since the tree was built; std::invalid_argument for a ring whose
     // window leaves the columns or whose owner is no variant; and
     // std::overflow_error -- a REFUSAL -- when the projection's size does not

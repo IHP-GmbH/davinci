@@ -22,7 +22,6 @@ the per-group relation; the answer equals klayout.db's, flat and hierarchical,
 and a tenfold larger case stays within a generous multiple of the time.
 """
 
-import time
 
 import klayout.db as kdb
 import pytest
@@ -115,20 +114,3 @@ def test_counted_form_matches_klayout(tmp_path, counts, monkeypatch):
     want = receivers.interacting(argument, *counts)
     assert 0 < want.count() < receivers.count()
     assert snapshot(got, properties=False, merged=True) == kl_snapshot(want, merged=True)
-
-
-@pytest.mark.performance
-def test_tenfold_scene_stays_near_linear(tmp_path):
-    """Ten times the receivers and argument vertices: at most 40 times the time (the per-group form was quadratic)."""
-    def timed(side):
-        path = tmp_path / f"scale{side}.gds"
-        _scene(path, side, "flat")
-        layout = davinci.Layout(str(path))
-        mine, theirs = layout.read_layer(1, 0), layout.read_layer(2, 0)
-        mine.interacting(theirs).size  # noqa: B018 -- warm the merged views
-        start = time.perf_counter()
-        mine.not_interacting(theirs).size  # noqa: B018
-        return time.perf_counter() - start
-
-    small, large = timed(40), timed(126)
-    assert large < 40 * max(small, 1e-3)

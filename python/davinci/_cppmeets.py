@@ -250,8 +250,13 @@ def _decide_rows(view, theirs, rows, name, touching, negate=False):
     except ValueError:
         _cpphier._REFUSED[f"{name}: other not related"] += 1
         return None
-    stored, flat, refused = audit.native.decide(
-        rows, _kernel.p7_take(bits, rows), mode=1, negate=negate, share=_cpphier.MAX_FLAT_SHARE)
+    native = audit.native
+    if type(native) is _kernel.P7Rows:
+        stored, flat, refused = _kernel.selection_decide_meets(
+            native, rows, bits, negate, _cpphier.MAX_FLAT_SHARE)
+    else:  # any other decision handle answers through its decide, as the base called it
+        stored, flat, refused = native.decide(
+            rows, _kernel.p7_take(bits, rows), mode=1, negate=negate, share=_cpphier.MAX_FLAT_SHARE)
     if refused:
         _cpphier._REFUSED[f"{name}: most goes flat"] += 1
         return None

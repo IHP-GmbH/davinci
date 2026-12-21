@@ -14,24 +14,29 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 # Bulk native operations. Geometry remains in its existing native handles.
+from libc.stdint cimport uintptr_t
 from libcpp.string cimport string as p2_string
-
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    vector[p2_string] p2_split_contract "davinci::port::p2::split_contract"(
-        const p2_string&, const p2_string&) except +
-    unique_ptr[CPolygonSet] p2_polygons "davinci::port::p2::polygons"(
-        CPolygonSet&, CPolygonSet&, const p2_string&, int64_t, int64_t) except +
-    unique_ptr[CEdgeSet] p2_edges "davinci::port::p2::edges"(
-        CEdgeSet&, CEdgeSet&, const p2_string&) except +
-    unique_ptr[CPolygonSet] p2_merge "davinci::port::p2::merge"(
-        CPolygonSet&, int64_t) except +
-    vector[int64_t] p2_identity "davinci::port::p2::identity"(
-        CPolygonSet&, CPolygonSet&, cppbool) except +
+from libcpp.algorithm cimport fill as p2_fill_numbers
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CPolygonSet] p2_polygon_edges "davinci::port::p2::polygon_edge_relation"(
-        CPolygonSet&, CEdgeSet&, const p2_string&, int64_t, int64_t) except +
+cdef _PinnedColumn _p2_pin64(vector[int64_t]& values):
+    return numpy_column_v1(None, p2_take_column[int64_t](values, False))
+
+
+cdef _PinnedColumn _p2_pin32u(vector[uint32_t]& values):
+    return pinned_column_v1(None, p2_take_column[uint32_t](values, False))
+
+
+cdef object _p2_expand_columns(tree, _PinnedColumn x, _PinnedColumn y, _PinnedColumn start,
+                               _PinnedColumn size, _PinnedColumn owner, int threads, budget, bint with_source):
+    from davinci._core import PlacementTree
+    if type(tree) is PlacementTree:
+        return tree._expand_p2(x, y, start, size, owner, with_source=with_source, threads=threads, budget=budget)
+    # A caller-supplied tree receives the same writable arrays and keyword set as expand().
+    args = (x.export(), y.export(), start.export(), size.export(), owner.export())
+    if with_source:
+        return tree.expand(*args, with_source=True, host=True, threads=threads, budget=budget)
+    return tree.expand(*args, host=True, threads=threads, budget=budget)
 
 
 def port_p2_split_contract(str command, str kind):
@@ -74,105 +79,132 @@ def port_p2_merge(Region a, int64_t count=1):
     return Region.wrap(move(result), a.layer_key)
 
 
-def port_p2_identity(Region a, Region b, bint negate=False):
+def port_p2_identity(Region a, Region b, bint negate=False, *, bint owned=False):
     """Return source row positions matching another ring value."""
     cdef vector[int64_t] result
     with nogil:
         result = p2_identity(a._impl.get()[0], b._impl.get()[0], negate)
-    return _copy64(result)
+    return _p2_pin64(result) if owned else _copy64(result)
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    cdef cppclass p2_groups "davinci::port::p2::ContributorGroups":
-        vector[int64_t] start
-        vector[int32_t] rows
-
-    cdef cppclass p2_merge_work "davinci::port::p2::MergeGroupWork":
-        int64_t clusters, shortcut, refined, refined_rows
-
-    p2_groups p2_contributors "davinci::port::p2::contributors"(
-        CPolygonSet&, CPolygonSet&) except +
-
-    p2_groups p2_component_contributors "davinci::port::p2::component_contributors"(
-        CPolygonSet&, CPolygonSet&) except +
-
-    unique_ptr[CPolygonSet] p2_merge_with_groups "davinci::port::p2::merge_with_groups"(
-        CPolygonSet&, p2_groups&, p2_merge_work&) except +
+cdef const int64_t[::1] _p2_aligned_view(const int64_t[::1] values):
+    # Align only after admission: a later conversion can still edit an earlier column.
+    if values.shape[0] and <uintptr_t>&values[0] % sizeof(int64_t):
+        return np.asarray(values).copy()
+    return values
 
 
-def port_p2_join_indices(left, right):
+cdef inline P2RowSpan _p2_span(const int64_t[::1] values) noexcept nogil:
+    if values.shape[0]:
+        return P2RowSpan(&values[0], values.shape[0])
+    return P2RowSpan()
+
+
+cdef class _P2RowInput:
+    """An admitted row column. Native pins own their data for the entire call."""
+
+    cdef size_t length(self) noexcept:
+        return self.external.shape[0] if self.borrowed else self.words.size()
+
+    cdef P2RowSpan span(self) except *:
+        if self.borrowed:
+            self.external = _p2_aligned_view(self.external)
+            return _p2_span(self.external)
+        return self.words
+
+
+cdef object _p2_current_column(value):
+    # A caller may change the shape or dtype of its existing public view.
+    cdef _PinnedColumn token
+    if isinstance(value, _PinnedColumn):
+        token = value
+        if token._exported is not None:
+            token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+            return token._exported
+    return value
+
+
+cdef _P2RowInput _p2_row_input(value, bint flatten=False):
+    cdef _P2RowInput admitted = _P2RowInput.__new__(_P2RowInput)
+    cdef _PinnedColumn token
+    cdef StreamColumn source
+    if isinstance(value, _PinnedColumn):
+        token = value
+        admitted.pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        if token._exported is None and admitted.pin.kind != ColumnKind.Float64:
+            source.data = <const unsigned char*>admitted.pin.data
+            source.count = admitted.pin.length
+            source.width = admitted.pin.width
+            source.stride = admitted.pin.stride * <ptrdiff_t>source.width
+            source.is_unsigned = _stream_dtypes[<int>admitted.pin.kind].kind in "bu"
+            with nogil:
+                admitted.storage.assign(source, sizeof(int64_t))
+            admitted.words = P2RowSpan(<const int64_t*>admitted.storage.data(), source.count)
+            return admitted
+        # An existing public export may have been reshaped or retyped in place.
+        value = token.export()
+    raw = np.ascontiguousarray(value, dtype=np.int64)
+    admitted.external = raw.reshape(-1) if flatten else raw
+    admitted.borrowed = True
+    return admitted
+
+
+def port_p2_join_indices(left, right, *, bint owned=False):
     """Merge sorted reference indices, refusing duplicate rows."""
-    cdef const int64_t[::1] a = np.ascontiguousarray(left, dtype=np.int64)
-    cdef const int64_t[::1] b = np.ascontiguousarray(right, dtype=np.int64)
-    cdef vector[int64_t] rows
-    cdef Py_ssize_t i = 0, j = 0
-    while i < a.shape[0] and j < b.shape[0]:
-        if a[i] == b[j]:
-            return None
-        if a[i] < b[j]:
-            rows.push_back(a[i])
-            i += 1
-        else:
-            rows.push_back(b[j])
-            j += 1
-    while i < a.shape[0]:
-        rows.push_back(a[i])
-        i += 1
-    while j < b.shape[0]:
-        rows.push_back(b[j])
-        j += 1
-    return _copy64(rows)
-
-
-cdef extern from "port/p2/reduction.hpp" namespace "davinci::port::p2" nogil:
-    vector[double] p2_reduce_numbers "davinci::port::p2::reduce_numbers"(
-        const vector[double]&, const vector[int64_t]&, const vector[int32_t]&) except +
-    void p2_reduce_strings "davinci::port::p2::reduce_strings"(
-        const vector[string]&, const vector[uint8_t]&, const vector[int64_t]&, const vector[int32_t]&,
-        vector[string]&, vector[uint8_t]&) except +
-
-
-#: How many times the contributor groups of a merge were walked (``p2_contributors`` /
-#: ``p2_component_contributors``), for the tests.
-cdef uint64_t _p2_contributor_walks = 0
+    cdef _P2RowInput left_input = _p2_row_input(left)
+    cdef _P2RowInput right_input = _p2_row_input(right)
+    cdef P2RowSpan a = left_input.span(), b = right_input.span()
+    cdef size_t n = a.size() + b.size()
+    cdef int64_t* data = NULL
+    cdef int64_t[::1] output
+    cdef TypedSpan native
+    cdef vector[int64_t] snapshot
+    cdef bint defer_export = not owned and np.empty is not _property_empty
+    cdef bint joined
+    if n > <size_t>PY_SSIZE_T_MAX // sizeof(int64_t):
+        raise RuntimeError("joined row count exceeds capacity")
+    if owned:
+        native = p2_allocate_words(n, data)
+    elif defer_export:
+        # A replacement allocator may edit either input or observe a refused join.
+        snapshot.resize(n)
+        data = snapshot.data()
+    else:
+        result = np.empty(n, dtype=np.int64)
+        output = result
+        if n:
+            data = &output[0]
+    with nogil:
+        joined = p2_join_indices(a, b, data)
+    if joined:
+        if defer_export:
+            return _copy64(snapshot)
+        return numpy_column_v1(None, native) if owned else result
+    return None
 
 
 def port_p2_contributor_walks(bint reset=False):
     """The contributor-group walks since the last reset."""
-    global _p2_contributor_walks
-    got = _p2_contributor_walks
-    if reset:
-        _p2_contributor_walks = 0
-    return got
-
-
-#: What the merges that handed back their groups did (``port_p2_merge_groups``): calls, clusters, clusters
-#: taken as they stand, clusters refined by the walk and the rows of those, for the tests.
-_P2_GROUP_WORK = [0, 0, 0, 0, 0]
+    return p2_walk_count(reset)
 
 
 def port_p2_merge_group_work(bint reset=False):
     """``(calls, clusters, shortcut, refined, refined_rows)`` of the group handbacks since the last reset."""
-    got = tuple(_P2_GROUP_WORK)
-    if reset:
-        _P2_GROUP_WORK[:] = [0, 0, 0, 0, 0]
-    return got
+    cdef P2GroupCounts counts = p2_group_counts(reset)
+    return counts[0], counts[1], counts[2], counts[3], counts[4]
 
 
 cdef class P2Contributors:
     """One merge's contributor groups, walked once (or handed back by the merge) and read by every caller."""
-    cdef p2_groups groups
-    cdef bint component_last
 
     def columns(self):
         """``(start, rows)``: merged polygon i's source rows are ``rows[start[i]:start[i + 1]]``, ascending."""
         cdef Py_ssize_t n = self.groups.rows.size()
-        cdef Py_ssize_t k
         rows = np.empty(n, dtype=np.int32)
         cdef int32_t[::1] view = rows
-        with nogil:
-            for k in range(n):
-                view[k] = self.groups.rows[k]
+        if n:
+            with nogil:
+                export_group_rows(self.groups, &view[0])
         return _copy64(self.groups.start), rows
 
 
@@ -183,30 +215,19 @@ def port_p2_merge_groups(Region source):
     area, are walked (together, once). No contributor walk is counted.
     """
     cdef P2Contributors groups = P2Contributors.__new__(P2Contributors)
-    cdef p2_merge_work work
     cdef unique_ptr[CPolygonSet] result
     groups.component_last = False
     with nogil:
-        result = p2_merge_with_groups(source._impl.get()[0], groups.groups, work)
-    _P2_GROUP_WORK[0] += 1
-    _P2_GROUP_WORK[1] += work.clusters
-    _P2_GROUP_WORK[2] += work.shortcut
-    _P2_GROUP_WORK[3] += work.refined
-    _P2_GROUP_WORK[4] += work.refined_rows
+        result = p2_merge_groups(source._impl.get()[0], groups.groups)
     return Region.wrap(move(result), source.layer_key), groups
 
 
 def port_p2_contributors(Region source, Region result, bint component_last=False):
     """The source rows contributing to each merged polygon (per component when ``component_last``)."""
-    global _p2_contributor_walks
     cdef P2Contributors out = P2Contributors.__new__(P2Contributors)
     out.component_last = component_last
     with nogil:
-        if component_last:
-            out.groups = p2_component_contributors(source._impl.get()[0], result._impl.get()[0])
-        else:
-            out.groups = p2_contributors(source._impl.get()[0], result._impl.get()[0])
-    _p2_contributor_walks += 1
+        out.groups = p2_walk(source._impl.get()[0], result._impl.get()[0], component_last)
     return out
 
 
@@ -221,51 +242,112 @@ def port_p2_merged_properties(Region source, Region result, properties, bint com
     elif contributors.component_last != component_last:
         raise ValueError("contributor groups of another kind")
     cdef p2_groups* held = &contributors.groups
-    cdef NumericProps out = NumericProps(held.start.size() - 1)
+    cdef P2Props out = P2Props(held.start.size() - 1)
     cdef size_t col, pos
+    cdef bint textual
+    if _plain_property_store(props):
+        # The store is mutable. Keep the GIL until the native command has finished reading it.
+        p2_reduce_store(props._store, held[0], out._store)
+        return out
+    # A subclass or foreign key can implement its own name ordering and lookup.
     for name in props.names():
-        col = props._positions[name]
-        pos = out._values.size()
-        out._positions[name] = pos
-        out._values.push_back(vector[double]())
-        out._text.push_back(vector[string]())
-        out._present.push_back(vector[uint8_t]())
-        if name in props._string_names:
-            out._string_names.add(name)
-            with nogil:
-                p2_reduce_strings(props._text[col], props._present[col], held.start, held.rows,
-                                  out._text[pos], out._present[pos])
-        else:
-            with nogil:
-                out._values[pos] = p2_reduce_numbers(props._values[col], held.start, held.rows)
-    return _p2_property_wrap(out)
+        col = props._required_slot(name)
+        pos = out._claim(name)
+        textual = props._text_key(name)
+        if textual and _property_key_calls_python(name):
+            # Publishing a text name to the result also invokes its hash.
+            hash(name)
+        p2_reduce_slot(props._store, col, textual, held[0], out._store, pos)
+    return out
 
 
 def port_p2_property_column(values, Py_ssize_t size):
     """Admit caller property buffers or broadcast one scalar in compiled code."""
-    cdef Py_ssize_t i
     cdef double value
     cdef double[::1] view
-    if isinstance(values, np.ndarray) and values.ndim == 1:
+    cdef P8Column column
+    cdef _PinnedColumn token
+    cdef CheckedView pin
+    cdef list keep
+    values = _p2_current_column(values)
+    if isinstance(values, _PinnedColumn):
+        token = values
+        pin = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        if <Py_ssize_t>pin.length != size:
+            raise ValueError("a property column has one value per row")
+        column.data, column.size = pin.data, pin.length
+        column.type = _pin_buffer_types[<int>pin.kind]
+        column.stride = pin.stride * <ptrdiff_t>pin.width
+    elif isinstance(values, np.ndarray) and values.ndim == 1:
         if values.size != size:
             raise ValueError("a property column has one value per row")
         if values.dtype == object:
             return values.astype(object), "string"
-        return values.astype(np.float64), "number"
-    if isinstance(values, str):
+        if (type(values) is not np.ndarray or np.empty is not _property_empty or
+                not values.dtype.isnative or values.dtype.name not in _P8_TYPES):
+            return values.astype(np.float64), "number"
+        keep = []
+        column = _p8_column(values, keep)
+    elif isinstance(values, str):
         out = np.empty(size, dtype=object)
-        for i in range(size):
-            out[i] = values
+        out.fill(values)
         return out, "string"
-    if not isinstance(values, (bool, int, float, np.number)):
-        raise TypeError("properties must be numbers or strings")
-    value = float(values)
+    else:
+        if not isinstance(values, (bool, int, float, np.number)):
+            raise TypeError("properties must be numbers or strings")
+        value = float(values)
+        out = np.empty(size, dtype=np.float64)
+        view = out
+        if size:
+            with nogil:
+                p2_fill_numbers(&view[0], &view[0] + size, value)
+        return out, "number"
     out = np.empty(size, dtype=np.float64)
     view = out
-    with nogil:
-        for i in range(size):
-            view[i] = value
+    if size:
+        with nogil:
+            export_property_numbers(column, &view[0])
     return out, "number"
+
+
+def _p2_select_props(props, rows):
+    """Give a custom property selector its public array argument."""
+    if isinstance(rows, _PinnedColumn) and type(props) not in (NumericProps, P2Props):
+        rows = (<_PinnedColumn>rows).export()
+    return props.select(rows)
+
+
+def _p2_reference_size(rows):
+    """Read a reference's row count without exporting its index."""
+    rows = _p2_current_column(rows)
+    if isinstance(rows, _PinnedColumn):
+        return (<_PinnedColumn>rows).span.length()
+    return int(rows.shape[0])
+
+
+cdef bint _p2_int64_index(value):
+    if isinstance(value, _PinnedColumn):
+        return (<_PinnedColumn>value).span.kind() == ColumnKind.Int64
+    return type(value) is np.ndarray and value.ndim == 1 and value.dtype == np.int64
+
+
+def _p2_reference_rows(rows):
+    """Keep a native int64 index or coerce the supplied positions to int64."""
+    cdef _StreamInput column
+    cdef vector[int64_t] words
+    current = _p2_current_column(rows)
+    if isinstance(rows, _PinnedColumn):
+        if _p2_int64_index(rows) and (current is rows or
+                (_p2_int64_index(current) and current.flags.c_contiguous and len(current) == len(rows))):
+            return rows
+        if current is rows:
+            column = _stream_input("rows", rows, False)
+            if column.dtype.kind != "f":
+                with nogil:
+                    stream_fill64(words, column.column)
+                return _p2_pin64(words)
+            current = rows.export()
+    return np.ascontiguousarray(current, dtype=np.int64)
 
 
 def port_p2_property_list(column):
@@ -275,15 +357,6 @@ def port_p2_property_list(column):
         return column.tolist()
     cdef const double[::1] values = np.ascontiguousarray(column, dtype=np.float64)
     return [None if isnan(values[i]) else values[i] for i in range(values.shape[0])]
-
-
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CPolygonSet] p2_raw_sized "davinci::port::p2::raw_sized"(
-        CPolygonSet&, int64_t, int64_t, int32_t) except +
-    unique_ptr[CPolygonSet] p2_raw_holes "davinci::port::p2::raw_holes"(CPolygonSet&) except +
-    int64_t p2_raw_sized_frame_answer_count "davinci::port::p2::raw_sized_frame_answer_count"()
-    pair[int64_t, int64_t] p2_coverage_work "davinci::port::p2::coverage_work"()
-    int64_t p2_source_boolean_calls "davinci::port::p2::source_boolean_engine_call_count"()
 
 
 def port_p2_source_boolean_engine_calls():
@@ -318,13 +391,6 @@ def port_p2_raw_holes(Region a):
     return Region.wrap(move(result), a.layer_key)
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CEdgeSet] p2_edge_relation "davinci::port::p2::edge_relation"(
-        CEdgeSet&, CEdgeSet&, const p2_string&, int64_t, int64_t) except +
-    unique_ptr[CEdgeSet] p2_edge_relation "davinci::port::p2::edge_relation"(
-        CEdgeSet&, CPolygonSet&, const p2_string&, int64_t, int64_t) except +
-
-
 def port_p2_edge_relation(Edges a, b, str operation, int64_t lo=1, int64_t hi=-1):
     """Select native edges against polygon or edge columns."""
     cdef p2_string op = operation.encode('utf8')
@@ -342,38 +408,6 @@ def port_p2_edge_relation(Edges a, b, str operation, int64_t lo=1, int64_t hi=-1
     return Edges.wrap(move(result), a.layer_key)
 
 
-cdef extern from "port/p2/expression.hpp" namespace "davinci::port::p2" nogil:
-    cppclass P2ExpressionNode "davinci::port::p2::ExpressionNode":
-        p2_string op
-        p2_string text
-        double number
-        int64_t column
-        vector[int64_t] inputs
-    cppclass P2ExpressionColumn "davinci::port::p2::ExpressionColumn":
-        cppbool text_kind
-        cppbool text_numeric
-        vector[double] numbers
-        vector[string] strings
-        vector[uint8_t] present
-    vector[int64_t] p2_expression_rows "davinci::port::p2::expression_rows"(
-        CPolygonSet&, const vector[P2ExpressionNode]&, const vector[P2ExpressionColumn]&, int64_t, cppbool) except +
-    void p2_image_columns "davinci::port::p2::image_columns"(
-        vector[P2ExpressionColumn]&, size_t, const vector[int64_t]&) except +
-    pair[int64_t, int64_t] p2_expression_work "davinci::port::p2::expression_work"()
-
-
-cdef extern from "machine/column_ops.hpp" namespace "davinci::machine::math" nogil:
-    cppclass P2ColumnOps "davinci::machine::math::ColumnOps":
-        P2ColumnOps() except +
-
-
-cdef extern from "port/ring_measures.hpp" namespace "davinci::port" nogil:
-    int64_t ring_hole_loop_work "davinci::port::hole_loop_work"()
-    vector[int64_t] ring_row_hole_loops "davinci::port::row_hole_loops"(
-        P2ColumnOps&, const int64_t*, const int64_t*, const vector[int64_t]&, const vector[int64_t]&,
-        int64_t) except +
-
-
 def port_row_hole_loops(x, y, sizes):
     """Each ring's hole count, KLayout's (port/ring_measures row_hole_loops, one ring per row).
 
@@ -389,24 +423,14 @@ def port_row_hole_loops(x, y, sizes):
     numpy.ndarray
         int64, one hole count per ring.
     """
-    xa = np.ascontiguousarray(x, dtype=np.int64).reshape(-1)
-    ya = np.ascontiguousarray(y, dtype=np.int64).reshape(-1)
-    ca = np.ascontiguousarray(sizes, dtype=np.int64).reshape(-1)
-    if xa.shape[0] != ya.shape[0] or int(ca.sum()) != xa.shape[0] or (ca.shape[0] and int(ca.min()) < 0):
-        raise ValueError("row_hole_loops: sizes do not tile the vertices")
-    if xa.shape[0] == 0:
-        return facade_sequence(ca.shape[0])
-    cdef const int64_t[::1] xs = xa
-    cdef const int64_t[::1] ys = ya
-    cdef vector[int64_t] off = facade_offsets(ca)
-    cdef vector[int64_t] ring_row = facade_sequence(ca.shape[0], increment=True)
-    cdef P2ColumnOps ops
+    cdef _P2RowInput xi = _p2_row_input(x, True)
+    cdef _P2RowInput yi = _p2_row_input(y, True)
+    cdef _P2RowInput si = _p2_row_input(sizes, True)
+    cdef P2RowSpan xx = xi.span(), yy = yi.span(), ss = si.span()
     cdef vector[int64_t] got
-    cdef const int64_t* px = &xs[0]
-    cdef const int64_t* py = &ys[0]
     with nogil:
-        got = ring_row_hole_loops(ops, px, py, off, ring_row, <int64_t>ring_row.size())
-    return np.asarray(got, dtype=np.int64)
+        got = ring_hole_counts(xx, yy, ss)
+    return _p7_view(got) if not xx.size() else _copy64(got)
 
 
 def port_p2_expression_work():
@@ -420,184 +444,7 @@ def port_hole_loop_work():
     return ring_hole_loop_work()
 
 
-cdef class _P2VariableColumn:
-    cdef int64_t index
-
-
-cdef P2ExpressionColumn _p2_variable_column(value, Py_ssize_t size):
-    cdef P2ExpressionColumn column
-    values=np.asarray(value)
-    if values.ndim>1 or (values.ndim==1 and values.shape[0]!=size):
-        raise ValueError("an expression variable column has one value per row")
-    column.text_kind=values.dtype.kind in ("O","U")
-    column.text_numeric=values.dtype.kind=="U"
-    cdef Py_ssize_t i
-    cdef const double[::1] numeric
-    if not column.text_kind:
-        numeric=np.ascontiguousarray(values.reshape(-1),dtype=np.float64)
-        column.numbers.resize(size)
-        for i in range(size): column.numbers[i]=numeric[0 if values.ndim==0 else i]
-    else:
-        column.numbers.resize(size)
-        column.strings.resize(size)
-        column.present.resize(size,0)
-        if values.ndim==0:
-            value=values.item()
-        for i in range(size):
-            item=value if values.ndim==0 else values[i]
-            if item is None:
-                continue
-            if isinstance(item,str):
-                column.strings[i]=item.encode('utf8')
-                column.present[i]=1
-            elif isinstance(item,(bool,int,float,np.number)):
-                column.numbers[i]=float(item)
-                column.present[i]=2
-            else:
-                raise TypeError("an expression variable contains unsupported objects")
-    return column
-
-
-cdef dict _p2_variables(variables, vector[P2ExpressionColumn]& columns, Py_ssize_t size):
-    result={}
-    cdef _P2VariableColumn marker
-    for name,value in (variables or {}).items():
-        if isinstance(value,(str,bool,int,float,np.number)):
-            result[name]=value
-        else:
-            marker=_P2VariableColumn()
-            marker.index=columns.size()
-            columns.push_back(_p2_variable_column(value,size))
-            result[name]=marker
-    return result
-
-
-cdef int64_t _p2_expression_node(node, vector[P2ExpressionNode]& program,
-                                dict variables, dict locals_, NumericProps props) except -1:
-    from davinci.expressions import ExpressionError, _path
-
-    cdef P2ExpressionNode compiled
-    cdef int64_t index
-    kind = node[0]
-    compiled.op = kind.encode('utf8')
-    if kind == "num":
-        compiled.number = node[1]
-    elif kind == "str":
-        compiled.text = node[1].encode('utf8')
-    elif kind == "name":
-        name = node[1]
-        if name in locals_:
-            return locals_[name]
-        if name in variables:
-            value = variables[name]
-            if isinstance(value,_P2VariableColumn):
-                compiled.op=b"column"
-                compiled.column=(<_P2VariableColumn>value).index
-                program.push_back(compiled)
-                return program.size()-1
-            return _p2_expression_node(("str" if isinstance(value, str) else "num", value), program, variables, locals_, props)
-        if name == "skip":
-            compiled.op = b"skip"
-        elif name in props._positions:
-            compiled.op = b"column"
-            compiled.column = props._positions[name]
-        else:
-            raise ExpressionError(f"{name!r} is not a variable, a property or anything this expression language provides")
-    elif kind == "attr":
-        path = _path(node)
-        if path is None or path[0] != "shape":
-            raise ExpressionError("only shape measurements support dotted access")
-        text = '.'.join(path)
-        if text not in ("shape.area", "shape.perimeter", "shape.holes", "shape.bbox.width", "shape.bbox.height"):
-            raise ExpressionError("unknown shape measurement")
-        compiled.op = b"shape"
-        compiled.text = text.encode('utf8')
-    elif kind in ("bin", "un"):
-        compiled.text = node[1].encode('utf8')
-        for child in node[2:]:
-            compiled.inputs.push_back(_p2_expression_node(child, program, variables, locals_, props))
-    elif kind == "if":
-        for child in node[1:]:
-            compiled.inputs.push_back(_p2_expression_node(child, program, variables, locals_, props))
-    elif kind == "seq":
-        for child in node[1]:
-            compiled.inputs.push_back(_p2_expression_node(child, program, variables, locals_, props))
-    elif kind == "var":
-        index = _p2_expression_node(node[2], program, variables, locals_, props)
-        locals_[node[1]] = index
-        return index
-    elif kind == "call":
-        return _p2_expression_call(node, program, variables, locals_, props)
-    else:
-        raise ExpressionError("unknown expression syntax")
-    program.push_back(compiled)
-    return program.size()-1
-
-
-cdef int64_t _p2_expression_call(node, vector[P2ExpressionNode]& program,
-                                dict variables, dict locals_, NumericProps props) except -1:
-    from davinci.expressions import ExpressionError, _literal
-
-    cdef P2ExpressionNode compiled
-    name, args = node[1], node[2]
-    if name == "value":
-        if len(args) != 1:
-            raise ExpressionError("value(name) takes exactly one name")
-        key = _literal(args[0], "value")
-        compiled.op = b"column" if key in props._positions else b"missing"
-        if key in props._positions:
-            compiled.column = props._positions[key]
-    elif name == "skip":
-        if len(args) > 1:
-            raise ExpressionError("skip takes one argument at most")
-        compiled.op = b"skip"
-        if args:
-            compiled.inputs.push_back(_p2_expression_node(args[0], program, variables, locals_, props))
-    elif name == "put":
-        if len(args) != 2:
-            raise ExpressionError("put(name, value) takes a name and a value")
-        _literal(args[0], "put")
-        return _p2_expression_node(args[1], program, variables, locals_, props)
-    else:
-        raise ExpressionError(f"{name}() is not part of the expression language")
-    program.push_back(compiled)
-    return program.size()-1
-
-
-def port_p2_expression_rows(Region source, tree, properties, variables, int64_t dbu,
-                          bint rejected=False, original=None, int64_t stored_rows=0):
-    """Compile parsed syntax and execute it over native geometry columns."""
-    cdef NumericProps props = NumericProps.from_props(properties, source.count(), numeric_only=False)
-    cdef vector[P2ExpressionNode] program
-    cdef vector[P2ExpressionColumn] columns
-    cdef P2ExpressionColumn column
-    cdef size_t i
-    columns.resize(props._values.size())
-    for name in props.names():
-        i = props._positions[name]
-        columns[i].text_kind = name in props._string_names
-        columns[i].numbers = props._values[i]
-        columns[i].strings = props._text[i]
-        columns[i].present = props._present[i]
-    cdef size_t first_variable = columns.size()
-    translated=_p2_variables(variables,columns,source.count() if original is None else stored_rows)
-    cdef vector[int64_t] image_source
-    if original is not None:
-        image_source = original
-        with nogil:
-            p2_image_columns(columns, first_variable, image_source)
-    _p2_expression_node(tree, program, translated, {}, props)
-    cdef vector[int64_t] rows
-    try:
-        with nogil:
-            rows = p2_expression_rows(source._impl.get()[0], program, columns, dbu, rejected)
-    except ValueError as error:
-        if "expression arithmetic requires numbers" in str(error):
-            from davinci.expressions import ExpressionError
-
-            raise ExpressionError(str(error)) from error
-        raise
-    return _copy64(rows)
+include "_port_p2_expression.pxi"
 
 
 cdef class P2Props(NumericProps):
@@ -612,7 +459,11 @@ cdef class P2Props(NumericProps):
         return result
 
     def copy(self):
-        return _p2_property_wrap(NumericProps.copy(self))
+        cdef P2Props out = P2Props(self.size)
+        self._store.copy_to(out._store)
+        if self._foreign is not None:
+            out._foreign = self._foreign.copy()
+        return out
 
     def select(self, rows):
         return _p2_property_wrap(NumericProps.select(self, rows))
@@ -626,63 +477,104 @@ cdef class P2Props(NumericProps):
 
 cdef P2Props _p2_property_wrap(NumericProps store):
     cdef P2Props out = P2Props(store.size)
-    out._positions = store._positions
-    out._string_names = store._string_names
-    out._values.swap(store._values)
-    out._text.swap(store._text)
-    out._present.swap(store._present)
+    out._take(store)
     return out
+
+
+cdef object _p2_window_header(value):
+    # The validation below also accepts duck-typed shape and dtype metadata.
+    value = _p2_current_column(value)
+    if isinstance(value, _PinnedColumn):
+        token = <_PinnedColumn>value
+        token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        return _p3_handle(token.span)
+    return value
 
 
 def port_p2_check_windows(x, y, sizes, starts):
     """Check all ring windows in compiled integer arithmetic."""
     species = (np.uint8, np.int8, np.int16, np.int32, np.int64, np.uint16, np.uint32)
+    x = _p2_window_header(x)
+    y = _p2_window_header(y)
     if x.ndim != 1 or y.ndim != 1 or x.shape[0] != y.shape[0]:
         raise ValueError("C++ bridge x/y must be equal one-dimensional columns")
     if x.dtype != y.dtype or x.dtype not in (np.int32, np.int64):
         raise TypeError("C++ bridge x/y must share dynamic int32 or int64 width")
+    sizes = _p2_window_header(sizes)
+    starts = _p2_window_header(starts)
     if sizes.dtype not in species or starts.dtype not in species:
         raise TypeError("polygon sizes/starts must be integer index/count columns")
     if sizes.ndim != 1 or starts.ndim != 1 or sizes.shape[0] != starts.shape[0]:
         raise ValueError("polygon sizes/starts must be equal 1-D columns")
-    cdef const int64_t[::1] ss = np.ascontiguousarray(sizes, dtype=np.int64)
-    cdef const int64_t[::1] oo = np.ascontiguousarray(starts, dtype=np.int64)
-    cdef Py_ssize_t i
+    cdef _P2RowInput si = _p2_row_input(sizes), oi = _p2_row_input(starts)
     cdef int64_t nv = x.shape[0]
-    for i in range(ss.shape[0]):
-        if ss[i] < 0 or oo[i] < 0:
-            raise ValueError("polygon sizes/starts cannot be negative")
-    for i in range(ss.shape[0]):
-        if oo[i] > nv or ss[i] > nv-oo[i]:
-            raise ValueError("polygon window lies outside the vertex columns")
-    for i in range(1, ss.shape[0]):
-        if oo[i] < oo[i-1]+ss[i-1]:
-            raise ValueError("polygon windows must be ordered and non-overlapping")
-
-
-def port_p2_edge_columns(x1, y1, x2, y2):
-    """Admit four coordinate buffers into one native edge row table."""
-    cdef const int64_t[::1] a = np.ascontiguousarray(x1, dtype=np.int64)
-    cdef const int64_t[::1] b = np.ascontiguousarray(y1, dtype=np.int64)
-    cdef const int64_t[::1] c = np.ascontiguousarray(x2, dtype=np.int64)
-    cdef const int64_t[::1] d = np.ascontiguousarray(y2, dtype=np.int64)
-    if a.shape[0] != b.shape[0] or a.shape[0] != c.shape[0] or a.shape[0] != d.shape[0]:
-        raise ValueError("edge column length mismatch")
-    out = np.empty((a.shape[0], 4), dtype=np.int64)
-    cdef int64_t[:, ::1] table = out
-    cdef Py_ssize_t i
+    cdef P2RowSpan ss = si.span(), oo = oi.span()
     with nogil:
-        for i in range(a.shape[0]):
-            table[i, 0] = a[i]
-            table[i, 1] = b[i]
-            table[i, 2] = c[i]
-            table[i, 3] = d[i]
-    return out
+        p2_check_windows(ss, oo, nv)
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CPolygonSet] p2_sized "davinci::port::p2::sized"(
-        CPolygonSet&, int64_t, int64_t, int32_t) except +
+cdef _P2RowInput _p2_edge_input(value):
+    value = _p2_current_column(value)
+    if isinstance(value, _PinnedColumn):
+        token = <_PinnedColumn>value
+        view = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+        if view.length and view.kind in (ColumnKind.Float64, ColumnKind.Bool):
+            raise TypeError("coordinates must hold integers")
+        if view.kind == ColumnKind.UInt64:
+            try:
+                p8_max(admitted_column(view))
+            except OverflowError:
+                raise OverflowError("coordinate exceeds int64") from None
+        return _p2_row_input(value)
+    return _p2_row_input(_coordinate_words(value))
+
+
+cdef class _P2EdgeTable(_FormattedColumn):
+    """Packed native four-word rows for placement and flat edge consumers."""
+
+    cdef object edges(self, uint32_t key):
+        cdef CheckedView view = self.span.view(ColumnKind.Int64, 8, 0, self.span.length())
+        return Edges.wrap(edge_set_from_rows(key, <const int64_t*>view.data, view.length // 4, True), key)
+
+
+def _p2_row_slot(owner, str name):
+    """Read the current row metadata, keeping native slots pinned."""
+    return _placement_slot(owner, name)
+
+
+def _p2_array_edge_table(array, *, bint owned=False):
+    """Admit the four facade slots, respecting public accessor overrides."""
+    raw = tuple(_placement_slot(array, field) for field in ("x1", "y1", "x2", "y2"))
+    args = tuple(v if isinstance(v, _PinnedColumn) else np.asarray(v) for v in raw)
+    return port_p2_edge_columns(*args, owned=owned)
+
+
+def port_p2_edge_columns(x1, y1, x2, y2, *, bint owned=False):
+    """Admit four coordinate buffers into one native edge row table."""
+    cdef _P2RowInput ai = _p2_edge_input(x1), bi = _p2_edge_input(y1)
+    cdef _P2RowInput ci = _p2_edge_input(x2), di = _p2_edge_input(y2)
+    cdef size_t n = ai.length()
+    if bi.length() != n or ci.length() != n or di.length() != n:
+        raise ValueError("edge column length mismatch")
+    cdef P2RowSpan a = ai.span(), b = bi.span(), c = ci.span(), d = di.span()
+    cdef int64_t* data = NULL
+    cdef int64_t[:, ::1] table
+    cdef _P2EdgeTable native
+    if owned:
+        native = _P2EdgeTable.__new__(_P2EdgeTable)
+        native.span = p2_allocate_words(4 * n, data)
+        native.fmt = _numpy_formats[<int>ColumnKind.Int64]
+    else:
+        out = np.empty((n, 4), dtype=np.int64)
+        table = out
+        if n:
+            data = &table[0, 0]
+    with nogil:
+        p2_edge_columns(a, b, c, d, data)
+    return native if owned else out
+
+
+include "_port_p2_frames.pxi"
 
 
 def port_p2_sized(Region a, int64_t dx, int64_t dy, int32_t mode):
@@ -691,11 +583,6 @@ def port_p2_sized(Region a, int64_t dx, int64_t dy, int32_t mode):
     with nogil:
         result = p2_sized(a._impl.get()[0], dx, dy, mode)
     return Region.wrap(move(result), a.layer_key)
-
-
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CPolygonSet] p2_source_boolean "davinci::port::p2::source_boolean"(
-        CPolygonSet&, CPolygonSet&, const p2_string&, cppbool) except +
 
 
 def port_p2_source_boolean(Region a, Region b, str operation, bint swap_and=True):
@@ -707,37 +594,91 @@ def port_p2_source_boolean(Region a, Region b, str operation, bint swap_and=True
     return Region.wrap(move(result), a.layer_key)
 
 
-
-def port_p2_compose_rows(parent, within):
-    """Compose reference positions using checked native integer indexing."""
-    cdef const int64_t[::1] source = np.ascontiguousarray(parent, dtype=np.int64)
-    cdef const int64_t[::1] index = np.ascontiguousarray(within, dtype=np.int64)
-    result = np.empty(index.shape[0], dtype=np.int64)
-    cdef int64_t[::1] output = result
-    cdef Py_ssize_t i
-    for i in range(index.shape[0]):
-        if index[i] < 0 or index[i] >= source.shape[0]:
-            raise IndexError("row position outside its owner")
-        output[i] = source[index[i]]
-    return result
-
-
-def port_p2_join_column(left, right, bint keep=True):
-    """Concatenate one integer metadata column or clear unrelated provenance."""
-    cdef const int64_t[::1] a = np.ascontiguousarray(left, dtype=np.int64)
-    cdef const int64_t[::1] b = np.ascontiguousarray(right, dtype=np.int64)
-    result = np.empty(a.shape[0]+b.shape[0], dtype=np.int64)
-    cdef int64_t[::1] output = result
-    cdef Py_ssize_t i
+def port_p2_edge_windows(Edges edges):
+    """Each edge's closed box ``(x0, y0, x1, y1)`` as an ``(n, 4)`` int64 array, in ``rows()``' order."""
+    cdef vector[int64_t] out
     with nogil:
-        for i in range(a.shape[0]):
-            output[i] = a[i] if keep else 0
-        for i in range(b.shape[0]):
-            output[a.shape[0]+i] = b[i] if keep else 0
+        out = p2_edge_windows(edges._impl.get()[0])
+    return _take64(out).reshape(-1, 4)
+
+
+def port_p2_source_andnot(Region a, Region b):
+    """Both halves of a deep source andnot, ``(a and b, a not b)``, from one merge of each side."""
+    cdef pair[unique_ptr[CPolygonSet], unique_ptr[CPolygonSet]] result
+    with nogil:
+        result = p2_source_andnot(a._impl.get()[0], b._impl.get()[0])
+    return Region.wrap(move(result.first), a.layer_key), Region.wrap(move(result.second), a.layer_key)
+
+
+def port_p2_compose_rows(parent, within, *, bint owned=False):
+    """Compose reference positions using checked native integer indexing."""
+    cdef _P2RowInput parent_input = _p2_row_input(parent)
+    cdef _P2RowInput within_input = _p2_row_input(within)
+    cdef P2RowSpan source = parent_input.span(), index = within_input.span()
+    cdef vector[int64_t] native
+    cdef int64_t[::1] output
+    if owned:
+        with nogil:
+            native.resize(index.size())
+            if index.size():
+                p2_compose_rows(source, index, native.data())
+        if isinstance(parent, _P3Column) or isinstance(within, _P3Column):
+            return _p3_result(native, True)
+        return _p2_pin64(native)
+    result = np.empty(index.size(), dtype=np.int64)
+    output = result
+    if index.size():
+        with nogil:
+            p2_compose_rows(source, index, &output[0])
     return result
 
 
-def port_p2_project_edges(core, table, variants):
+def _p2_compose_reference(parent, rows):
+    """Gather reference ids with the facade's integer conversion and bounds errors."""
+    current = _p2_current_column(parent)
+    if (isinstance(parent, _PinnedColumn) or isinstance(rows, _PinnedColumn)) and _p2_int64_index(current):
+        try:
+            return port_p2_compose_rows(parent, rows, owned=True)
+        except IndexError as exc:
+            if str(exc) == "row position outside its owner":
+                raise IndexError("column row outside bounds") from exc
+            raise
+    return facade_column(current, "int64", rows=rows)
+
+
+def port_p2_join_column(left, right, bint keep=True, *, bint owned=False):
+    """Concatenate one integer metadata column or clear unrelated provenance."""
+    cdef _P2RowInput ai = _p2_row_input(left), bi = _p2_row_input(right)
+    cdef P2RowSpan a = ai.span(), b = bi.span()
+    cdef size_t n = a.size() + b.size()
+    cdef int64_t* data = NULL
+    cdef int64_t[::1] output
+    cdef TypedSpan joined
+    if owned:
+        joined = p2_allocate_words(n, data)
+    else:
+        result = np.empty(n, dtype=np.int64)
+        output = result
+        if n:
+            data = &output[0]
+    if n:
+        with nogil:
+            p2_join_column(a, b, keep, data)
+    return numpy_column_v1(None, joined) if owned else result
+
+
+def _p2_registry_ids(_PinnedColumn values not None):
+    """Cast a joined int64 registry column with the facade's uint32 semantics."""
+    cdef _StreamInput col = _stream_input("ids", values)
+    cdef uint32_t* dest = NULL
+    cdef TypedSpan out
+    with nogil:
+        out = p2_allocate_ids(col.column.count, dest)
+        col.column.copy_to(4, dest)
+    return pinned_column_v1(None, out)
+
+
+def port_p2_project_edges(core, table, variants, *, key=None):
     """Place deep edge rows through every image of their cells, whole layer at once.
 
     Parameters
@@ -769,157 +710,234 @@ def port_p2_project_edges(core, table, variants):
     from davinci.placement import host_plan
     from davinci.settings import settings
 
-    plan = retained_plan(host_plan(core), variants)
-    return _p2_expand_edges(core, table, variants, plan, settings.threads or 1)
+    plan = retained_plan(host_plan(core), variants, _native=True)
+    return _p2_expand_edges(core, table, variants, plan, settings.threads or 1, key=key)
 
 
-def _p2_expand_edges(core, table, variants, plan, int threads=1):
-    """Pack edge rows as two-vertex rings, expand them natively, unpack the placed edges."""
+def _p2_expand_edges(core, table, variants, plan, int threads=1, *, key=None):
+    """Pack and place directed edge rows through one whole-layer expansion."""
     from davinci.placement import layout_tree, _memory_box_bytes
 
-    cdef const int64_t[:, ::1] coords = np.ascontiguousarray(table, dtype=np.int64)
-    cdef const int64_t[::1] owner = np.ascontiguousarray(variants, dtype=np.int64)
-    cdef Py_ssize_t variant_count = len(plan['cell_of'])
-    cdef Py_ssize_t i, n = coords.shape[0]
-    if coords.shape[1] != 4 or n != owner.shape[0]:
+    cdef const int64_t[:, ::1] coords
+    cdef CheckedView packed_view
+    cdef const int64_t* data = NULL
+    cdef Py_ssize_t n, width
+    if isinstance(table, _P2EdgeTable):
+        edge_pin = <_P2EdgeTable>table
+        packed_view = edge_pin.span.view(ColumnKind.Int64, 8, 0, edge_pin.span.length())
+        n, width = packed_view.length // 4, 4
+        data = <const int64_t*>packed_view.data
+    else:
+        coords = np.ascontiguousarray(_coordinate_words(table), dtype=np.int64)
+        n, width = coords.shape[0], coords.shape[1]
+    cdef _PinnedColumn token = None
+    variants = _p2_current_column(variants)
+    if isinstance(variants, _PinnedColumn):
+        token = variants
+        original = variants
+        variant_rows = token.span.length()
+        dtype = _p2_clip_dtype(token)
+    else:
+        original = np.ascontiguousarray(variants)
+        if original.ndim != 1:
+            raise ValueError(f"Buffer has wrong number of dimensions (expected 1, got {original.ndim})")
+        variant_rows, dtype = original.size, original.dtype
+    cdef Py_ssize_t variant_count = len(plan["cell_of"])
+    if width != 4 or n != variant_rows:
         raise ValueError("one variant per four-column edge row is required")
-    x, y = np.empty(2*n, dtype=np.int64), np.empty(2*n, dtype=np.int64)
-    starts, sizes = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
-    cdef int64_t[::1] xv=x, yv=y, sv=starts, nv=sizes
+    if variant_rows and dtype.kind not in "iu":
+        if token is not None:
+            raise ValueError("edge variant outside its registry")
+        original = _u32_ids(original, "edge variant outside its registry")
+    cdef _P2RowInput ids = _p2_row_input(original)
+    cdef P2RowSpan owner = ids.span()
+    if owner.size() != n:
+        raise ValueError("one variant per four-column edge row is required")
+    if n and data == NULL:
+        if <uintptr_t>&coords[0, 0] % sizeof(int64_t):
+            coords = np.asarray(coords).copy()
+        data = &coords[0, 0]
+    cdef P2PlacementColumns packed
     with nogil:
-        for i in range(n):
-            if owner[i] < 0 or owner[i] >= variant_count:
-                raise ValueError("edge variant outside its registry")
-            # Computed edges are already in their containing cell's frame.
-            # The variant supplies that cell, not another linear transform.
-            xv[2*i], yv[2*i] = coords[i,0], coords[i,1]
-            xv[2*i+1], yv[2*i+1] = coords[i,2], coords[i,3]
-            sv[i], nv[i] = 2*i, 2
-    _, px, py, source = layout_tree(core).expand(
-        x, y, starts, sizes, np.asarray(variants, dtype=np.uint32),
-        with_source=True, host=True, threads=threads, budget=_memory_box_bytes())
-    cdef const int64_t[::1] ax=px, ay=py
-    out=np.empty((len(source),4),dtype=np.int64)
-    cdef int64_t[:, ::1] answer=out
+        packed = p2_pack_placement(data, owner, variant_count)
+    projected = _p2_expand_columns(layout_tree(core),
+        pinned_column_v1(None, packed.x), pinned_column_v1(None, packed.y),
+        pinned_column_v1(None, packed.starts), pinned_column_v1(None, packed.sizes),
+        pinned_column_v1(None, packed.owners), threads, _memory_box_bytes(), True)
+    return _p2_placed_edges(projected, key)
+
+
+cdef object _p2_placed_edges(projected, key):
+    _, px, py, source = projected
+    cdef _P2RowInput x_pin, y_pin
+    cdef const int64_t[::1] xv, yv
+    cdef P2RowSpan x, y
+    if isinstance(px, _PinnedColumn):
+        x_pin = _p2_row_input(px)
+        x = x_pin.span()
+    else:
+        xv = _p2_aligned_view(px)
+        x = _p2_span(xv)
+    if isinstance(py, _PinnedColumn):
+        y_pin = _p2_row_input(py)
+        y = y_pin.span()
+    else:
+        yv = _p2_aligned_view(py)
+        y = _p2_span(yv)
+    cdef size_t n = (<_PinnedColumn>source).span.length() if isinstance(source, _PinnedColumn) else len(source)
+    cdef vector[int64_t] native
+    cdef int64_t[:, ::1] external
+    cdef int64_t* table = NULL
+    if key is not None:
+        native.resize(n * 4)
+        table = native.data()
+    else:
+        out = np.empty((n, 4), dtype=np.int64)
+        external = out
+        if n:
+            table = &external[0, 0]
     with nogil:
-        for i in range(answer.shape[0]):
-            answer[i,0], answer[i,1] = ax[2*i], ay[2*i]
-            answer[i,2], answer[i,3] = ax[2*i+1], ay[2*i+1]
-    return out, source
+        p2_unpack_edges(x, y, n, table)
+    if key is not None:
+        return Edges.wrap(edge_set_from_rows(key, table, n, True), key), source
+    return out, source.export() if isinstance(source, _PinnedColumn) else source
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    vector[int64_t] p2_selected_rows "davinci::port::p2::selected_rows"(
-        CPolygonSet&, CPolygonSet&) except +
-
-
-def port_p2_selected_rows(Region source, Region selected):
+def port_p2_selected_rows(Region source, Region selected, *, bint owned=False):
     """Recover source positions without collapsing duplicate raw rows."""
     cdef vector[int64_t] rows
     with nogil:
         rows=p2_selected_rows(source._impl.get()[0],selected._impl.get()[0])
-    return _copy64(rows)
+    return _p2_pin64(rows) if owned else _copy64(rows)
 
 
-def port_p2_window_rings(x, y, starts, sizes):
-    """Pack stored ring windows in their original local frames."""
-    cdef const int64_t[::1] xx=np.ascontiguousarray(x,dtype=np.int64)
-    cdef const int64_t[::1] yy=np.ascontiguousarray(y,dtype=np.int64)
-    cdef const int64_t[::1] ss=np.ascontiguousarray(sizes,dtype=np.int64)
-    cdef const int64_t[::1] oo=np.ascontiguousarray(starts,dtype=np.int64)
-    if xx.shape[0]!=yy.shape[0] or ss.shape[0]!=oo.shape[0]:
+cdef object _p2_coordinate_arg(value):
+    value = _p2_current_column(value)
+    return value if isinstance(value, _PinnedColumn) else _coordinate_words(value)
+
+
+cdef tuple _p2_window_pins(P2WindowColumns& out):
+    return (numpy_column_v1(None, out.x), numpy_column_v1(None, out.y),
+            numpy_column_v1(None, out.sizes))
+
+
+cdef bint _p2_external_conversion(value):
+    return not isinstance(value, _PinnedColumn) and not (type(value) is np.ndarray and value.dtype.kind in "iu")
+
+
+cdef tuple _p2_narrow_window_pins(x, y, starts, sizes):
+    cdef _StreamInput xi = _stream_input("x", _p2_current_column(x)), yi = _stream_input("y", _p2_current_column(y))
+    cdef StreamBuffer xx, yy
+    cdef vector[int32_t] saved_x, saved_y
+    cdef const int32_t* xdata
+    cdef const int32_t* ydata
+    if _p2_external_conversion(sizes) or _p2_external_conversion(starts):
+        # A user index converter can edit coordinates after their values were admitted.
+        saved_x.resize(xi.column.count)
+        saved_y.resize(yi.column.count)
+        xi.column.copy_to(4, saved_x.data())
+        yi.column.copy_to(4, saved_y.data())
+        xdata, ydata = saved_x.data(), saved_y.data()
+    else:
+        xx.assign(xi.column, 4)
+        yy.assign(yi.column, 4)
+        xdata, ydata = <const int32_t*>xx.data(), <const int32_t*>yy.data()
+    cdef _P2RowInput si = _p2_row_input(sizes), oi = _p2_row_input(starts)
+    cdef P2RowSpan ss = si.span(), oo = oi.span()
+    if xi.column.count != yi.column.count or ss.size() != oo.size():
         raise ValueError("ring column length mismatch")
-    cdef int64_t total=0, at=0, i, j
-    for i in range(ss.shape[0]):
-        if ss[i]<0 or oo[i]<0 or oo[i]>xx.shape[0] or ss[i]>xx.shape[0]-oo[i]:
-            raise ValueError("ring window outside its vertices")
-        if ss[i]>((1 << 63)-1)-total:
-            raise OverflowError("ring stream exceeds the index width")
-        total+=ss[i]
-    ox=np.empty(total,dtype=np.int64)
-    oy=np.empty(total,dtype=np.int64)
-    cdef int64_t[::1] px=ox
-    cdef int64_t[::1] py=oy
+    cdef P2WindowColumns result
     with nogil:
-        for i in range(ss.shape[0]):
-            for j in range(ss[i]):
-                px[at]=xx[oo[i]+j]
-                py[at]=yy[oo[i]+j]
-                at+=1
-    return ox,oy,np.asarray(sizes,dtype=np.int64)
+        result = p2_narrow_windows(xdata, ydata, xi.column.count, oo, ss)
+    return _p2_window_pins(result)
 
 
-def port_p2_membership_positions(values, members, bint negate=False):
+cdef bint _p2_native_narrow(value):
+    if isinstance(value, _PinnedColumn):
+        if (<_PinnedColumn>value)._exported is None:
+            return (<_PinnedColumn>value).span.kind() == ColumnKind.Int32
+        value = (<_PinnedColumn>value)._exported
+    return type(value) is np.ndarray and value.ndim == 1 and value.dtype == np.int32
+
+
+def port_p2_window_rings(x, y, starts, sizes, *, bint owned=False):
+    """Pack stored ring windows in their original local frames."""
+    if owned and _p2_native_narrow(x) and _p2_native_narrow(y):
+        return _p2_narrow_window_pins(x, y, starts, sizes)
+    cdef _P2RowInput xi = _p2_row_input(_p2_coordinate_arg(x)), yi = _p2_row_input(_p2_coordinate_arg(y))
+    cdef _P2RowInput si = _p2_row_input(sizes), oi = _p2_row_input(starts)
+    cdef P2RowSpan xx = xi.span(), yy = yi.span(), ss = si.span(), oo = oi.span()
+    cdef P2WindowColumns result
+    if owned:
+        with nogil:
+            result = p2_packed_windows(xx, yy, oo, ss)
+        return _p2_window_pins(result)
+    if xx.size() != yy.size() or ss.size() != oo.size():
+        raise ValueError("ring column length mismatch")
+    cdef vector[P2RingWindow] windows
+    cdef int64_t total
+    with nogil:
+        total = p2_window_offsets(oo, ss, xx.size(), windows)
+    ox, oy = np.empty(total, dtype=np.int64), np.empty(total, dtype=np.int64)
+    cdef int64_t[::1] px = ox, py = oy
+    if total:
+        with nogil:
+            p2_gather_windows(xx, yy, windows, &px[0], &py[0])
+    return ox, oy, np.asarray(sizes.export() if isinstance(sizes, _PinnedColumn) else sizes, dtype=np.int64)
+
+
+def port_p2_membership_positions(values, members, bint negate=False, *, bint owned=False):
     """Select projected positions by their stored source-row identities."""
-    cdef const int64_t[::1] v=np.ascontiguousarray(values,dtype=np.int64)
-    cdef const int64_t[::1] m=np.ascontiguousarray(members,dtype=np.int64)
+    cdef _P2RowInput v = _p2_row_input(values), m = _p2_row_input(members)
+    cdef P2RowSpan query = v.span(), keys = m.span()
     cdef vector[int64_t] rows
-    cdef int64_t i, lo, hi, mid
-    cdef bint found
     with nogil:
-        for i in range(v.shape[0]):
-            lo=0
-            hi=m.shape[0]
-            while lo<hi:
-                mid=lo+(hi-lo)//2
-                if m[mid]<v[i]: lo=mid+1
-                else: hi=mid
-            found=lo<m.shape[0] and m[lo]==v[i]
-            if found!=negate: rows.push_back(i)
-    return _copy64(rows)
+        rows = p2_membership(query, keys, negate)
+    return _p2_pin64(rows) if owned else _copy64(rows)
 
 
-
-def port_p2_positions(int64_t size):
+def port_p2_positions(int64_t size, *, bint owned=False):
     """Generate an ordered native row-identity column."""
-    if size<0:
+    if size < 0:
         raise ValueError("row count must be non-negative")
-    result=np.empty(size,dtype=np.int64)
-    cdef int64_t[::1] rows=result
-    cdef int64_t i
-    with nogil:
-        for i in range(size): rows[i]=i
-    return result
+    cdef vector[int64_t] rows
+    cdef int64_t[::1] external
+    cdef int64_t* data = NULL
+    if owned and size <= <int64_t>(INT64_MAX // sizeof(int64_t)):
+        rows.resize(size)
+        data = rows.data()
+    else:
+        result = np.empty(size, dtype=np.int64)
+        external = result
+        if size:
+            data = &external[0]
+    if size:
+        with nogil:
+            p2_sequence(data, size)
+    return _p2_pin64(rows) if owned else result
 
 
-
-def port_p2_merge_members(Region source, Region merged, P2Contributors contributors=None):
+def port_p2_merge_members(Region source, Region merged, P2Contributors contributors=None, *, bint owned=False):
     """Name the first contributing row of each merged polygon (from ``contributors`` when held)."""
     if contributors is None:
         contributors = port_p2_contributors(source, merged)
     elif contributors.component_last:
         raise ValueError("contributor groups of another kind")
     cdef p2_groups* groups = &contributors.groups
-    cdef size_t n = groups.start.size() - 1
-    cdef vector[int64_t] rows = vector[int64_t](n)
-    cdef size_t i
-    cdef bint empty = False
+    cdef vector[int64_t] rows
     with nogil:
-        for i in range(n):
-            if groups.start[i + 1] == groups.start[i]:
-                empty = True
-                break
-            rows[i] = groups.rows[groups.start[i]]
-    if empty:
-        raise ValueError("merged polygon has no contributing source")
-    return _copy64(rows)
+        rows = p2_first_members(groups.start, groups.rows)
+    return _p2_pin64(rows) if owned else _copy64(rows)
 
 
-def port_p2_constant(int64_t size, int64_t value):
+def port_p2_constant(int64_t size, int64_t value, *, bint owned=False):
     """Return one native constant index column for frame attribution."""
     if size < 0:
         raise ValueError("column size cannot be negative")
     cdef vector[int64_t] values
     with nogil:
         values = vector[int64_t](size, value)
-    return _copy64(values)
-
-
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CEdgeSet] p2_clip "davinci::port::p2::clip"(
-        CEdgeSet&, CPolygonSet&, const p2_string&) except +
-    unique_ptr[CEdgeSet] p2_clip_material "davinci::port::p2::clip"(
-        CEdgeSet&, CPolygonSet&, const p2_string&, CPolygonSet*) except +
+    return _p2_pin64(values) if owned else _copy64(values)
 
 
 def port_p2_clip(Edges edges, Region region, str operation, Region material=None):
@@ -941,28 +959,9 @@ def port_p2_clip(Edges edges, Region region, str operation, Region material=None
     return Edges.wrap(move(answer), edges.layer_key)
 
 
-cdef extern from "bridge/edge_clip.hpp" namespace "davinci::bridge" nogil:
-    cdef cppclass CPreparedEdgeClip "davinci::bridge::PreparedEdgeClip":
-        unique_ptr[CEdgeSet] run(CPolygonSet&) except +
-    cdef cppclass CClipCutters "davinci::bridge::ClipCutters":
-        size_t bytes()
-    unique_ptr[CClipCutters] p2_clip_cutters "davinci::bridge::clip_cutters"(
-        CPolygonSet&, const CRingSpan&) except +
-
-
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    unique_ptr[CEdgeSet] p2_clip_ring_cutters "davinci::port::p2::clip_ring_cutters"(
-        CEdgeSet&, const CRingSpan&, const p2_string&, CPolygonSet&) except +
-    unique_ptr[CPreparedEdgeClip] p2_prepare_clip_ring_cutters "davinci::port::p2::prepare_clip_ring_cutters"(
-        CEdgeSet&, const CRingSpan&, const p2_string&, CPolygonSet&, bint, bint) except +
-    unique_ptr[CPreparedEdgeClip] p2_prepare_clip_held_cutters "davinci::port::p2::prepare_clip_held_cutters"(
-        CEdgeSet&, const CClipCutters&, const p2_string&, bint) except +
-
-
 cdef class ClipCutters:
     """An argument's cutters for the parts, found once from all of its rows (``port_p2_clip_cutters``)."""
 
-    cdef unique_ptr[CClipCutters] _impl
 
     def nbytes(self):
         """The bytes the cutters hold.
@@ -973,6 +972,61 @@ cdef class ClipCutters:
             Their segments' and points' storage.
         """
         return self._impl.get().bytes()
+
+
+cdef class _P2CutterStream:
+    pass
+
+
+cdef object _p2_clip_integer(str name, value):
+    value = _p2_current_column(value)
+    if not isinstance(value, _PinnedColumn):
+        return _integers(name, value, 1)
+    cdef _PinnedColumn token = value
+    cdef CheckedView admitted = token.span.view(token.span.kind(), token.span.width(), 0, token.span.length())
+    if admitted.length and admitted.kind in (ColumnKind.Float64, ColumnKind.Bool):
+        raise TypeError(f"ring stream: {name} must hold integers, not {_p2_clip_dtype(token)}")
+    return token
+
+
+cdef object _p2_cutter_coordinate(value):
+    if not isinstance(value, _PinnedColumn):
+        return _coordinate_words(value)
+    cdef _PinnedColumn token = value
+    cdef _P2RowInput source
+    cdef P2RowSpan words
+    if token.span.kind() == ColumnKind.UInt64:
+        source = _p2_row_input(token)
+        words = source.span()
+        if words.size() and p2_min_word(words.data(), words.data() + words.size())[0] < 0:
+            raise OverflowError("coordinate exceeds int64")
+    return token
+
+
+cdef void _p2_clip_span(CRingSpan& span, object rings, list held) except *:
+    x, y, sizes = rings
+    xs, ys = _p2_clip_integer("x", x), _p2_clip_integer("y", y)
+    nx = (<_PinnedColumn>xs).span.length() if isinstance(xs, _PinnedColumn) else xs.shape[0]
+    ny = (<_PinnedColumn>ys).span.length() if isinstance(ys, _PinnedColumn) else ys.shape[0]
+    dtype = _p2_clip_dtype(xs)
+    if nx != ny or (nx and dtype != _p2_clip_dtype(ys)):
+        raise ValueError("isolated frames: x and y must share one length and width")
+    cdef _P2CutterStream store = _P2CutterStream.__new__(_P2CutterStream)
+    store.coordinates = _p2_clip_coordinates(_p2_cutter_coordinate(xs), _p2_cutter_coordinate(ys),
+                                             nx != 0 and dtype == np.int32, False)
+    cdef _P2RowInput source = _p2_row_input(_p2_clip_integer("sizes", sizes))
+    cdef P2RowSpan ss = source.span()
+    cdef SizeColumn counts
+    span = store.coordinates.stream
+    if span.vertices != store.coordinates.ny:
+        raise ValueError("isolated frames: x and y must share one length and width")
+    if ss.size():
+        store.counts.assign(ss.data(), ss.data() + ss.size())
+    counts.data, counts.count = store.counts.data(), store.counts.size()
+    if counts.count and not tiles(counts, span.vertices, store.coordinates.ny):
+        raise ValueError("isolated frames: ring sizes do not cover the vertices")
+    span.sizes, span.rings = counts.data, counts.count
+    held.append(store)
 
 
 def port_p2_clip_cutters(rings, Region material):
@@ -995,7 +1049,7 @@ def port_p2_clip_cutters(rings, Region material):
     """
     cdef CRingSpan span
     held = []
-    _p1_ring_span(span, rings, held)
+    _p2_clip_span(span, rings, held)
     cdef unique_ptr[CClipCutters] found
     with nogil:
         found = p2_clip_cutters(material._impl.get()[0], span)
@@ -1043,10 +1097,7 @@ def port_p2_clip_prepare_held(Edges edges, ClipCutters cutters, str operation, b
 cdef class PreparedClip:
     """A parts clip with its cuts prepared (``port_p2_clip_prepare``); :meth:`run` clips once."""
 
-    cdef unique_ptr[CPreparedEdgeClip] _impl
-    cdef uint32_t layer_key
     # the subject edges: the preparation keeps no copy of them, the run reads them again
-    cdef object _edges
 
     def run(self, Region material):
         """The kept pieces against the material given to the preparation.
@@ -1091,7 +1142,7 @@ def port_p2_clip_prepare(Edges edges, rings, str operation, Region material, bin
     """
     cdef CRingSpan span
     held = []
-    _p1_ring_span(span, rings, held)
+    _p2_clip_span(span, rings, held)
     cdef p2_string op = operation.encode('ascii')
     cdef unique_ptr[CPreparedEdgeClip] prepared
     with nogil:
@@ -1130,7 +1181,7 @@ def port_p2_clip_rows(Edges edges, rings, str operation, Region material):
     """
     cdef CRingSpan span
     held = []
-    _p1_ring_span(span, rings, held)
+    _p2_clip_span(span, rings, held)
     cdef p2_string op = operation.encode('ascii')
     cdef unique_ptr[CEdgeSet] answer
     with nogil:
@@ -1164,108 +1215,187 @@ def port_p2_clip_stats(bint reset=False):
     return list(edge_clip_stats(reset))
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    bint p2_regular_sizing "davinci::port::p2::regular_sizing"(
-        const double*, const double*, size_t, bint) noexcept
+cdef class _P2TypedColumn:
+    """Hold a narrow coordinate or floating placement column through the native call."""
+
+    cdef const void* data(self) except? NULL:
+        cdef P2NumericView rows
+        if not self.source.size:
+            return NULL
+        if (self.target == self.source.type and
+                (self.source.size == 1 or self.source.stride == <int64_t>self.width) and
+                <uintptr_t>self.source.data % self.width == 0):
+            return self.source.data
+        if self.converted.get() == NULL:
+            self.converted = p2_convert_numeric(self.source, self.target, rows, False)
+        return self.converted.get().data()
+
+
+cdef _P2TypedColumn _p2_typed_column(value, bint floating):
+    cdef _P2TypedColumn out = _P2TypedColumn.__new__(_P2TypedColumn)
+    cdef _PinnedColumn token
+    value = _p2_current_column(value)
+    out.target = <int>_pin_buffer_types[<int>ColumnKind.Float64 if floating else <int>ColumnKind.Int32]
+    out.width = sizeof(double) if floating else sizeof(int32_t)
+    if isinstance(value, _PinnedColumn):
+        out.owner = value
+        token = out.owner
+        out.admitted = token.span.view(token.span.kind() if floating else ColumnKind.Int32,
+                                       token.span.width() if floating else sizeof(int32_t), 0, token.span.length())
+        out.source.type = _pin_buffer_types[<int>out.admitted.kind]
+        out.source.data = out.admitted.data
+        out.source.size = out.admitted.length
+        out.source.stride = out.admitted.stride * <ptrdiff_t>out.admitted.width
+        if out.target != out.source.type or out.source.stride != <int64_t>out.width:
+            out.data()
+    else:
+        out.source.type = out.target
+        out.source.stride = out.width
+        if floating:
+            out.real = np.ascontiguousarray(value, dtype=np.float64)
+            out.source.size = out.real.shape[0]
+            out.source.data = &out.real[0] if out.source.size else NULL
+        else:
+            out.narrow = np.ascontiguousarray(value)
+            out.source.size = out.narrow.shape[0]
+            out.source.data = &out.narrow[0] if out.source.size else NULL
+    return out
 
 
 def port_p2_regular_sizing(dict plan, int64_t dx, int64_t dy):
     """Decide sizing's placement admission over complete native columns."""
-    cdef const double[::1] angles = np.ascontiguousarray(plan['ct_angle'], dtype=np.float64)
-    cdef const double[::1] magnifications = np.ascontiguousarray(plan['ct_mag'], dtype=np.float64)
-    cdef size_t n = angles.shape[0]
-    if magnifications.shape[0] != angles.shape[0]:
+    cdef _P2TypedColumn angles = _p2_typed_column(plan['ct_angle'], True)
+    cdef _P2TypedColumn magnifications = _p2_typed_column(plan['ct_mag'], True)
+    cdef size_t n = angles.source.size
+    if magnifications.source.size != angles.source.size:
         raise ValueError("sizing placement columns have unequal lengths")
-    cdef const double* a = &angles[0] if n else NULL
-    cdef const double* m = &magnifications[0] if n else NULL
+    cdef const double* a = <const double*>angles.data()
+    cdef const double* m = <const double*>magnifications.data()
     cdef bint regular
     with nogil:
         regular = p2_regular_sizing(a, m, n, dx != dy)
     return bool(regular)
 
 
-cdef extern from "port/p2/operations.hpp" namespace "davinci::port::p2" nogil:
-    int64_t p2_single_cell "davinci::port::p2::single_cell"(
-        const int64_t*, size_t, const int64_t*, size_t, const int64_t*, size_t,
-        const int64_t*, const int64_t*, size_t, int64_t) except +
-
-
 def port_p2_single_cell(plan, first, second):
     """Admit two identity-owned streams of one singly placed cell in C++."""
-    cdef const int64_t[::1] a=np.ascontiguousarray(first,dtype=np.int64)
-    cdef const int64_t[::1] b=np.ascontiguousarray(second,dtype=np.int64)
-    cdef const int64_t[::1] cells=np.ascontiguousarray(plan['cell_of'],dtype=np.int64)
-    cdef const int64_t[::1] identities=np.ascontiguousarray(plan['ident'],dtype=np.int64)
-    cdef const int64_t[::1] multiplicity=np.ascontiguousarray(plan['_flat_multiplicity'],dtype=np.int64)
-    if identities.shape[0] != multiplicity.shape[0]:
+    cdef _P2RowInput first_input = _p2_row_input(first), second_input = _p2_row_input(second)
+    cdef _P2RowInput cell_input = _p2_row_input(plan['cell_of'])
+    cdef _P2RowInput identity_input = _p2_row_input(plan['ident'])
+    cdef _P2RowInput count_input = _p2_row_input(plan['_flat_multiplicity'])
+    if identity_input.length() != count_input.length():
         raise ValueError("single-cell admission: unequal cell columns")
-    if not a.shape[0] or not b.shape[0] or not cells.shape[0] or not identities.shape[0]:
+    if not first_input.length() or not second_input.length() or not cell_input.length() or not identity_input.length():
         return -1
-    cdef int64_t result, top=int(plan['top'])
+    cdef int64_t result, top = int(plan['top'])
+    cdef P2RowSpan a = first_input.span(), b = second_input.span(), cells = cell_input.span()
+    cdef P2RowSpan identities = identity_input.span(), counts = count_input.span()
     with nogil:
-        result=p2_single_cell(&a[0],a.shape[0],&b[0],b.shape[0],&cells[0],cells.shape[0],
-                              &identities[0],&multiplicity[0],identities.shape[0],top)
+        result = p2_single_cell(a.data(), a.size(), b.data(), b.size(), cells.data(), cells.size(),
+                                identities.data(), counts.data(), identities.size(), top)
     return result
 
 
-def port_p2_project_region(core, Region region, int64_t variant):
-    """Project one native region through the checked placement expansion."""
+def _p2_region_pins(Region region not None):
+    """Keep a region's clockwise raw ring stream in the native registry path."""
+    cdef CRingStream stream
+    rings_from_polygon_set(region._impl.get()[0], stream)
+    return _p2_pin64(stream.x), _p2_pin64(stream.y), _p2_pin64(stream.sizes)
+
+
+cdef object _p2_project_custom_rings(core, Region region, int64_t variant):
     from davinci.placement import layout_tree, _memory_box_bytes
 
     x, y, sizes = region.rings()
-    cdef const int64_t[::1] counts = sizes
+    cdef const int64_t[::1] counts = _p2_aligned_view(sizes)
     starts = np.empty(len(sizes), dtype=np.int64)
     owners = np.empty(len(sizes), dtype=np.uint32)
     cdef int64_t[::1] offsets = starts
     cdef uint32_t[::1] own = owners
-    cdef int64_t at = 0
-    cdef Py_ssize_t i
     if variant < 0 or variant > 4294967295:
         raise ValueError("region projection variant is outside its registry")
-    with nogil:
-        for i in range(counts.shape[0]):
-            offsets[i] = at
-            own[i] = variant
-            at += counts[i]
-    sizes, x, y = layout_tree(core).expand(
-        x, y, starts, sizes, owners, host=True, threads=1, budget=_memory_box_bytes())
+    if counts.shape[0]:
+        with nogil:
+            p2_region_columns(_p2_span(counts), <uint32_t>variant, &offsets[0], &own[0])
+    sizes, x, y = layout_tree(core).expand(x, y, starts, sizes, owners, host=True, threads=1,
+                                           budget=_memory_box_bytes())
     return Region.from_rings(region.layer_key, x, y, sizes, merge=False)
 
 
-cdef extern from "bridge/rings.hpp" namespace "davinci::bridge" nogil:
-    pair[unique_ptr[CPolygonSet], unique_ptr[CPolygonSet]] p2_original_boolean "davinci::bridge::boolean_original_split"(
-        CPolygonSet&, CPolygonSet&, int32_t) except +
-    bint p2_has_sloped_edge "davinci::bridge::has_sloped_edge"(CPolygonSet&) except +
-    bint p2_rings_sloped32 "davinci::bridge::rings_have_sloped_edge"(
-        const int32_t*, const int32_t*, const int64_t*, size_t) except +
-    bint p2_rings_sloped64 "davinci::bridge::rings_have_sloped_edge"(
-        const int64_t*, const int64_t*, const int64_t*, size_t) except +
-    pair[unique_ptr[CPolygonSet], unique_ptr[CPolygonSet]] p2_contour_boolean "davinci::bridge::boolean_contour_split"(
-        CPolygonSet&, CPolygonSet&, CPolygonSet&, CPolygonSet&, int32_t) except +
+def port_p2_project_region(core, Region region, int64_t variant):
+    """Project a region through the placement tree and keep its original row order."""
+    from davinci.placement import layout_tree, _memory_box_bytes
+
+    cdef CRingStream stream
+    cdef vector[int64_t] starts
+    cdef vector[uint32_t] owners
+    if type(region) is not Region:
+        return _p2_project_custom_rings(core, region, variant)
+    # Materializing an offloaded region updates its underlying PolygonSet.
+    p2_projection_columns(region._impl.get()[0], variant, stream, starts, owners)
+    sizes, x, y = _p2_expand_columns(
+        layout_tree(core), _p2_pin64(stream.x), _p2_pin64(stream.y), _p2_pin64(starts),
+        _p2_pin64(stream.sizes), _p2_pin32u(owners), 1, _memory_box_bytes(), False)
+    return Region.from_rings(region.layer_key, x, y, sizes, merge=False)
+
+
+cdef object _p2_clip_dtype(value):
+    if isinstance(value, _PinnedColumn):
+        return np.dtype(_column_format(value))
+    return np.asarray(value).dtype
+
+
+cdef class _P2ClipCoordinates:
+    pass
+
+
+cdef _P2ClipCoordinates _p2_clip_coordinates(x, y, bint narrow, bint exact):
+    cdef _P2ClipCoordinates held = _P2ClipCoordinates.__new__(_P2ClipCoordinates)
+    cdef P2RowSpan xx, yy
+    cdef const int64_t[::1] vx, vy
+    held.stream.wide = not narrow
+    if narrow:
+        held.x32 = _p2_typed_column(x, False)
+        held.y32 = _p2_typed_column(y, False)
+        held.stream.x = held.x32.data()
+        held.stream.y = held.y32.data()
+        held.stream.vertices = held.x32.source.size
+        held.ny = held.y32.source.size
+    else:
+        if exact and not isinstance(x, _PinnedColumn):
+            vx = np.ascontiguousarray(x)
+            x = vx
+        held.x64 = _p2_row_input(x)
+        if exact and not isinstance(y, _PinnedColumn):
+            vy = np.ascontiguousarray(y)
+            y = vy
+        held.y64 = _p2_row_input(y)
+        xx = held.x64.span()
+        yy = held.y64.span()
+        held.stream.x = xx.data()
+        held.stream.y = yy.data()
+        held.stream.vertices = xx.size()
+        held.ny = yy.size()
+    return held
 
 
 def port_p2_rows_sloped(x, y, sizes):
-    """Whether a stored ring stream (int32 or int64 vertices, int64 sizes) holds a sloped edge; columns borrowed."""
-    import numpy as np
-    cdef const int32_t[::1] x32
-    cdef const int32_t[::1] y32
-    cdef const int64_t[::1] x64
-    cdef const int64_t[::1] y64
-    cdef const int64_t[::1] ss = np.ascontiguousarray(sizes, dtype=np.int64)
-    cdef size_t n = ss.shape[0]
-    cdef bint answer
-    if n == 0:
+    """Whether any ring has an edge whose two coordinates both change."""
+    cdef _P2RowInput counts = _p2_row_input(sizes)
+    if not counts.length():
         return False
-    if np.asarray(x).dtype == np.int32 and np.asarray(y).dtype == np.int32:
-        x32 = np.ascontiguousarray(x)
-        y32 = np.ascontiguousarray(y)
-        with nogil:
-            answer = p2_rings_sloped32(&x32[0], &y32[0], &ss[0], n)
-    else:
-        x64 = np.ascontiguousarray(x, dtype=np.int64)
-        y64 = np.ascontiguousarray(y, dtype=np.int64)
-        with nogil:
-            answer = p2_rings_sloped64(&x64[0], &y64[0], &ss[0], n)
+    x, y = _p2_current_column(x), _p2_current_column(y)
+    cdef bint narrow = _p2_clip_dtype(x) == np.int32 and _p2_clip_dtype(y) == np.int32
+    cdef _P2ClipCoordinates coords = _p2_clip_coordinates(x, y, narrow, False)
+    cdef size_t available = min(coords.stream.vertices, coords.ny)
+    if not available:
+        raise IndexError("Out of bounds on buffer access (axis 0)")
+    cdef P2RowSpan ss = counts.span()
+    coords.stream.sizes = ss.data()
+    coords.stream.rings = ss.size()
+    cdef bint answer
+    with nogil:
+        answer = p2_checked_sloped(coords.stream, available)
     return bool(answer)
 
 
@@ -1308,19 +1438,67 @@ def port_p2_original_boolean(Region a, Region b, str operation):
     return pieces, Region.wrap(move(result.second), a.layer_key)
 
 
-cdef extern from "port/p2/labelled_merge.hpp" namespace "davinci::port::p2" nogil:
-    cdef cppclass P2LabelledMerge "davinci::port::p2::LabelledMerge":
-        vector[int64_t] x, y, sizes, frame, label
-        int32_t refusal
-    P2LabelledMerge p2_labelled_merge32 "davinci::port::p2::labelled_merge_per_frame<int32_t>"(
-        uint32_t, const int32_t*, const int32_t*, const int64_t*, size_t, uint64_t,
-        const int64_t*, const int64_t*, const int64_t*, size_t, int) except +
-    P2LabelledMerge p2_labelled_merge64 "davinci::port::p2::labelled_merge_per_frame<int64_t>"(
-        uint32_t, const int64_t*, const int64_t*, const int64_t*, size_t, uint64_t,
-        const int64_t*, const int64_t*, const int64_t*, size_t, int) except +
+# Only moved resolver vectors have this owner and no mutable alias.
+cdef object _p2_resolver_owner = object()
 
 
-def port_p2_labelled_merge(uint32_t layer_key, x, y, sizes, frame, ring_row, row_label, int threads=0):
+cdef tuple _p2_resolved_inputs(CResolveAnswer64& result, bint narrow, bint export, bytes coord_format):
+    cdef TypedSpan x, y
+    cdef bint fits
+    with nogil:
+        fits = p2_resolved_coord(result.x, narrow, x) and p2_resolved_coord(result.y, narrow, y)
+    if not fits:
+        return None
+    if coord_format is None:
+        coord_format = _numpy_formats[<int>x.kind()]
+    px, py = _formatted_column(None, x, coord_format), _formatted_column(None, y, coord_format)
+    if export:
+        return (px.export(), py.export(),
+                _p2_pin64(result.sizes).export(), _p2_pin64(result.frame).export(), _p2_pin64(result.pid).export())
+    return (px, py,
+            numpy_column_v1(_p2_resolver_owner, p2_take_column[int64_t](result.sizes, True)),
+            numpy_column_v1(_p2_resolver_owner, p2_take_column[int64_t](result.frame, True)),
+            numpy_column_v1(_p2_resolver_owner, p2_take_column[int64_t](result.pid, True)))
+
+
+cdef bint _p2_immutable_input(value, _P2RowInput column):
+    return (not column.borrowed and not column.pin.writable and isinstance(value, _PinnedColumn) and
+            (<_PinnedColumn>value)._owner is _p2_resolver_owner)
+
+
+cdef object _p2_label_coordinate(value):
+    value = _p2_current_column(value)
+    return value if isinstance(value, _PinnedColumn) else np.asarray(value)
+
+
+cdef object _p2_label_output(vector[int64_t]& values, bint owned):
+    cdef _PinnedColumn out = _p2_pin64(values)
+    return out if owned else out.export()
+
+
+def _p2_label_ids(labels, size_t rows):
+    """Admit a net column with one label per resolved row."""
+    labels = _p2_current_column(labels)
+    if isinstance(labels, _PinnedColumn):
+        return labels if (<_PinnedColumn>labels).span.length() == rows else None
+    labels = np.asarray(labels)
+    return labels if labels.ndim == 1 and labels.shape[0] == rows else None
+
+
+def _p2_generated_columns(_PinnedColumn x not None, _PinnedColumn y not None, _PinnedColumn sizes not None, ident,
+                          _PinnedColumn frames not None, bint narrow, int threads):
+    """Tidy merged rows at the run width and return their registry columns."""
+    cdef _P2RowInput ii = _p2_row_input(ident)
+    cdef P2RowSpan identities = ii.span()
+    cdef P2Generated cols
+    with nogil:
+        cols = p2_finish_labels(x.span, y.span, sizes.span, identities, frames.span, narrow, threads)
+    return (pinned_column_v1(None, cols.x), pinned_column_v1(None, cols.y), pinned_column_v1(None, cols.sizes),
+            pinned_column_v1(None, cols.counts), pinned_column_v1(None, cols.variants),
+            pinned_column_v1(None, cols.offsets))
+
+
+def port_p2_labelled_merge(uint32_t layer_key, x, y, sizes, frame, ring_row, row_label, int threads=0, *, bint owned=False):
     """Merge resolved rings frame by frame and label each merged ring natively.
 
     Parameters
@@ -1336,6 +1514,8 @@ def port_p2_labelled_merge(uint32_t layer_key, x, y, sizes, frame, ring_row, row
         int64 label per source row.
     threads : int
         Worker threads; 0 takes the run's OpenMP default.
+    owned : bool, optional
+        Return pinned native columns for the next command.
 
     Returns
     -------
@@ -1344,60 +1524,41 @@ def port_p2_labelled_merge(uint32_t layer_key, x, y, sizes, frame, ring_row, row
         ring per merged polygon, frames ascending -- or ``(None, None, None,
         refusal)`` when a frame's merge was refused.
     """
-    cdef const int64_t[::1] ss = np.ascontiguousarray(sizes, dtype=np.int64)
-    cdef const int64_t[::1] fs = np.ascontiguousarray(frame, dtype=np.int64)
-    cdef const int64_t[::1] rs = np.ascontiguousarray(ring_row, dtype=np.int64)
-    cdef const int64_t[::1] ls = np.ascontiguousarray(row_label, dtype=np.int64)
-    xs, ys = np.asarray(x), np.asarray(y)
-    if xs.shape[0] != ys.shape[0] or (xs.size and xs.dtype != ys.dtype):
+    cdef _P2RowInput counts = _p2_row_input(sizes), frames = _p2_row_input(frame)
+    cdef _P2RowInput rows = _p2_row_input(ring_row), labels = _p2_row_input(row_label)
+    xs = _p2_label_coordinate(x)
+    ys = _p2_label_coordinate(y)
+    nx = (<_PinnedColumn>xs).span.length() if isinstance(xs, _PinnedColumn) else xs.shape[0]
+    ny = (<_PinnedColumn>ys).span.length() if isinstance(ys, _PinnedColumn) else ys.shape[0]
+    x_size = nx if isinstance(xs, _PinnedColumn) else xs.size
+    dtype = _p2_clip_dtype(xs)
+    if nx != ny or (x_size and dtype != _p2_clip_dtype(ys)):
         raise ValueError("labelled merge: x and y must share one length and width")
-    if fs.shape[0] != ss.shape[0] or rs.shape[0] != ss.shape[0]:
+    if frames.length() != counts.length() or rows.length() != counts.length():
         raise ValueError("labelled merge: frame and row columns need one entry per ring")
-    if xs.dtype not in (np.int32, np.int64):
-        xs = np.ascontiguousarray(xs, dtype=np.int64)
-        ys = np.ascontiguousarray(ys, dtype=np.int64)
-    cdef const int32_t[::1] x32
-    cdef const int32_t[::1] y32
-    cdef const int64_t[::1] x64
-    cdef const int64_t[::1] y64
-    cdef const int32_t* px32 = NULL
-    cdef const int32_t* py32 = NULL
-    cdef const int64_t* px64 = NULL
-    cdef const int64_t* py64 = NULL
-    cdef const int64_t* ps = NULL
-    cdef const int64_t* pf = NULL
-    cdef const int64_t* pr = NULL
-    cdef const int64_t* pl = NULL
-    if ss.shape[0]:
-        ps, pf, pr = &ss[0], &fs[0], &rs[0]
-    if ls.shape[0]:
-        pl = &ls[0]
-    cdef size_t rings = <size_t>ss.shape[0], rows = <size_t>ls.shape[0]
-    cdef uint64_t vertices = <uint64_t>xs.shape[0]
-    cdef bint narrow = xs.dtype == np.int32
+    if dtype not in (np.int32, np.int64):
+        if not isinstance(xs, _PinnedColumn):
+            xs = np.ascontiguousarray(xs, dtype=np.int64)
+        if not isinstance(ys, _PinnedColumn):
+            ys = np.ascontiguousarray(ys, dtype=np.int64)
+    cdef _P2ClipCoordinates coords = _p2_clip_coordinates(xs, ys, dtype == np.int32,
+                                                          dtype in (np.int32, np.int64))
+    cdef P2RowSpan ss = counts.span(), fs = frames.span(), rs = rows.span(), ls = labels.span()
+    if coords.stream.vertices != coords.ny:
+        raise ValueError("labelled merge: x and y must share one length and width")
+    if fs.size() != ss.size() or rs.size() != ss.size():
+        raise ValueError("labelled merge: frame and row columns need one entry per ring")
+    cdef bint immutable = (_p2_immutable_input(sizes, counts) and _p2_immutable_input(frame, frames) and
+                           _p2_immutable_input(ring_row, rows))
+    coords.stream.sizes = ss.data()
+    coords.stream.rings = ss.size()
     cdef P2LabelledMerge got
-    if narrow:
-        x32 = np.ascontiguousarray(xs)
-        y32 = np.ascontiguousarray(ys)
-        if vertices:
-            px32, py32 = &x32[0], &y32[0]
-        with nogil:
-            got = p2_labelled_merge32(layer_key, px32, py32, ps, rings, vertices, pf, pr, pl, rows, threads)
-    else:
-        x64 = np.ascontiguousarray(xs)
-        y64 = np.ascontiguousarray(ys)
-        if vertices:
-            px64, py64 = &x64[0], &y64[0]
-        with nogil:
-            got = p2_labelled_merge64(layer_key, px64, py64, ps, rings, vertices, pf, pr, pl, rows, threads)
-    if got.refusal != 0:
+    with nogil:
+        got = p2_labelled_columns(layer_key, coords.stream, fs, rs, ls, threads, immutable)
+    if got.refusal:
         return None, None, None, got.refusal
-    return (_copy64(got.x), _copy64(got.y), _copy64(got.sizes)), _copy64(got.frame), _copy64(got.label), 0
-
-
-cdef extern from "api/polygon_set.hpp" namespace "davinci::api" nogil:
-    uint64_t p2_merge_normalize_unions "davinci::api::merge_normalize_unions"()
-    uint64_t p2_merge_normalize_union_paths "davinci::api::merge_normalize_union_paths"()
+    return ((_p2_label_output(got.x, owned), _p2_label_output(got.y, owned), _p2_label_output(got.sizes, owned)),
+            _p2_label_output(got.frame, owned), _p2_label_output(got.label, owned), 0)
 
 
 def port_merge_normalize_counts():

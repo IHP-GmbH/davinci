@@ -287,6 +287,9 @@ _ANSWERED = [
     ("space-ring", lambda a, b, r: r.space(0.9)),
     ("notch", lambda a, b, r: a.notch(0.5)),
     ("isolated", lambda a, b, r: a.isolated(0.6)),
+    # (the three two-layer separations hold one pair more than the 1.2.0 answer since shielding
+    # amendment A2: B's box coincident with an A box no longer hides that A box against the B box
+    # beside it -- its edge runs along the A edge with the material behind it; test_separation_twin_edge)
     ("separation", lambda a, b, r: a.separation(b, 0.3)),
     ("separation-keyword", lambda a, b, r: a.separation(b, 0.3, metric=davinci.euclidean)),
     ("sep-square", lambda a, b, r: a.sep(b, 0.3, davinci.square)),

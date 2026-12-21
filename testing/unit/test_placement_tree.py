@@ -700,9 +700,13 @@ class TestTheExtentBoundIsTight:
                    linear_entries(np.zeros(0), np.zeros(0), np.zeros(0, dtype=bool)))
 
 
-def test_an_answer_past_the_memory_box_is_refused_before_allocating(tmp_path):
+def test_an_answer_past_the_memory_box_is_refused_before_allocating(tmp_path, monkeypatch):
     # Minor m6: 65,535 x 65,535 boxes (68.7 GB) were refused only because the
     # allocation failed; 10-60 GB would have been allocated and killed.
+    # The box is the least of the machine's memory, the cgroup's limit and
+    # settings.max_memory_gb: pinned here, or a machine with more memory than
+    # the answer needs builds it (minutes, tens of GB) instead of refusing it.
+    monkeypatch.setattr(settings, "max_memory_gb", 8)
     pts = [(0, 0), (65535 * 2, 0), (0, 65535 * 2)]
     aref = (G.rec(G.AREF) + G.rec(G.SNAME, b"BOX")
             + G.rec(G.COLROW, struct.pack(">HH", 65535, 65535))

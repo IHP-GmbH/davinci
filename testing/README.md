@@ -5,12 +5,13 @@
 | asks | is the answer **right**; does the shipped command-line tool work | is it **fast enough**, and did it regress | did a GPU run really use the device |
 | needs | development dependencies, both engine extensions and the converter. The tests create their fixture layouts | most need a corpus of real layouts (see below) | a machine with a GPU |
 | collected by default | **yes** | use `--performance` for all groups or `--perf-group PATH` for one group | use `--device=gpu` |
-| holds | 511 modules in `unit/`, 2 in `tools/` | 80 modules | 5 modules |
+| holds | 756 modules in `unit/`, 2 in `tools/` | 251 modules | 11 modules |
 | status | required on eligible CI runs | run by hand before a performance claim | optional on GPU machines |
 
-Module counts here and below were taken on 2026-11-23 at `62d857a6` by
-recursively counting `test_*.py` files in each directory and matching the
-listed filename patterns within `unit/`.
+The module counts in this table are those of the Davinci 1.4.0 tree, counted
+recursively as `test_*.py` files in each directory; counts further below were
+taken on 2026-11-23 at `62d857a6` by matching the listed filename patterns
+within `unit/`.
 
 ```bash
 pytest testing -n auto                           # local CPU correctness run
@@ -79,8 +80,11 @@ deep-execution test whose fixture stops being hierarchical **fails** instead of 
 few tests that need two devices carry the `gpu` marker and are **deselected** on a CPU run. A
 benchmark that needs the corpus skips when it is absent, naming the path it looked under.
 
-`-p no:cacheprovider` is in `pytest.ini` and the temporary folder is redirected in
-`conftest.py`, so a run leaves the working tree byte-for-byte unchanged.
+`-p no:cacheprovider` is in `pytest.ini`, and `conftest.py` redirects the temporary folder
+and the byte code (`sys.pycache_prefix`, and `PYTHONPYCACHEPREFIX` for every interpreter the
+run starts) to the run's root; the one file pytest compiles before that can happen, the
+conftest's own byte code, is removed at the end of the session. So a run leaves the working
+tree byte-for-byte unchanged.
 
 </details>
 
@@ -92,6 +96,15 @@ the C++ route's OpenCL lane set up on one GPU for the whole run, and adds `testi
 which checks what re-running cannot: that the lane really did its work (the C++ kernels
 answer every call it does not, with the same rows). An answer must never depend on the
 device; a disagreement is a defect. Every test's lane work is traced (`_devicetrace.py`).
+
+A CPU run names the CPU path (`settings.device = "cpu"`, `settings.gpu = "off"`), and with
+it nothing sets a device lane up: not the product, which asks first, and not a test that reaches
+the lane's admission itself (`_cppgpu.lane_ready` sets nothing up on a host-only run). The one
+exception is deliberate: the lane's own tests (`test_cpplane*.py`, `test_cppnetlane.py`,
+`test_cppgpu.py`, `test_cpphier_distance.py`) configure the lane EXPLICITLY on any OpenCL device,
+a CPU one included, because the lane's kernels are their subject and their rows must equal the
+CPU kernels' in every run. On a CI runner that device is the CPU's OpenCL driver; on a machine
+with a GPU it is the GPU, so a CPU run there still reports lane calls answered on it.
 
 The two GPU checks run both, in order, capped, with a PASS / FAIL / SKIP verdict each --
 by hand on a machine with a GPU; CI does not run them:
@@ -119,6 +132,8 @@ testing/
     _layoutgen.py            writes the fixture layouts at session start
     _gdsgen.py _oasisgen.py  hand-written GDSII and OASIS, malformed cases included
     _flatoracle.py           replays the stored KLayout 0.30.9 answers
+    _deliberate.py           what a test does on purpose that Python or NumPy warn about:
+                             an in-place shape / dtype edit, a fork of the test process
     data/                    small committed inputs: stored KLayout answers, API tables
     test_cmd_*.py            one module per command (126)
     test_flatoracle_*.py     the KLayout 0.30.9 replay beside them (79)
@@ -142,6 +157,7 @@ testing/
     core/                    kernel benchmarks
     breadth/                 the unit suite's later random draws
     per_command/             one real foundry rule per command, timed against KLayout
+    scaling/                 the unit modules' scaling guards and wall-time bounds
 
   gpu/                     optional device checks, collected only with --device=gpu
 ```

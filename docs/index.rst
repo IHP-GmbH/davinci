@@ -50,14 +50,16 @@ Install
 Clone the repository and run ``install.sh``. It shows what it found on the
 machine, asks how to install -- everything in a conda-forge environment, the
 distribution's packages with ``sudo``, or those packages as commands you run --
-and builds the engine for this machine's CPU. ``install_pdk.sh`` then adds a
-rule deck (IHP SG13G2 or GF180MCU) from a deck checkout:
+and builds the engine for this machine's CPU. A rule deck (IHP SG13G2 or
+GF180MCU) then installs into the same environment with pip, from its git tag
+(``install_pdk.sh`` does the same from a deck checkout):
 
 .. code-block:: bash
 
    git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
    ./install.sh
    source ~/davinci/activate
+   python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"
 
 ``docs/INSTALLING.md`` in the repository is the installer's guide (the three
 ways, saved answers, the decks). For development,

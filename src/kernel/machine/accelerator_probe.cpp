@@ -139,6 +139,14 @@ constexpr Uint kDevicePciBusInfoKhr = 0x410F;  // cl_khr_pci_bus_info: four cl_u
 constexpr Uint kDevicePciBusIdNv = 0x4008;      // cl_nv_device_attribute_query
 constexpr Uint kDevicePciSlotIdNv = 0x4009;
 constexpr Uint kDevicePciDomainIdNv = 0x400A;
+constexpr Uint kDeviceComputeCapabilityMajorNv = 0x4000;
+constexpr Uint kDeviceComputeCapabilityMinorNv = 0x4001;
+constexpr Uint kDeviceWarpSizeNv = 0x4003;
+// the launch facts (OpenCL 1.2): size_t, cl_ulong, then cl_uint widths
+constexpr Uint kDevicePreferredVectorWidthInt = 0x1008;
+constexpr Uint kDevicePreferredVectorWidthLong = 0x1009;
+constexpr Uint kDeviceNativeVectorWidthInt = 0x1038;
+constexpr Uint kDeviceNativeVectorWidthLong = 0x1039;
 }  // namespace ocl
 
 }  // namespace
@@ -190,6 +198,12 @@ void local_enumerate_opencl(const ProbeOptions& options, std::vector<ApiStatus>&
                 if (what == ocl::kDeviceDoubleFpConfig) return 0;
                 throw std::runtime_error("required device property failed");
             }
+            return width == 8 ? read_at<std::uint64_t>(s, 0) : read_at<std::uint32_t>(s, 0);
+        };
+        // a property an implementation may not answer (an older or partial one): 0 then
+        const auto optional_number = [&](ocl::DeviceId d, ocl::Uint what, std::size_t width) -> std::uint64_t {
+            Scratch s;
+            if (device_info(d, what, width, s.bytes, nullptr) != ocl::kSuccess) return 0;
             return width == 8 ? read_at<std::uint64_t>(s, 0) : read_at<std::uint32_t>(s, 0);
         };
         std::vector<std::string> versions;
@@ -257,6 +271,25 @@ void local_enumerate_opencl(const ProbeOptions& options, std::vector<ApiStatus>&
                                   static_cast<unsigned>(slot & 7u));
                 }
                 record.pci_address = address;
+                // the launch facts the device lane shapes its work-groups by
+                static_assert(sizeof(std::size_t) == 8, "CL_DEVICE_MAX_WORK_GROUP_SIZE is read as 64 bits");
+                record.max_work_group =
+                    static_cast<std::int64_t>(optional_number(device, ocl::kDeviceMaxWorkGroupSize, 8));
+                record.local_memory_bytes =
+                    static_cast<std::int64_t>(optional_number(device, ocl::kDeviceLocalMemSize, 8));
+                record.preferred_int_width =
+                    static_cast<int>(optional_number(device, ocl::kDevicePreferredVectorWidthInt, 4));
+                record.native_int_width = static_cast<int>(optional_number(device, ocl::kDeviceNativeVectorWidthInt, 4));
+                record.preferred_long_width =
+                    static_cast<int>(optional_number(device, ocl::kDevicePreferredVectorWidthLong, 4));
+                record.native_long_width =
+                    static_cast<int>(optional_number(device, ocl::kDeviceNativeVectorWidthLong, 4));
+                if (extensions.find(" cl_nv_device_attribute_query ") != std::string::npos) {
+                    const auto major = optional_number(device, ocl::kDeviceComputeCapabilityMajorNv, 4);
+                    const auto minor = optional_number(device, ocl::kDeviceComputeCapabilityMinorNv, 4);
+                    if (major > 0) record.compute_capability = std::to_string(major) + "." + std::to_string(minor);
+                    record.warp_size = static_cast<int>(optional_number(device, ocl::kDeviceWarpSizeNv, 4));
+                }
                 record.id = opencl_identity(record.platform_name, record.name, record.pci_address);
                 records.push_back(record);
                 ++status.devices;
@@ -491,12 +524,18 @@ namespace cu {
 using Result = int;
 using Device = int;
 // CUdevice_attribute values
+constexpr int kAttrMaxThreadsPerBlock = 1;
+constexpr int kAttrSharedMemoryPerBlock = 8;     // bytes
+constexpr int kAttrWarpSize = 10;
 constexpr int kAttrClockRate = 13;               // kHz
 constexpr int kAttrMultiprocessorCount = 16;
 constexpr int kAttrIntegrated = 18;
 constexpr int kAttrUnifiedAddressing = 41;
 constexpr int kAttrComputeCapabilityMajor = 75;
 constexpr int kAttrComputeCapabilityMinor = 76;
+constexpr int kAttrManagedMemory = 83;
+constexpr int kAttrPageableMemoryAccess = 88;    // HMM: kernels read pageable host memory
+constexpr int kAttrConcurrentManagedAccess = 89;
 }  // namespace cu
 }  // namespace
 
@@ -560,12 +599,25 @@ void local_enumerate_cuda(const ProbeOptions& options, std::vector<ApiStatus>& a
             record.clock_mhz = attribute(cu::kAttrClockRate) / 1000;
             record.kind = attribute(cu::kAttrIntegrated) ? DeviceKind::IntegratedGpu : DeviceKind::DiscreteGpu;
             record.unified_memory = attribute(cu::kAttrIntegrated) != 0;
-            record.api_version = "cc " + std::to_string(attribute(cu::kAttrComputeCapabilityMajor)) + "." +
-                                 std::to_string(attribute(cu::kAttrComputeCapabilityMinor));
+            record.compute_capability = std::to_string(attribute(cu::kAttrComputeCapabilityMajor)) + "." +
+                                        std::to_string(attribute(cu::kAttrComputeCapabilityMinor));
+            record.api_version = "cc " + record.compute_capability;
             record.driver_version = version_text;
             record.int64_ok = true;
             record.fp64_ok = true;
             (void)attribute(cu::kAttrUnifiedAddressing);
+            // THE LAUNCH FACTS and THE UNIFIED MEMORY, read leniently: a driver older than an
+            // attribute refuses it, which leaves that fact 0 rather than failing the probe
+            const auto lenient = [&](int which) {
+                int value = 0;
+                return device_attribute(&value, which, device) == 0 ? value : 0;
+            };
+            record.max_work_group = lenient(cu::kAttrMaxThreadsPerBlock);
+            record.local_memory_bytes = lenient(cu::kAttrSharedMemoryPerBlock);
+            record.warp_size = lenient(cu::kAttrWarpSize);
+            record.managed_memory = lenient(cu::kAttrManagedMemory) != 0;
+            record.pageable_memory_access = lenient(cu::kAttrPageableMemoryAccess) != 0;
+            record.concurrent_managed_access = lenient(cu::kAttrConcurrentManagedAccess) != 0;
             char bus[64] = {0};
             if (device_bus_id(bus, sizeof(bus) - 1, device) == 0) {
                 std::string address = bus;  // "0000:01:00.0", upper case

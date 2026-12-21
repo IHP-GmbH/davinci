@@ -616,6 +616,90 @@ std::vector<PhysicalDevice> group_devices(std::vector<AcceleratorRecord>& record
     return groups;
 }
 
+static void write_profile_apis(JsonWriter& w, const MachineProfile& p, const char* key) {
+    w.open_array(key);
+    for (const ApiStatus& a : p.apis) {
+        w.open_object();
+        w.field("api", a.api);
+        w.field("library", a.library);
+        w.field("state", api_state_name(a.state));
+        w.field("reason", a.reason);
+        w.field("devices", a.devices);
+        w.field("seconds", a.seconds);
+        w.close_object();
+    }
+    w.close_array();
+}
+
+static void write_profile_accelerators(JsonWriter& w, const MachineProfile& p, const char* key) {
+    w.open_array(key);
+    for (const AcceleratorRecord& r : p.accelerators) {
+        w.open_object();
+        w.field("api", r.api);
+        w.field("runtime_platform", static_cast<std::int64_t>(r.runtime_platform));
+        w.field("runtime_device", static_cast<std::int64_t>(r.runtime_device));
+        w.field("id", r.id);
+        w.field("platform_name", r.platform_name);
+        w.field("kind", kind_name(r.kind));
+        w.field("vendor", r.vendor);
+        w.field("vendor_id", r.vendor_id);
+        w.field("device_id", r.device_id);
+        w.field("name", r.name);
+        w.field("driver_version", r.driver_version);
+        w.field("api_version", r.api_version);
+        w.field("memory_bytes", r.memory_bytes);
+        w.field("max_alloc_bytes", r.max_alloc_bytes);
+        w.field("compute_units", r.compute_units);
+        w.field("clock_mhz", r.clock_mhz);
+        w.field("int64_ok", r.int64_ok);
+        w.field("fp64_ok", r.fp64_ok);
+        w.field("unified_memory", r.unified_memory);
+        w.field("pci_address", r.pci_address);
+        w.field("physical", r.physical);
+        w.field("max_work_group", r.max_work_group);
+        w.field("local_memory_bytes", r.local_memory_bytes);
+        w.field("preferred_int_width", r.preferred_int_width);
+        w.field("native_int_width", r.native_int_width);
+        w.field("preferred_long_width", r.preferred_long_width);
+        w.field("native_long_width", r.native_long_width);
+        w.field("compute_capability", r.compute_capability);
+        w.field("warp_size", r.warp_size);
+        w.field("pageable_memory_access", r.pageable_memory_access);
+        w.field("managed_memory", r.managed_memory);
+        w.field("concurrent_managed_access", r.concurrent_managed_access);
+        w.close_object();
+    }
+    w.close_array();
+}
+
+static void write_profile_devices(JsonWriter& w, const MachineProfile& p, const char* key) {
+    w.open_array(key);
+    for (const PhysicalDevice& d : p.devices) {
+        w.open_object();
+        w.field("key", d.key);
+        w.field("kind", kind_name(d.kind));
+        w.field("name", d.name);
+        w.field("vendor_id", d.vendor_id);
+        w.field("memory_bytes", d.memory_bytes);
+        w.open_array("views");
+        for (const std::string& v : d.views) {
+            w.item(v);
+        }
+        w.close_array();
+        w.close_object();
+    }
+    w.close_array();
+}
+
+std::string profile_section_json(const MachineProfile& p, const std::string& field) {
+    JsonWriter w;
+    if (field == "apis") write_profile_apis(w, p, nullptr);
+    else if (field == "accelerators") write_profile_accelerators(w, p, nullptr);
+    else if (field == "devices") write_profile_devices(w, p, nullptr);
+    else throw std::invalid_argument("unknown resource record field: " + field);
+    return w.take();
+}
+
 // Serialize the complete profile or resource record without retaining references.
 std::string to_json(const MachineProfile& p) {
     JsonWriter w;
@@ -674,61 +758,9 @@ std::string to_json(const MachineProfile& p) {
     }
     w.close_array();
     w.field("accelerators_probed", p.accelerators_probed);
-    w.open_array("apis");
-    for (const ApiStatus& a : p.apis) {
-        w.open_object();
-        w.field("api", a.api);
-        w.field("library", a.library);
-        w.field("state", api_state_name(a.state));
-        w.field("reason", a.reason);
-        w.field("devices", a.devices);
-        w.field("seconds", a.seconds);
-        w.close_object();
-    }
-    w.close_array();
-    w.open_array("accelerators");
-    for (const AcceleratorRecord& r : p.accelerators) {
-        w.open_object();
-        w.field("api", r.api);
-        w.field("runtime_platform", static_cast<std::int64_t>(r.runtime_platform));
-        w.field("runtime_device", static_cast<std::int64_t>(r.runtime_device));
-        w.field("id", r.id);
-        w.field("platform_name", r.platform_name);
-        w.field("kind", kind_name(r.kind));
-        w.field("vendor", r.vendor);
-        w.field("vendor_id", r.vendor_id);
-        w.field("device_id", r.device_id);
-        w.field("name", r.name);
-        w.field("driver_version", r.driver_version);
-        w.field("api_version", r.api_version);
-        w.field("memory_bytes", r.memory_bytes);
-        w.field("max_alloc_bytes", r.max_alloc_bytes);
-        w.field("compute_units", r.compute_units);
-        w.field("clock_mhz", r.clock_mhz);
-        w.field("int64_ok", r.int64_ok);
-        w.field("fp64_ok", r.fp64_ok);
-        w.field("unified_memory", r.unified_memory);
-        w.field("pci_address", r.pci_address);
-        w.field("physical", r.physical);
-        w.close_object();
-    }
-    w.close_array();
-    w.open_array("devices");
-    for (const PhysicalDevice& d : p.devices) {
-        w.open_object();
-        w.field("key", d.key);
-        w.field("kind", kind_name(d.kind));
-        w.field("name", d.name);
-        w.field("vendor_id", d.vendor_id);
-        w.field("memory_bytes", d.memory_bytes);
-        w.open_array("views");
-        for (const std::string& v : d.views) {
-            w.item(v);
-        }
-        w.close_array();
-        w.close_object();
-    }
-    w.close_array();
+    write_profile_apis(w, p, "apis");
+    write_profile_accelerators(w, p, "accelerators");
+    write_profile_devices(w, p, "devices");
     w.open_object("cpu_calibration");
     w.field("measured", p.cpu_calibration.measured);
     w.field("copy_gbps_one", p.cpu_calibration.copy_gbps_one);
@@ -860,6 +892,17 @@ bool from_json(const std::string& text, MachineProfile& profile, std::string& er
             r.unified_memory = get_bool(&item, "unified_memory");
             r.pci_address = get_text(&item, "pci_address");
             r.physical = get_text(&item, "physical");
+            r.max_work_group = get_integer(&item, "max_work_group");
+            r.local_memory_bytes = get_integer(&item, "local_memory_bytes");
+            r.preferred_int_width = static_cast<int>(get_integer(&item, "preferred_int_width"));
+            r.native_int_width = static_cast<int>(get_integer(&item, "native_int_width"));
+            r.preferred_long_width = static_cast<int>(get_integer(&item, "preferred_long_width"));
+            r.native_long_width = static_cast<int>(get_integer(&item, "native_long_width"));
+            r.compute_capability = get_text(&item, "compute_capability");
+            r.warp_size = static_cast<int>(get_integer(&item, "warp_size"));
+            r.pageable_memory_access = static_cast<int>(get_integer(&item, "pageable_memory_access"));
+            r.managed_memory = static_cast<int>(get_integer(&item, "managed_memory"));
+            r.concurrent_managed_access = static_cast<int>(get_integer(&item, "concurrent_managed_access"));
             p.accelerators.push_back(r);
         }
     }
@@ -911,18 +954,8 @@ bool from_json(const std::string& text, MachineProfile& profile, std::string& er
 }
 
 
-// Serialize the complete profile or resource record without retaining references.
-std::string to_json(const ResourceBudget& b) {
-    JsonWriter w;
-    w.open_object();
-    w.field("mode", b.mode);
-    w.field("threads", b.threads);
-    w.field("host_bytes", b.host_bytes);
-    w.field("reserve_bytes", b.reserve_bytes);
-    w.field("plan_bytes", b.plan_bytes);
-    w.field("gpu_on", b.gpu_on);
-    w.field("gpu_reason", b.gpu_reason);
-    w.open_array("devices");
+static void write_budget_devices(JsonWriter& w, const ResourceBudget& b, const char* key) {
+    w.open_array(key);
     for (const DeviceBudget& d : b.devices) {
         w.open_object();
         w.field("key", d.key);
@@ -951,11 +984,57 @@ std::string to_json(const ResourceBudget& b) {
         w.close_object();
     }
     w.close_array();
-    w.open_array("warnings");
+}
+
+static void write_budget_warnings(JsonWriter& w, const ResourceBudget& b, const char* key) {
+    w.open_array(key);
     for (const std::string& warning : b.warnings) {
         w.item(warning);
     }
     w.close_array();
+}
+
+std::string budget_section_json(const ResourceBudget& b, const std::string& field) {
+    JsonWriter w;
+    if (field == "devices") write_budget_devices(w, b, nullptr);
+    else if (field == "warnings") write_budget_warnings(w, b, nullptr);
+    else throw std::invalid_argument("unknown resource record field: " + field);
+    return w.take();
+}
+
+// Serialize the complete profile or resource record without retaining references.
+std::string to_json(const ResourceBudget& b) {
+    JsonWriter w;
+    w.open_object();
+    w.field("mode", b.mode);
+    w.field("threads", b.threads);
+    w.field("host_bytes", b.host_bytes);
+    w.field("reserve_bytes", b.reserve_bytes);
+    w.field("plan_bytes", b.plan_bytes);
+    w.field("gpu_on", b.gpu_on);
+    w.field("gpu_reason", b.gpu_reason);
+    write_budget_devices(w, b, "devices");
+    write_budget_warnings(w, b, "warnings");
+    w.close_object();
+    return w.take() + "\n";
+}
+
+std::string to_json(const RunPlan& plan) {
+    JsonWriter w;
+    w.open_object();
+    w.field("tables", plan.tables);
+    w.field("threads", plan.threads);
+    w.field("threads_per_table", plan.threads_per_table);
+    w.field("memory_bytes", plan.memory_bytes);
+    w.field("gpu", plan.gpu);
+    w.field("gpu_route", plan.gpu_route);
+    w.field("gpu_bytes", plan.gpu_bytes);
+    w.field("gpu_compute_units", plan.gpu_compute_units);
+    w.field("gpu_processes", plan.gpu_processes);
+    w.open_array("npus");
+    for (const std::string& name : plan.npus) w.item(name);
+    w.close_array();
+    w.field("line", plan.line);
     w.close_object();
     return w.take() + "\n";
 }

@@ -17,8 +17,21 @@
  */
 #pragma once
 #include "port/p8/columns.hpp"
+#include "port/p8/calibration.hpp"
+#include "port/p4/expressions.hpp"
 
 namespace davinci::port::p8 {
+
+// Encode integer metadata in the exact representation consumed by the calibration policy.
+std::vector<std::string> calibration_integers(Column input);
+std::vector<int64_t> calibration_candidates(Column input);
+std::string select_measurements(const FormatMeasurements& measurements, bool durable,
+                                const std::string& rate, const std::string& tolerance);
+p4::Column expression_numbers(Column source);
+hierarchy::TypedSpan expression_truth_span(const p4::Column& value, int64_t rows);
+void export_expression_bools(const p4::Column& value, uint8_t* output) noexcept;
+int bind_expression_input(p4::Program& program, const std::string& key, const p4::Column& value);
+
 // Normalize a native selector's answer; negative positions refuse, duplicates and disorder do not.
 Buffers selection_rows(Column rows);
 Buffers array_members(const std::vector<Column>& arrays);

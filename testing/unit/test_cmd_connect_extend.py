@@ -262,7 +262,7 @@ def test_the_held_primary_answers_as_a_fresh_merge(opened, cpp_deep, monkeypatch
     assert [a[6] for a in want] == [0, 0, 2]
 
 
-def test_a_deferred_column_is_computed_once():
+def test_a_deferred_column_is_refused():
     from davinci.expressions import Context, Deferred, compile_expression
 
     made = []
@@ -274,11 +274,10 @@ def test_a_deferred_column_is_computed_once():
 
     ctx = Context(2, scalars={"area": np.array([1.0, 2.0]), "perimeter": Deferred(make)},
                   keyed={"area": {"m": Deferred(make)}, "perimeter": {}})
-    compile_expression("put('a', area(m) / area)").run(ctx)
-    assert made == [1]
-    compile_expression("put('b', perimeter + perimeter + area(m))").run(ctx)
-    assert made == [1, 1]
-    np.testing.assert_array_equal(ctx.written["b"], [6.0, 12.0])
+    with pytest.raises(TypeError, match=r"^an expression context holds values, not computations: "
+                                        r"scalars\['perimeter'\]$"):
+        compile_expression("put('a', area(m) / area)").run(ctx)
+    assert made == [] and ctx.written == {}
 
 
 def test_a_global_net_is_never_extended(opened, cpp_deep, monkeypatch):

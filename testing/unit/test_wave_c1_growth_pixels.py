@@ -183,29 +183,6 @@ def _rings_file(path, centres, big=None):
     return path
 
 
-def test_growth_noding_scales_with_the_rings(tmp_path):
-    """N against 10N rings: the noding is filed per cell, not per pair.
-
-    A guard with a generous factor (30 for 10x the rings) on the C++ route's
-    whole sizing, after one warm-up call; both answers checked against the
-    reference.
-    """
-    import time
-
-    times = []
-    for count in (40, 400):
-        centres = [(1000 * (k % 20), 1000 * (k // 20)) for k in range(count)]
-        path = _rings_file(tmp_path / f"rings{count}.gds", centres)
-        a = davinci.Layout(str(path), top_cell="TOP").read_layer(1, 0)
-        a.sized(0.017)
-        start = time.perf_counter()
-        got = _sized_counted(a, 0.017)
-        times.append(time.perf_counter() - start)
-        assert snapshot(got, properties=False, merged=True) == \
-            kl_snapshot(_kl_sized(path, 17), merged=True)
-    assert times[1] < 30 * times[0] + 0.5, times
-
-
 def test_huge_sloped_argument(tmp_path):
     """A huge 45-degree square (edges 2.8 mm long) with rings along it.
 

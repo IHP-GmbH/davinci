@@ -47,36 +47,16 @@ trimmed; the footprint is then no larger than it already was.
 """
 from __future__ import annotations
 
-import logging
-import os
-from time import perf_counter
+from davinci._kernel import (
+    _HEAP_MIN_COMMAND_S,
+    _HEAP_TRIM_FLOOR,
+    _HeapResources,
+)
 
-_LOG = logging.getLogger("davinci.heap")
 
-#: Resident growth since the last trim before another one is worth it:
-#: the trim's own walk plus the page faults of growing back into what it
-#: returns (~0.25 s for 256 MiB on the loaded server) stay a small share
-#: of the commands that produced that much.
-_TRIM_FLOOR = 256 << 20
-
-#: Seconds a command must run before its freed heap is even looked at.
-#: Writing the floor's worth of memory takes longer than this, so a
-#: shorter command has nothing worth returning.
-_MIN_COMMAND_S = 0.02
-
-_PAGE = os.sysconf("SC_PAGE_SIZE")
-
-#: Resident bytes right after the last trim, lowered whenever the
-#: process shrinks: growth is measured from here.
-_BASELINE = 0
-
-#: The allocator's trim, bound on first use: ``davinci._core`` is a
-#: compiled module the package imports after this one.
-_TRIM = None
-
-#: Trims done, resident bytes they handed back, and seconds they took --
-#: read by :func:`trim_stats`.
-_STATS = {"trims": 0, "released": 0, "seconds": 0.0}
+_TRIM_FLOOR = _HEAP_TRIM_FLOOR
+_MIN_COMMAND_S = _HEAP_MIN_COMMAND_S
+_heap = _HeapResources()
 
 
 def _resident_bytes():
@@ -88,11 +68,7 @@ def _resident_bytes():
         Bytes, from ``/proc/self/statm``; 0 where procfs cannot answer,
         which keeps every trim off.
     """
-    try:
-        with open("/proc/self/statm", "rb") as handle:
-            return int(handle.read().split()[1]) * _PAGE
-    except (OSError, IndexError, ValueError):
-        return 0
+    return _heap.resident_bytes()
 
 
 def resident_bytes():
@@ -104,21 +80,6 @@ def resident_bytes():
         Bytes; 0 where procfs cannot answer.
     """
     return _resident_bytes()
-
-
-def _trim():
-    """Run ``malloc_trim(0)`` through the engine's binding.
-
-    Returns
-    -------
-    bool
-        Whether the allocator returned anything.
-    """
-    global _TRIM
-    if _TRIM is None:
-        from davinci._core import trim_memory
-        _TRIM = trim_memory
-    return _TRIM()
 
 
 def release_freed_heap(floor=None):
@@ -135,22 +96,7 @@ def release_freed_heap(floor=None):
     int
         Resident bytes the trim handed back (0 when none was due).
     """
-    global _BASELINE
-    resident = _resident_bytes()
-    _BASELINE = min(_BASELINE, resident)
-    if resident - _BASELINE < (_TRIM_FLOOR if floor is None else floor):
-        return 0
-    started = perf_counter()
-    _trim()
-    elapsed = perf_counter() - started
-    _BASELINE = _resident_bytes()
-    released = max(0, resident - _BASELINE)
-    _STATS["trims"] += 1
-    _STATS["released"] += released
-    _STATS["seconds"] += elapsed
-    _LOG.debug("heap trim: %d MiB resident, %d MiB released in %.1f ms",
-               resident >> 20, released >> 20, elapsed * 1e3)
-    return released
+    return _heap.release(floor)
 
 
 def after_command(started):
@@ -166,9 +112,7 @@ def after_command(started):
     int
         Bytes handed back (0 for a short command or a small growth).
     """
-    if perf_counter() - started < _MIN_COMMAND_S:
-        return 0
-    return release_freed_heap()
+    return _heap.after_command(started)
 
 
 def trim_stats():
@@ -179,7 +123,7 @@ def trim_stats():
     dict
         ``trims`` (count), ``released`` (resident bytes) and ``seconds``.
     """
-    return dict(_STATS)
+    return _heap.stats()
 
 
 __all__ = ["after_command", "release_freed_heap", "resident_bytes",

@@ -288,7 +288,7 @@ def test_none_writes_the_bare_window(case, tmp_path):
 def test_a_deck_may_replace_the_block(case, tmp_path):
     got = case["a"].with_density(0.0, 0.25, **WINDOW)
     items = _saved(case, tmp_path, "own.lyrdb", got,
-                   notes=lambda row: [f"window {row}"])
+                   notes_format="window %(row)d")
     assert [v[1:] for v in items] == [[f"text: 'window {k}'"]
                                       for k in range(got.size)]
 

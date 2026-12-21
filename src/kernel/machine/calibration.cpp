@@ -453,8 +453,13 @@ CpuCalibration calibrate_cpu(int threads, std::int64_t bytes) try {
     std::string text,why;
     MachineProfile result;
     TaskWriter request;request.scalar(threads);request.scalar(bytes);
-    if(isolated_request(cpu_calibration_task,request.data,text,why,1u<<20,5000,
-                        static_cast<std::uint64_t>(bytes)) && from_json(text,result,why))
+    // The helper's ceiling holds its image and its OpenMP team's stacks besides the
+    // measurement's bytes (as the math router sizes its calibration helper): with the bytes
+    // alone, a 48-thread team outgrew it, libgomp ended the helper on every run ("Thread
+    // creation failed: Resource temporarily unavailable") and the calibration was skipped.
+    const std::uint64_t ceiling=static_cast<std::uint64_t>(bytes)+kHelperImageBytes+helper_team_bytes(threads);
+    if(isolated_request(cpu_calibration_task,request.data,text,why,1u<<20,5000,ceiling)
+       && from_json(text,result,why))
         return result.cpu_calibration;
     return {};
 } catch(...) {return {};}

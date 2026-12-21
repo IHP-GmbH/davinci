@@ -284,8 +284,8 @@ def _expression_operands(layer, expression, plan):
     mine, theirs = net_records(layer, other, plan.copy_props)
     if mine is None or (other is not None and theirs is None):
         return None
-    a = mine.merged(_key(layer))
-    b = (None, None) if other is None else theirs.merged(_key(other))
+    a = mine.merged(_key(layer), owned=True)
+    b = (None, None) if other is None else theirs.merged(_key(other), owned=True)
     return None if a is None or b is None else (a[0], b[0], a[1], b[1])
 
 
@@ -343,13 +343,13 @@ def _paired_local_records(layer, other):
 
     if layer._net is None or not can_flatten_natively(layer._layout):
         return None, None
-    columns = _kernel.port_p4_net_columns(layer)
-    partner = None if other is None else _kernel.port_p4_net_columns(other)
+    columns = _kernel.port_p4_net_columns(layer, owned=True, owners_only=True)
+    partner = None if other is None else _kernel.port_p4_net_columns(other, owned=True, owners_only=True)
     if columns is None or (other is not None and (partner is None or other._net is None)):
         return None, None
     frames = _kernel.port_p4_row_net_frames(
         host_plan(layer._layout), columns, layer._net, layer._net_frame,
-        partner, None if other is None else other._net)
+        partner, None if other is None else other._net, owned=True)
     if frames is None:
         return None, None
     return _local_net_record(layer, frames=frames), None if other is None else _local_net_record(other, frames=frames)
@@ -396,8 +396,8 @@ def _shared_local_scope(layer, other):
 
     if layer._net is None or not can_flatten_natively(layer._layout):
         return None
-    columns = _kernel.port_p4_net_columns(layer)
-    partner = None if other is None else _kernel.port_p4_net_columns(other)
+    columns = _kernel.port_p4_net_columns(layer, owned=True, owners_only=True)
+    partner = None if other is None else _kernel.port_p4_net_columns(other, owned=True, owners_only=True)
     if columns is None or (other is not None and (partner is None or other._net is None)):
         return None
     return _kernel.port_p4_local_scope(
@@ -430,7 +430,7 @@ def _local_net_record(layer, scope=None, frames=None):
     if layer._net is None or not can_flatten_natively(layer._layout):
         return None
     plan = host_plan(layer._layout)
-    columns = _kernel.port_p4_net_columns(layer)
+    columns = _kernel.port_p4_net_columns(layer, owned=True)
     if columns is None:
         return None
 
@@ -441,8 +441,8 @@ def _local_net_record(layer, scope=None, frames=None):
             plan, columns, layer._net,
             (layer._net_frame if frames is None else frames) if scope is None else None, _memory_box_bytes(),
             narrow=_width(layer._layout) == np.int32,
-            scope_cell=-1 if scope is None else scope[0], label_stride=0 if scope is None else scope[1])
-        record._merged = _kernel.port_p4_merge_net_rings(_key(layer), *projected)
+            scope_cell=-1 if scope is None else scope[0], label_stride=0 if scope is None else scope[1], owned=True)
+        record._merged = _kernel.port_p4_merge_net_rings(_key(layer), *projected, owned=True)
     except (ValueError, ArithmeticError, OverflowError, RuntimeError, MemoryError):
         record._merged = False
     return record
@@ -483,29 +483,34 @@ def _two_bound_expression(layer, expression, below, start):
     both = name in ("width", "notch", "space", "isolated")
     rows = _kernel.port_p4_expression(
         mine, theirs, plan, below, start,
-        expression.bounds.mode_or, both, mine_nets, their_nets)
+        expression.bounds.mode_or, both, mine_nets, their_nets, owned=True)
     count_route(name)
     return _comparison_edges(layer, rows)
 
 
 def _comparison_edges(layer, rows):
-    """Retain the comparison body's report owner on native edge columns.
+    """The comparison's edges as their own flat edge owner, in the receiver's coordinate width.
 
     Returns
     -------
     Layer
-        Generated edges carrying the receiver's report attribution.
+        Generated edges attributed to the top cell.
+
+    Notes
+    -----
+    THE EDGES ARE IN THE TOP CELL'S FRAME, so the report attributes them to the
+    top cell, as every flat-generated edge and pair is. Borrowing the receiver's
+    report owner (its row zero) put every edge of a hierarchical receiver under
+    the cell of that row while keeping the top frame's coordinates: a reader
+    that flattens the report placed each edge once per placement of that cell
+    (GF180 EF.02, ``plfuse.drc(width != 0.18.um)``: 774 markers against the
+    reference's 434). The receiver's coordinate width is kept.
     """
-    from davinci.arrays import EdgeArray
     from davinci.layer import Layer
 
-    # The preserved comparison body assigns its generated intervals to row
-    # zero of the receiver. A new self-owned flat edge set loses that report
-    # owner on deep inputs, changing the report's cell despite equal geometry.
-    ids = _kernel.facade_sequence(rows.shape[0], "int64")
-    columns = (_kernel.facade_column(rows[:, col], layer.coord_dtype)
-               for col in range(4))  # loop-ok: endpoint columns
-    return Layer.from_edge_array(layer, EdgeArray(ids, *columns))
+    out = Layer.from_edge_array(layer, rows.edge_array(layer.coord_dtype, True))
+    out._edge_owner_id = out.lay_id
+    return out
 
 
 def _edge_bound_expression(layer, expression, plan, below, start):
@@ -533,7 +538,7 @@ def _edge_bound_expression(layer, expression, plan, below, start):
     # the input order.
     rows = _kernel.port_p4_edge_expression(
         mine, theirs, plan, below, start,
-        expression.bounds.mode_or, expression.check in ("width", "notch", "space", "isolated"))
+        expression.bounds.mode_or, expression.check in ("width", "notch", "space", "isolated"), owned=True)
     count_route(expression.check)
     return _edge_layer(layer, rows)
 
@@ -564,10 +569,10 @@ def distance_edges(layer):
     try:
         rows = _kernel.port_p4_project_edges(
             host_plan(layer._layout), layer.edge_array, variants,
-            layer._index_ref, _memory_box_bytes())
+            layer._index_ref, _memory_box_bytes(), owned=True)
     except (ValueError, RuntimeError, OverflowError) as exc:
         raise NotImplementedError(str(exc)) from exc
-    return _kernel.Edges.from_rows(_key(layer), rows)
+    return rows.edges(_key(layer))
 
 
 class Mixin:
@@ -634,13 +639,14 @@ class Mixin:
         self._require_kind("edge_pair")
         lo, hi = _window(bounds, self._dbu())
         props = self._props
-        cols, sym, nets, selected = _kernel.port_p4_distance_filter(
+        array, nets, selected = _kernel.port_p4_distance_filter(
             self.edge_pair_array, lo, hi, negate, self._net,
-            None if props is None else props._cols)
-        array = EdgePairArray(*(cols[c] for c in range(8)), symmetric=sym)  # loop-ok: eight columns
-        result = Layer.from_edge_pairs(self, array)
+            _kernel.port_p4_filter_properties(props), owned=True)
+        result = Layer.from_edge_pairs(self, EdgePairArray._from_native(array))
         result._net, result._net_frame = nets, self._net_frame
-        if props is not None:
+        if isinstance(selected, Props):
+            result._props = selected
+        elif props is not None:
             result._props = Props(result.size)
             for name, column in selected.items():  # loop-ok: property columns
                 result._props.put(name, column)

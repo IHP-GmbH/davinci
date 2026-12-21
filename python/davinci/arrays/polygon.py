@@ -23,10 +23,13 @@ vertices it has, and whether every edge of it is axis-aligned.
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import (ReadColumnSlot, _polygon_bind, _polygon_consume, _polygon_defer,
+                             _polygon_fact, _polygon_install, _polygon_repr,
+                             _polygon_set, _StorageTable, _storage_columns, _storage_length)
 
 
-class PolygonArray:
+@_storage_columns("polygon", "cell_trans_id", "vertex_count", "_ortho", "_ring")
+class PolygonArray(_StorageTable):
     """Polygons, as columns. One row per polygon.
 
     The geometry itself is NOT here: a polygon layer holds one ragged
@@ -44,7 +47,13 @@ class PolygonArray:
     vertices it no longer owns.
     """
 
-    __slots__ = ("cell_trans_id", "vertex_count", "_ortho", "_ring",
+    cell_trans_id = ReadColumnSlot("_buffer_cell_trans_id")
+    vertex_count = ReadColumnSlot("_buffer_vertex_count")
+
+    _ortho = ReadColumnSlot("_buffer_ortho")
+    _ring = ReadColumnSlot("_buffer_ring")
+
+    __slots__ = ("_buffer_cell_trans_id", "_buffer_vertex_count", "_buffer_ortho", "_buffer_ring",
                  "_facts")
 
     def __init__(self, cell_trans_id, vertex_count, ortho=None, ring=None):
@@ -76,11 +85,7 @@ class PolygonArray:
             available so that whatever wants it later does not have to
             re-derive it with a second vertex pass.
         """
-        self.cell_trans_id = native_column(cell_trans_id)
-        self.vertex_count = native_column(vertex_count)
-        self._ortho = native_column(ortho)
-        self._ring = native_column(ring)
-        self._facts = None
+        _polygon_bind(self, cell_trans_id, vertex_count, ortho, ring)
 
     def defer_facts(self, compute) -> None:
         """Derive ``ortho`` and ``ring`` when one of them is first read.
@@ -90,7 +95,7 @@ class PolygonArray:
         compute : callable
             No arguments; returns ``(ortho, ring)``.
         """
-        self._facts = compute
+        _polygon_defer(self, compute)
 
     def _settle(self) -> None:
         """Run a deferred derivation, once.
@@ -99,15 +104,11 @@ class PolygonArray:
         -----
         A column set by hand before the first read stays as it was set.
         """
-        compute = self._facts
+        compute = _polygon_consume(self)
         if compute is None:
             return
-        self._facts = None
         ortho, ring = compute()
-        if self._ortho is None:
-            self._ortho = native_column(ortho)
-        if self._ring is None:
-            self._ring = native_column(ring)
+        _polygon_install(self, ortho, ring)
 
     @property
     def ortho(self):
@@ -118,8 +119,7 @@ class PolygonArray:
         numpy.ndarray or None
             bool per polygon, derived on first read.
         """
-        self._settle()
-        return self._ortho
+        return _polygon_fact(self, False)
 
     @ortho.setter
     def ortho(self, value) -> None:
@@ -130,7 +130,7 @@ class PolygonArray:
         value : numpy.ndarray or None
             bool per polygon.
         """
-        self._ortho = native_column(value)
+        _polygon_set(self, False, value)
 
     @property
     def ring(self):
@@ -141,8 +141,7 @@ class PolygonArray:
         numpy.ndarray or None
             bool per polygon, derived on first read.
         """
-        self._settle()
-        return self._ring
+        return _polygon_fact(self, True)
 
     @ring.setter
     def ring(self, value) -> None:
@@ -153,7 +152,7 @@ class PolygonArray:
         value : numpy.ndarray or None
             bool per polygon.
         """
-        self._ring = native_column(value)
+        _polygon_set(self, True, value)
 
     @property
     def size(self) -> int:
@@ -164,7 +163,7 @@ class PolygonArray:
         int
             Rows in the array.
         """
-        return int(self.vertex_count.shape[0])
+        return _storage_length(self, "vertex_count")
 
     def __len__(self) -> int:
         """Row count.
@@ -185,10 +184,4 @@ class PolygonArray:
             The line.
         """
         # NEVER FORCES the deferred pass: a repr is not a consumer.
-        derived = ("pending" if self._facts is not None
-                   else "yes" if self._ortho is not None else "no")
-        from davinci._kernel import facade_reduce
-
-        rings = "-" if self._ring is None else str(facade_reduce(self._ring))
-        return (f"<PolygonArray polygons={self.size} "
-                f"derived={derived} with_holes={rings}>")
+        return _polygon_repr(self)

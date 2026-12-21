@@ -25,7 +25,6 @@ this process, the machine's and its cgroup's.
 from __future__ import annotations
 
 import logging
-import os
 
 __all__ = ["BUDGET_RESERVE", "host_free_bytes", "resolve_threads", "run_setup"]
 
@@ -72,12 +71,16 @@ def _setup_snapshot(threads):
     Returns
     -------
     dict
-        Device, pool, user ceilings and the machine's cores.
+        Device, pool, user ceilings and the machine's cores. The device is
+        ``"cpu"`` for a run that keeps every command on the host
+        (``settings.device = "cpu"`` or ``settings.gpu = "off"``), else
+        ``settings.device``: ``"auto"`` (the GPU where it is measured
+        faster) or ``"gpu"``.
     """
-    from davinci import _kernel
+    from davinci import _cppgpu, _kernel
     from davinci.settings import settings
 
-    device = "cpu" if settings.device == "auto" else settings.device
+    device = settings.device if _cppgpu.uses_device() else "cpu"
     return {"device": device, "threads": threads,
             "max_threads": settings.max_threads,
             "max_memory_gb": settings.max_memory_gb,
@@ -123,17 +126,6 @@ def host_free_bytes():
         allowance (``memory.max - memory.current``); the host's alone
         where there is no cgroup v2 box.
     """
-    free = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    try:
-        with open("/proc/self/cgroup") as fh:
-            path = fh.read().rsplit(":", 1)[-1].strip()
-        base = "/sys/fs/cgroup" + path
-        with open(base + "/memory.max") as fh:
-            ceiling = fh.read().strip()
-        if ceiling != "max":
-            with open(base + "/memory.current") as fh:
-                current = int(fh.read().strip())
-            free = min(free, max(0, int(ceiling) - current))
-    except OSError:
-        pass
-    return free
+    from davinci._kernel import _host_free_bytes
+
+    return _host_free_bytes()

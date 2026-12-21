@@ -43,9 +43,10 @@ def _held(columns, dtypes):
 
     from davinci.arrays.edge import is_engine_owned
 
-    held = all(column is None or (isinstance(column, np.ndarray) and column.ndim == 1  # loop-ok: columns
-                                  and column.flags.c_contiguous and column.dtype == dtype
-                                  and is_engine_owned(column))
+    held = all(column is None or (isinstance(column, _kernel._P3Column) and column.dtype == dtype)
+               or (isinstance(column, np.ndarray) and column.ndim == 1  # loop-ok: columns
+                   and column.flags.c_contiguous and column.dtype == dtype
+                   and is_engine_owned(column))
                for column, dtype in zip(columns, dtypes))
     STORED["held" if held else "copied"] += 1
     return held
@@ -102,7 +103,7 @@ def _distance(layer, value, name, signed=False):
     return answer
 
 
-def _stored_columns(layer):
+def _stored_columns(layer, *, native=False):
     """Read structural rows in their own frames without changing vertex order.
 
     Returns
@@ -113,6 +114,9 @@ def _stored_columns(layer):
     layer._require_kind("polygon")
     # Access the actual row owner, including a lazy merged view. Its source
     # can have different rows, coordinate width and registry attribution.
+    if native:
+        from davinci._port_p3_cmds import _flat_area_columns
+        return _flat_area_columns(layer)[:3]
     return layer._host_row_vertices()[:3]
 
 
@@ -152,7 +156,7 @@ def _ring_columns(layer, merged=False, split=False):
         x, y, sizes, _clockwise, _cells = _flat_rows(layer._source)
         return x, y, sizes
     if split and _raw(layer):
-        return _kernel.port_p1_rings(_ring_columns(layer), 8, width=_width(layer))
+        return _kernel.port_p1_rings(_ring_columns(layer), 8, width=_width(layer), _native=True)
     region = _region(layer, merged=merged and not _raw(layer))
     return region.hull_and_hole_rings() if split else region.rings()
 
@@ -165,14 +169,17 @@ def _edge_columns(layer):
     tuple
         Provenance and four endpoint columns.
     """
+    from davinci.arrays import EdgeArray
+
     layer._require_kind("edge")
     base = layer._refbase()
     if base is not None and base.lay_type == "polygon":
-        cols = _kernel.port_p1_rings((base.x, base.y, base.sizes), 7, width=_width(layer))
-        return _kernel.port_p1_select(cols, layer.index_ref, _width(layer), 1)
+        cols = _kernel.port_p1_rings((base.x, base.y, base.sizes), 7, width=_width(layer), _native=True)
+        return _kernel.port_p1_select(cols, layer.index_ref, _width(layer), 1, _native=True)
     array = layer.edge_array if base is None else base.edge_array
-    cols = (array.poly_id, array.x1, array.y1, array.x2, array.y2)
-    return cols if base is None else _kernel.port_p1_select(cols, layer.index_ref, _width(layer), 1)
+    field = getattr if type(array) is EdgeArray and array._native_edges is not None else _kernel._p1_field
+    cols = tuple(field(array, name) for name in EdgeArray.__slots__)  # loop-ok: five edge columns
+    return cols if base is None else _kernel.port_p1_select(cols, layer.index_ref, _width(layer), 1, _native=True)
 
 
 def _edge_variants(layer, columns):
@@ -189,10 +196,10 @@ def _edge_variants(layer, columns):
         return None
     base = layer._refbase()
     if base is not None and base.lay_type == "polygon":
-        return _kernel.port_p1_select((base.polygon_array.cell_trans_id,), columns[0], 33)[0]
+        return _kernel.port_p1_select((base.polygon_array.cell_trans_id,), columns[0], 33, _native=True)[0]
     if base is not None:
-        return _kernel.port_p1_select((base.edge_variants,), layer.index_ref, 33)[0]
-    return _kernel.port_p1_store_columns((layer._edge_variants,), width=33)[0]
+        return _kernel.port_p1_select((base.edge_variants,), layer.index_ref, 33, _native=True)[0]
+    return _kernel.port_p1_store_columns((layer._edge_variants,), width=33, _native=True)[0]
 
 
 def _edge_input(layer):
@@ -233,14 +240,14 @@ def _deep_corners(layer, angles):
     x, y, sizes, offsets = layer._host_row_vertices()
     try:
         x, y, sizes, frame = _kernel.regular_frame_operand(
-            plan, x, y, offsets[:-1], sizes, layer.polygon_array.cell_trans_id, 2)
+            plan, x, y, offsets[:-1], sizes, layer.polygon_array.cell_trans_id, 2, _native=True)
     except (ValueError, RuntimeError, OverflowError):
         return None
     from davinci.cpproute import _key
 
     try:
         mx, my, ms, variants = _kernel.port_p1_corner_frames(
-            _key(layer), (x, y, sizes), frame, plan["ident"], angles, _width(layer))
+            _key(layer), (x, y, sizes), frame, plan["ident"], angles, _width(layer), _native=True)
     except OverflowError:
         return None
     answer = from_rings(layer, mx, my, ms, variants=variants, copy=False)
@@ -298,7 +305,7 @@ def _local_generator(layer, name, op, args=(), values=(), edge=False):
     variants = flatness.host_variant_per_row(source)
     if variants is None:
         return None
-    got = _kernel.port_p1_rings(source._host_row_vertices()[:3], op, args, values, _width(source))
+    got = _kernel.port_p1_rings(_stored_columns(source, native=True), op, args, values, _width(source), _native=True)
     return _answer(source, name, got, edge=edge, variants=variants)
 
 
@@ -372,11 +379,11 @@ def _deep_generator(layer, name, op, args=()):
         return None
     try:
         x, y, sizes, frames = _kernel.regular_frame_operand(
-            plan, x, y, offsets[:-1], sizes, variants, 0)
+            plan, x, y, offsets[:-1], sizes, variants, 0, _native=True)
     except (ValueError, RuntimeError, OverflowError):
         return None
     x, y, sizes, variants = _kernel.port_p1_generator_frames(
-        _key(source), (x, y, sizes), frames, plan["ident"], op, args, _width(source))
+        _key(source), (x, y, sizes), frames, plan["ident"], op, args, _width(source), _native=True)
     return _answer(source, name, (x, y, sizes), clean=True, variants=variants)
 
 
@@ -641,13 +648,13 @@ def cell_frame_edges(layer):
     # units there: a magnified plan keeps the placed images' edges.
     if not _kernel.port_p1_unmagnified(host_plan(source._layout)["ct_mag"]):
         return None
-    rings = source._host_row_vertices()[:3]
+    rings = _stored_columns(source, native=True)
     if not _kernel.port_p1_simple_rings(rings):
         return None
     from davinci.layer import mark_edges_merged
 
-    got = _kernel.port_p1_rings(rings, 9, width=_width(source))
-    edge_variants = _kernel.port_p1_select((variants,), got[0], 33)[0]
+    got = _kernel.port_p1_rings(rings, 9, width=_width(source), _native=True)
+    edge_variants = _kernel.port_p1_select((variants,), got[0], 33, _native=True)[0]
     # Edges of rows that share no point with each other, each ring tidied:
     # nothing joins, nothing cancels -- merged edges as they are.
     return mark_edges_merged(_answer(source, "to_edges", got, edge=True, variants=edge_variants))
@@ -678,7 +685,7 @@ def _cell_frame_extents(layer, name, values, dots):
         plan = host_plan(source._layout)
         if not _kernel.port_p1_unmagnified(plan["ct_mag"]) and _kernel.port_p1_quarter_turns(plan["ct_angle"]):
             return None
-    got = _kernel.port_p1_rings(source._host_row_vertices()[:3], 1, values, width=_width(source))
+    got = _kernel.port_p1_rings(_stored_columns(source, native=True), 1, values, width=_width(source), _native=True)
     return _answer(source, name, got, edge=dots, clean=name == "extents", variants=variants)
 
 
@@ -730,10 +737,10 @@ def from_rings(source, x, y, sizes, variants=None, *, copy=True):
     if source._layout is None:
         raise NotImplementedError("generated layers register at birth, but the source has no layout registry")
     if copy and not _held((x, y, sizes), (x.dtype, x.dtype, "int64")):
-        x, y, sizes = _kernel.port_p1_rings((x, y, sizes), width=_width(source))
-    _offsets, zeros, counts = _kernel.port_p1_metadata(sizes)
+        x, y, sizes = _kernel.port_p1_rings((x, y, sizes), width=_width(source), _native=True)
+    _offsets, zeros, counts = _kernel.port_p1_metadata(sizes, _native=True)
     if variants is not None:
-        variants = _kernel.port_p1_store_columns((variants,), width=33)[0]
+        variants = _kernel.port_p1_store_columns((variants,), width=33, _native=True)[0]
     columns = PolygonArray(zeros if variants is None else variants, counts)
     answer = Layer.from_vertices(source.layer, source.datatype, x, y, sizes,
                                  polygon_array=columns, copy=False)
@@ -789,13 +796,23 @@ class Mixin:
         Layer
             Edges with pair row provenance.
         """
+        from davinci.arrays import EdgePairArray
+        from davinci.cpproute import count_route
+        from davinci.layer import Layer
+
         self._require_kind("edge_pair")
         base = self._refbase()
         arr = self.edge_pair_array if base is None else base.edge_pair_array
         rows = None if base is None else self.index_ref
-        cols = (arr.a_x1, arr.a_y1, arr.a_x2, arr.a_y2,
-                arr.b_x1, arr.b_y1, arr.b_x2, arr.b_y2, arr.symmetric)
-        got = _kernel.port_p1_pairs(cols, rows, side, _width(self))
+        owner = _kernel._p8_packed_pair_owner(arr)
+        if owner is not None and _width(self) == owner.dtype.itemsize * 8:
+            edges = _kernel._p8_packed_pair_edges(owner, rows, side, gather=rows is not None)
+            answer = Layer.from_edge_array(self, edges)
+            count_route(name)
+            return answer
+        field = getattr if type(arr) is EdgePairArray and arr._native_pairs is not None else _kernel._p1_field
+        cols = tuple(field(arr, key) for key in EdgePairArray.__slots__)  # loop-ok: nine pair columns
+        got = _kernel.port_p1_pairs(cols, rows, side, _width(self), _native=True)
         return _answer(self, name, got, edge=True)
 
     def _p1_extend(self, name, offsets, named):
@@ -820,7 +837,7 @@ class Mixin:
         values = [_distance(self, given.get(n, 0), "extended") for n in names]  # loop-ok: scalar arguments
         receiver = _framed_receiver(self) if values[0] != values[1] else self
         columns, variants = _edge_input(receiver)
-        got = _kernel.port_p1_edges(columns, 2, values, width=_width(receiver))
+        got = _kernel.port_p1_edges(columns, 2, values, width=_width(receiver), _native=True)
         return _answer(receiver, name, got, variants=variants)
 
     def _p1_extents(self, name, args=(), refs=False):
@@ -856,10 +873,10 @@ class Mixin:
                 columns, variants = _edge_input(operand)
             else:
                 columns = _edge_columns(operand)
-            got = _kernel.port_p1_edges(columns, 1, values, width=_width(operand))
+            got = _kernel.port_p1_edges(columns, 1, values, width=_width(operand), _native=True)
         else:
             got = _kernel.port_p1_rings(_ring_columns(operand, merged=name == "extents"),
-                                        1, values, width=_width(operand))
+                                        1, values, width=_width(operand), _native=True)
         return _answer(operand, name, got, edge=dots, clean=name == "extents", variants=variants)
 
     def _p1_segments(self, name, length, fraction, anchor):
@@ -876,7 +893,7 @@ class Mixin:
         args = (_distance(self, length, name), frac.numerator, frac.denominator, anchor)
         receiver = _framed_receiver(self) if anchor else self
         columns, variants = _edge_input(receiver)
-        got = _kernel.port_p1_edges(columns, 4, args, width=_width(receiver))
+        got = _kernel.port_p1_edges(columns, 4, args, width=_width(receiver), _native=True)
         return _answer(receiver, name, got, edge=True, variants=variants)
 
     def _p1_transform(self, name, rotation=0.0, magnification=1.0, mirror=False, dx=0, dy=0):
@@ -904,7 +921,7 @@ class Mixin:
         edge = _kind(self) == "edge"
         columns = _edge_columns(self) if edge else _ring_columns(self)
         kernel = _kernel.port_p1_edges if edge else _kernel.port_p1_rings
-        got = kernel(columns, 3, args, values, width=_width(self))
+        got = kernel(columns, 3, args, values, width=_width(self), _native=True)
         return _answer(self, name, got, edge=edge)
 
     def _p1_snap(self, name, grids):
@@ -924,7 +941,7 @@ class Mixin:
         answer = _local_generator(operand, name, 4, args)
         if answer is not None:
             return answer
-        got = _kernel.port_p1_rings(_ring_columns(operand), 4, args, width=_width(operand))
+        got = _kernel.port_p1_rings(_ring_columns(operand), 4, args, width=_width(operand), _native=True)
         return _answer(operand, name, got)
 
     def corners(self, *bounds):
@@ -953,7 +970,7 @@ class Mixin:
 
             source, rings, frames, identities = framed
             mx, my, ms, variants = _kernel.port_p1_corner_frames(
-                _key(source), rings, frames, identities, angles, _width(source))
+                _key(source), rings, frames, identities, angles, _width(source), _native=True)
             answer = from_rings(source, mx, my, ms, variants=variants, copy=False)
             from davinci.cpproute import count_route
 
@@ -967,7 +984,7 @@ class Mixin:
                 count_route("corners")
                 return answer
         got = _kernel.port_p1_rings(_ring_columns(self, merged=True, split=True),
-                                    2, values=angles, width=_width(self))
+                                    2, values=angles, width=_width(self), _native=True)
         from davinci.cpproute import _key
 
         from davinci._cppops import _raw
@@ -1019,7 +1036,7 @@ class Mixin:
 
         from operator import index as integer_index
 
-        cols = _kernel.port_p1_gather(_stored_columns(self), (integer_index(index),), _width(self))
+        cols = _kernel.port_p1_gather(_stored_columns(self, native=True), (integer_index(index),), _width(self), _native=True)
         got = _kernel.port_p1_vertices(cols)
         count_route("vertices_of")
         return got
@@ -1264,7 +1281,7 @@ class Mixin:
 
             source, rings, frames, identities = framed
             x, y, sizes, variants = _kernel.port_p1_generator_frames(
-                _key(source), rings, frames, identities, 5, args, _width(source))
+                _key(source), rings, frames, identities, 5, args, _width(source), _native=True)
             return _answer(source, "rounded_corners", (x, y, sizes), clean=True, variants=variants)
         return self._cpp_answer("rounded_corners", _kernel.port_p1_curved(_region(self), 5, args))
 
@@ -1279,10 +1296,13 @@ def store_edges(array):
     """
     from davinci.arrays import EdgeArray
 
-    columns = (array.poly_id, array.x1, array.y1, array.x2, array.y2)
-    if _held(columns, ("int64",) + (array.x1.dtype,) * 4):
+    if type(array) is EdgeArray and array._native_edges is not None:
+        STORED["held"] += 1
         return array
-    got = _kernel.port_p1_edges(columns, width=_column_width(array.x1))
+    columns = tuple(_kernel._p1_field(array, name) for name in EdgeArray.__slots__)  # loop-ok: five fields
+    if _held(columns, ("int64",) + (_kernel._p1_field(array, "x1").dtype,) * 4):
+        return array
+    got = _kernel.port_p1_edges(columns, width=_column_width(_kernel._p1_field(array, "x1")), _native=True)
     return EdgeArray(*got)
 
 
@@ -1298,11 +1318,13 @@ def store_pairs(array):
 
     if isinstance(array, _kernel.PairRows):
         return array
-    columns = (array.a_x1, array.a_y1, array.a_x2, array.a_y2,
-               array.b_x1, array.b_y1, array.b_x2, array.b_y2, array.symmetric)
-    if _held(columns, (array.a_x1.dtype,) * 8 + ("bool",)):
+    if type(array) is EdgePairArray and array._native_pairs is not None:
+        STORED["held"] += 1
         return array
-    got = _kernel.port_p1_store_pairs(columns, width=_column_width(array.a_x1))
+    columns = tuple(_kernel._p1_field(array, name) for name in EdgePairArray.__slots__)  # loop-ok: nine fields
+    if _held(columns, (_kernel._p1_field(array, "a_x1").dtype,) * 8 + ("bool",)):
+        return array
+    got = _kernel.port_p1_store_pairs(columns, width=_column_width(_kernel._p1_field(array, "a_x1")), _native=True)
     return EdgePairArray(*got)
 
 
@@ -1332,11 +1354,13 @@ def store_polygon(array):
 
     if array is None:
         return None
-    if _held((array.cell_trans_id, array.vertex_count, array._ortho, array._ring),
-             ("uint32", "uint32", "bool", "bool")):
+    field = _kernel._p1_field
+    fields = tuple(field(array, name) for name in ("cell_trans_id", "vertex_count", "_ortho", "_ring"))  # loop-ok: four fields
+    if _held(fields, ("uint32", "uint32", "bool", "bool")):
         return array
     variants, counts = _kernel.port_p1_store_columns(
-        (array.cell_trans_id, array.vertex_count), width=33)
-    ortho = None if array._ortho is None else _kernel.port_p1_store_columns((array._ortho,), width=8)[0]
-    ring = None if array._ring is None else _kernel.port_p1_store_columns((array._ring,), width=8)[0]
-    return PolygonArray(variants, counts, ortho, ring)
+        (field(array, "cell_trans_id"), field(array, "vertex_count")), width=33, _native=True)
+    flags = tuple(None if field(array, key) is None else
+                  _kernel.port_p1_store_columns((field(array, key),), width=8, _native=True)[0]
+                  for key in ("_ortho", "_ring"))  # loop-ok: two optional columns
+    return PolygonArray(variants, counts, *flags)

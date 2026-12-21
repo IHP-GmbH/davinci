@@ -18,6 +18,9 @@
 #include "port/p3/expression.hpp"
 #include "port/p3/filters.hpp"
 #include "port/expression_columns.hpp"
+#include "port/geom/geometry_columns.hpp"
+#include "port/p8/payload_columns.hpp"
+#include "bridge/distance.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -28,6 +31,64 @@
 #include <variant>
 
 namespace davinci::port::p3 {
+void ExpressionProperties::prepare(const p8::NumericProps& store) {
+    names.resize(store.numbers.size());
+    types.assign(names.size(), 2);
+}
+
+void ExpressionProperties::bind(const p8::NumericProps& store, size_t slot, std::string name) {
+    if (slot >= names.size()) throw std::invalid_argument("property column length differs");
+    names[slot] = std::move(name);
+    types[slot] = store.textual(slot);
+}
+
+std::string ExpressionProperties::bind_native(const p8::NumericProps& store) {
+    prepare(store);
+    // Position order also determines which surrogate name fails strict encoding first.
+    for (auto& [name, slot] : store.ordered_items()) bind(store, slot, std::move(name));
+    const size_t invalid = p8::next_invalid_text(names, 0);
+    return invalid < names.size() ? names[invalid] : std::string{};
+}
+
+std::vector<int64_t> ExpressionProperties::evaluate(api::PolygonSet& region,
+        const std::vector<ExprNode>& code, int root, double dbu,
+        const p8::NumericProps& store, size_t original_rows) {
+    store.check_borrowed_columns(types, original_rows);
+    return expression(region, code, root, dbu, names, store.numbers, store.text, types, store.present);
+}
+
+void PayloadMap::locate(api::PolygonSet& source, api::PolygonSet& merged, bool nets) {
+    groups = payload_groups(source);
+    bridge::RingStream stream;
+    bridge::rings_from_polygon_set(source, stream);
+    labels = bridge::polygon_labels_from_rings(merged, stream.x.data(), stream.y.data(),
+        stream.sizes.data(), stream.sizes.size(), stream.x.size(), groups.data());
+    if (nets) net_rows = p8::first_contributors(groups, labels);
+}
+
+void PayloadMap::properties(const p8::NumericProps& source, int64_t count, p8::NumericProps& result) const {
+    p8::NumericProps joined;
+    joined.reset(count);
+    source.validate_groups(groups.data(), groups.size(), count);
+    source.group_max(groups.data(), groups.size(), count, joined);
+    const p8::Column selected{labels.data(), static_cast<int64_t>(labels.size()), sizeof(int64_t), p8::I64};
+    joined.gather(selected, false, result);
+}
+
+int64_t implicit_size(InputColumn& starts, InputColumn& sizes) {
+    if (starts.rows.size() < sizes.rows.size())
+        throw std::invalid_argument("implicit edge windows differ in length");
+    return geom::implicit_count(sizes.words(), sizes.rows.size());
+}
+
+std::vector<int64_t> implicit_rows(InputColumn& starts, InputColumn& sizes, InputColumn& selected) {
+    std::vector<int64_t> out(selected.rows.size());
+    if (!out.empty())
+        geom::implicit_positions(starts.words(), starts.rows.size(), sizes.words(), sizes.rows.size(),
+                                 selected.words(), out.size(), out.data());
+    return out;
+}
+
 namespace {
 using Value = std::variant<double, std::string>;
 using NodeColumn = expression_columns::NodeColumn<Value>;
@@ -94,6 +155,9 @@ struct Columns {
             return;
         }
         const auto p = at->second;
+        if (is_string.at(p) ? strings.at(p).size() < n || present.at(p).size() < n :
+                              values.at(p).size() < n)
+            throw std::invalid_argument("property column length differs");
         expression_columns::node_pass(out, n, false, [&](size_t r) -> Value {
             if (!is_string[p]) return values[p][r];
             if (!present[p][r]) return std::numeric_limits<double>::quiet_NaN();
@@ -195,7 +259,8 @@ struct NumberColumns {
             expression_columns::node_pass(out, n, true, [](size_t) { return std::numeric_limits<double>::quiet_NaN(); });
             return;
         }
-        const auto& column = values[at->second];
+        const auto& column = values.at(at->second);
+        if (column.size() < n) throw std::invalid_argument("property column length differs");
         expression_columns::node_pass(out, n, false, [&](size_t r) { return column[r]; });
     }
     void evaluate(int index) {

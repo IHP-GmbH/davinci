@@ -249,15 +249,31 @@ inline bool isolated_request_address(void* entry, bool with_input, const std::st
         std::to_string(timeout_ms)+":"+std::to_string((with_input ? 1 : 0) | (loads_device_driver ? 2 : 0));
     std::vector<std::string> environment;
     std::string preload;
+    std::string tunables;
     for(char** e=::environ;*e;++e) {
         if(std::strncmp(*e,"DAVINCI_MACHINE_TASK=",21)==0) continue;
         if(std::strncmp(*e,"LD_PRELOAD=",11)==0) {preload=std::string(*e+11);continue;}
         if(!loads_device_driver && std::strncmp(*e,"OMP_STACKSIZE=",14)==0) continue;
+        if(!loads_device_driver && std::strncmp(*e,"MALLOC_ARENA_MAX=",17)==0) continue;
+        if(!loads_device_driver && std::strncmp(*e,"GLIBC_TUNABLES=",15)==0) {tunables=std::string(*e+15);continue;}
         environment.emplace_back(*e);
     }
     // Bounded OpenMP stacks inside the ceiling (see kHelperThreadStackBytes); driver helpers
     // have no ceiling and keep the caller's setting.
     if(!loads_device_driver) environment.push_back("OMP_STACKSIZE="+std::to_string(kHelperThreadStackBytes>>10)+"K");
+    // ONE MALLOC ARENA: glibc gives every thread that allocates an arena of its own and
+    // reserves 64 MiB of address space for each (HEAP_MAX_SIZE), which the ceiling counts
+    // although no page of it is touched. The CPU calibration's OpenMP team -- one thread per
+    // CPU -- then ran out of the 512 MiB ceiling on a 48-CPU host at the eighth thread, and
+    // libgomp ended the helper ("Thread creation failed: Resource temporarily unavailable")
+    // on every run, so the calibration answered its fallback. The threads share the main
+    // arena instead; what they allocate is the same. Both spellings, for every glibc.
+    if(!loads_device_driver) {
+        environment.push_back("MALLOC_ARENA_MAX=1");
+        environment.push_back("GLIBC_TUNABLES="+(tunables.empty() ? std::string() : tunables+":")+"glibc.malloc.arena_max=1");
+    } else if(!tunables.empty()) {
+        environment.push_back("GLIBC_TUNABLES="+tunables);
+    }
     if(image_stat.st_dev!=executable_stat.st_dev || image_stat.st_ino!=executable_stat.st_ino) {
         if(std::strpbrk(image.dli_fname," :\t\n")) {
             why="helper image path cannot be preloaded";return false;

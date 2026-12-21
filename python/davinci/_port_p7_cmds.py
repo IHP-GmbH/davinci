@@ -124,8 +124,9 @@ def variant_matrix(columns, n_cells):
     """
     from davinci._core import linear_entries
 
-    info = _kernel.p7_variants(columns, n_cells)
-    a, b, c, d = linear_entries(info["angle"], info["mag"], info["mirror"])
+    pins = _kernel.p7_variants(columns, n_cells, _native=True)
+    a, b, c, d = linear_entries(pins["angle"], pins["mag"], pins["mirror"])
+    info = {key: value.export() for key, value in pins.items()}
     matrix = {"a": a, "b": b, "c": c, "d": d, "nvid": info["nvid"],
               "ortho": info["exact"], "q": info["q"], "m": info["m"]}
     return info, matrix

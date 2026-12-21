@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <vector>
 #include "hier/merge_audit.hpp"
+#include "../core/hierarchy/owner_view.hpp"
 
 namespace davinci::port::p7 {
 using i64 = std::int64_t;
@@ -31,7 +32,7 @@ struct Split {
 // No placement expansion: all decisions are over the audit's stored rows.
 class Rows {
 public:
-    Rows(const hier::MergeAudit& audit, const i64* cells, i64 n);
+    Rows(std::shared_ptr<const hier::MergeAudit> audit, const i64* cells, i64 n);
     std::vector<i64> clean(bool dirty) const;
     std::vector<i64> present(const i64* rows, i64 n) const;
     std::vector<u8> mask(const i64* rows, i64 n) const;
@@ -46,12 +47,13 @@ public:
     Split decide(const i64* rows, i64 n, const u8* bits, i64 nb,
                  int mode, bool negate, double share) const;
     std::vector<u8> join_flags(const i64* rows, i64 n, const u8* states, i64 pieces) const;
+    std::vector<u8> join_flags(const i64* rows, i64 n, const std::vector<const u8*>& columns) const;
     bool lengths_kept(const i64* rows, i64 n, bool has_lo, i64 lo,
                       bool has_hi, i64 hi, bool exact, bool negate) const;
     std::vector<i64> shrink_survivors(const i64* rows, i64 n, i64 dx, i64 dy) const;
     i64 max_span(const i64* rows, i64 n) const;
 private:
-    const hier::MergeAudit& audit_;
+    std::shared_ptr<const hier::MergeAudit> audit_;
     std::vector<i64> cells_;
     void check(const i64* rows, i64 n) const;
     void close(const i64* rows, i64 n, std::vector<u8>& flags) const;
@@ -61,11 +63,15 @@ std::vector<i64> ring_boxes(const i64* x, const i64* y, i64 nv,
 std::vector<i64> cover_boxes(const i64* x, const i64* y, i64 nv,
                              const i64* sizes, i64 n);
 std::vector<i64> box_rings(const i64* boxes, i64 n);
+using SpanPair = std::pair<hierarchy::TypedSpan, hierarchy::TypedSpan>;
+SpanPair halves(std::vector<i64>& packed);
+SpanPair halves(std::vector<u8>& packed);
 struct Tiles { std::vector<i64> offsets, ids; };
 Tiles boxes_by_tile(const i64* boxes, i64 n, const i64* xs, i64 nx,
                     const i64* ys, i64 ny, i64 halo);
 std::vector<i64> reached_cells(const i64* boxes, i64 n, const i64* tile,
                                i64 halo, i64 grow, i64 cell_halos, i64 grid_side);
+std::vector<std::int32_t> narrow(const i64* values, i64 n);
 std::vector<std::int32_t> narrow(const std::vector<i64>& values);
 // Narrowings since load long enough for a thread team (131,072 values on), whatever threads -- tests.
 int64_t narrow_teams();
@@ -76,7 +82,7 @@ i64 row_count(const i64* mult, i64 nm, const i64* cells, i64 n);
 struct Rings { std::vector<i64> x, y, sizes, cell, owner; };
 Rings gather(const i64* x, const i64* y, i64 nv, const i64* starts,
              const i64* sizes, const i64* cells, const i64* owners, i64 nr,
-             const i64* rows, i64 n);
+             const i64* rows, i64 n, std::vector<i64>* offsets = nullptr);
 std::vector<u8> window_mask(const i64* values, i64 n, bool has_lo, i64 lo,
                              bool has_hi, i64 hi, bool exact, bool negate);
 bool all_equal(const i64* values, i64 n, i64 value);

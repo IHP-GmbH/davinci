@@ -128,8 +128,8 @@ def ratio(layer, name, bounds, negate, which):
         _refuse(name, "unsupported ratio window", layer)
         return CppLayer._cpp_ratio(layer, name, bounds, negate, which)
     lo, hi, empty, whole = window
-    selected = np.asarray(_kernel.port_p3_audited_ratio(
-        layer._haudit.impl, layer._hier_rows(), which == "area", lo, hi, empty, whole, negate))
+    selected = _kernel.port_p3_audited_ratio(
+        layer._haudit.impl, layer._hier_rows(), which == "area", lo, hi, empty, whole, negate, _owned=True)
     if len(selected) and selected[0] == -1:
         _refuse(name, "a row at a bound", layer)
         return CppLayer._cpp_ratio(layer, name, bounds, negate, which)
@@ -173,13 +173,13 @@ def sizes(layer):
             or hier._HANDLE_SLOT.__get__(layer, CppLayer) is not None:
         return CppLayer.sizes.fget(layer)
     counts = layer._haudit.impl.polygon_vertex_counts(layer._hier_present())
-    if layer._hpart is not None:
-        counts = _kernel.p7_concat((counts, layer._hpart._cpp_region().rings()[2]))
-    if not _kernel.p7_all_equal(counts, int(counts[0]) if counts.size else 0):
+    other = None if layer._hpart is None else layer._hpart._cpp_region().rings()[2]
+    uniform = _kernel.selection_uniform_counts(counts, other, layer.size)
+    if uniform is None:
         _refuse("sizes", "mixed vertex counts require route row order", layer)
         return CppLayer.sizes.fget(layer)
     hier._ANSWERED["sizes"] += 1
-    return _kernel.facade_sequence(layer.size, value=int(counts[0]) if counts.size else 0)
+    return uniform
 
 
 def select(layer, rows):
@@ -193,8 +193,8 @@ def select(layer, rows):
     from davinci import _kernel
 
     if layer._hier_usable() and hier._PARTIAL[0] and layer._hjoin is None \
-            and isinstance(rows, (np.ndarray, list, tuple)):
-        checked = _kernel.port_p3_checked(layer.size, rows)
+            and isinstance(rows, (np.ndarray, list, tuple, _kernel._P3Column)):
+        checked = _kernel.port_p3_checked(layer.size, rows, _owned=True)
         if len(checked) == 0:
             hier._ANSWERED["select"] += 1
             return layer._hier_subset(checked, None)

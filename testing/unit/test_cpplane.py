@@ -76,6 +76,10 @@ VARIANTS = {
     "whole_edges": [True],
 }
 
+#: The lane is set up on a real device here, so a CPU run (--device=cpu) DESELECTS this module
+#: (conftest: the gpu marker) and never touches the card; unitsgpu-full (--device=gpu) runs it.
+pytestmark = pytest.mark.gpu
+
 
 @pytest.fixture(autouse=True)
 def _cpp_route():
@@ -613,7 +617,9 @@ def _configure_fresh(cache):
     import subprocess
     import sys
 
-    env = {**os.environ, "DAVINCI_OPENCL_CACHE": str(cache)}
+    # the OpenCL route: its program cache is what these tests read (the CUDA routes' kernels
+    # ship with the package and are never cached)
+    env = {**os.environ, "DAVINCI_OPENCL_CACHE": str(cache), "DAVINCI_GPU_ROUTE": "opencl"}
     done = subprocess.run([sys.executable, "-c", _CONFIGURE], capture_output=True, text=True,
                           timeout=HANG_GUARD_S, env=env, check=False)
     assert done.returncode == 0, f"the lane's set-up died ({done.returncode}): {done.stderr[-2000:]}"

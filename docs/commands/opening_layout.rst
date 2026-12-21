@@ -6,7 +6,7 @@ Opening a layout
 :class:`davinci.Layout` opens a GDSII or OASIS file, settles its top cell and
 hands out layers. This page is the command table for the layout object: what
 it answers about the design (the top cell, the database unit, the layers the
-file holds, the placed extent) and the two reads a deck makes --
+file holds, the extent) and the two reads a deck makes --
 :meth:`~davinci.Layout.read_layer` for geometry and
 :meth:`~davinci.Layout.read_labels` for text.
 
@@ -64,9 +64,12 @@ when a placement needs it.
      - The ``(layer, datatype)`` pairs the file actually holds, and the label
        ones. Both are **attributes**, no parentheses.
    * - :attr:`.extent <davinci.Layout.extent>`
-     - The placed bounding box of the whole design -- **a property**, returning
-       a :class:`~davinci.Box`. ``layout.extent.to_polygon_set()`` turns it into
-       a layer, which is what a density deck wants.
+     - The reference's ``extent`` -- **a property**, returning a
+       :class:`~davinci.Box`: the chosen top cell's box over every layer and
+       text of the file, read or not, built by probing the boxes the open
+       already holds; no layer is read and no read moves it.
+       ``layout.extent.to_polygon_set()`` turns it into a layer -- the chip
+       rectangle a density deck divides by.
    * - :meth:`.netter() <davinci.Layout.netter>` /
        :meth:`.connectivity() <davinci.Layout.connectivity>`
      - A fresh netter. Both names work; ``netter`` is the reference's.
@@ -100,8 +103,8 @@ when a placement needs it.
    'int32'
    >>> type(layout.extent).__name__
    'Box'
-   >>> layout.extent.to_polygon_set().size
-   1
+   >>> layout.extent.empty                   # the top cell's box, nothing read
+   False
    >>> layout.cells.names
    ['CHILD', 'TOP']
 

@@ -545,14 +545,12 @@ def _rectangle_layer(source, coords, width):
     from davinci.layer import Layer
 
     layout, lay, dt = source
-    from davinci._kernel import facade_column, facade_sequence
+    from davinci._kernel import _layer_rectangle
 
-    x, y, sizes = _host_box_ring(coords, width)
-    counts = facade_column(sizes, "uint32")
+    x, y, sizes, frames, counts = _layer_rectangle(coords, width == 64)
     obj = Layer.from_vertices(
         lay, dt, x, y, sizes,
-        polygon_array=PolygonArray(facade_sequence(counts.size, "uint32"),
-                                   counts),
+        polygon_array=PolygonArray(frames, counts),
         layout=layout)
     obj._register(layout.store, is_original=False)
     return obj

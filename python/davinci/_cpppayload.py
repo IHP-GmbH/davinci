@@ -34,13 +34,12 @@ def select_rows(layer, rows):
     Layer
         A clean-semantic reference with the receiver's clean state.
     """
-    from davinci._hostforms import host_check_rings
-    from davinci.cpproute import _host
+    from davinci._kernel import _layer_host_rows
 
-    if _kind(layer) != "polygon" or layer._net is not None or callable(rows):
+    if _kind(layer) != "polygon" or _kernel._layer_net(layer) is not None or callable(rows):
         raise NotImplementedError("stored selection requires polygons without nets")
     props = _kernel.NumericProps.from_props(layer._props, layer.size)
-    within = _host(host_check_rings(rows, layer.size, "select"))
+    within = _layer_host_rows(rows, layer.size, "select", native=True)
     if not layer._cpp_hollow():
         out = _stored_reference(layer, within)
         out._props = None if layer._props is None else props.select(within)
@@ -68,11 +67,16 @@ def _stored_reference(layer, within):
     Layer
         A reference resolving through its stored owner, with no geometry copy.
     """
-    from davinci._command_bodies.layer import _select_rows
     from davinci.cpproute import count_route
     from davinci.layer import Layer
 
-    base, _within, index = _select_rows(layer, within)
+    parent = layer._buffer_index_ref
+    if parent is None:
+        base = layer._require_registered()
+        index = _kernel._layer_host_rows(within, layer.size, "select", native=True)
+    else:
+        within = _kernel._layer_host_rows(within, _kernel._p2_reference_size(parent), "select", native=True)
+        base, index = layer._ref_base_id, _kernel._p2_compose_reference(parent, within)
     ref = Layer("polygon_ref", layer._layer, layer._datatype, layout=layer._layout)
     ref._ref_base_id, ref._index_ref, ref._clean = base, index, layer._clean
     # Stored rows resolve through their owner on every read. A copied native
@@ -99,15 +103,15 @@ def join_rows(layer, other):
     from davinci.layer import Layer
     from davinci import flatness
 
-    if layer._net is not None or other._net is not None:
+    if _kernel._layer_net(layer) is not None or _kernel._layer_net(other) is not None:
         raise NotImplementedError("joining net-bearing rows requires net-frame composition")
     if _kind(layer) == "edge_pair" and (layer._props is not None or other._props is not None):
         raise NotImplementedError("edge-pair property semantics remain with the body")
-    if _kind(layer) == "polygon" and any(
-            not operand._cpp_hollow() and operand.size and not (
-                flatness._is_flat_already(operand) or flatness._all_in_top(operand))
-            for operand in (layer, CppLayer.adopt(other))):  # loop-ok: two operands
-        raise NotImplementedError("stored join must retain deep row frames")
+    if _kind(layer) == "polygon":
+        for operand in (layer, CppLayer.adopt(other)):  # loop-ok: two operand handles
+            if not operand._cpp_hollow() and operand.size and not (
+                    flatness._is_flat_already(operand) or flatness._all_in_top(operand)):
+                raise NotImplementedError("stored join must retain deep row frames")
     mine = _kernel.NumericProps.from_props(layer._props, layer.size)
     theirs = _kernel.NumericProps.from_props(other._props, other.size)
     if _kind(layer) == "edge_pair":

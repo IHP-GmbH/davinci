@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -114,6 +115,18 @@ inline void put_polygon(std::vector<uint8_t>& out, uint32_t layer,
     }
     put_s(out, static_cast<int64_t>(xs[0]));
     put_s(out, static_cast<int64_t>(ys[0]));
+}
+
+// The record prefix every polygon of a layer shares: POLYGON, info PXYDL, layer, datatype,
+// point-list type 4. Self-contained by design.
+std::vector<uint8_t> layer_prefix(uint32_t layer, uint32_t datatype) {
+    std::vector<uint8_t> prefix;
+    prefix.push_back(0x15);
+    prefix.push_back(0x3B);
+    put_u(prefix, layer);
+    put_u(prefix, datatype);
+    prefix.push_back(0x04);
+    return prefix;
 }
 
 }  // namespace
@@ -243,12 +256,7 @@ void OasisWriter::encode_layer(uint32_t layer, uint32_t datatype,
 
     // The record prefix every polygon shares: POLYGON, info PXYDL,
     // layer, datatype, point-list type 4. Self-contained by design.
-    std::vector<uint8_t> prefix;
-    prefix.push_back(0x15);
-    prefix.push_back(0x3B);
-    put_u(prefix, layer);
-    put_u(prefix, datatype);
-    prefix.push_back(0x04);
+    const std::vector<uint8_t> prefix = layer_prefix(layer, datatype);
 
     // Vertex offsets, so any chunk knows where its coordinates start.
     std::vector<int64_t> voff(n + 1);
@@ -314,6 +322,54 @@ void OasisWriter::add_layer(uint32_t layer, uint32_t datatype,
                             const int64_t* x, const int64_t* y,
                             const int64_t* sizes, size_t polygon_count) {
     encode_layer(layer, datatype, x, y, sizes, polygon_count);
+}
+
+// Every polygon reads its first vertex, and a polygon with vertices reads all of them. The
+// sizes are consecutive, so one running offset decides every read.
+static void check_vertex_ranges(const int64_t* sizes, size_t n, size_t limit) {
+    const int64_t bound = static_cast<int64_t>(std::min<size_t>(limit, INT64_MAX));
+    int64_t first = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const int64_t count = sizes[i];
+        if (first < 0 || first >= bound || (count > 0 && count > bound - first))
+            throw std::invalid_argument("oasis writer: polygon sizes run outside the x/y vertex columns");
+        first += count;
+    }
+}
+
+// Each chunk of polygons reserves room for its records from the net vertex count of its
+// sizes. A net count negative enough wraps that request past any vector, and the reserve then
+// throws before a single coordinate is read: the same reserve is made here, in chunk order,
+// ahead of the range check.
+static void check_chunk_reserves(const int64_t* sizes, size_t n, size_t prefix_size) {
+    std::vector<uint8_t> probe;
+    uint64_t chunk_start = 0, running = 0;
+    size_t first_polygon = 0;
+    for (size_t p = 0; p < n; ++p) {
+        running += static_cast<uint64_t>(sizes[p]);
+        if ((p + 1) % kChunkPolygons != 0 && p + 1 != n) continue;
+        const uint64_t request = (running - chunk_start) * 5u + (p + 1 - first_polygon) * (prefix_size + 12u);
+        if (request > probe.max_size()) probe.reserve(request);
+        chunk_start = running;
+        first_polygon = p + 1;
+    }
+}
+
+void OasisWriter::add_columns(uint32_t layer, uint32_t datatype, bool wide, const void* x, const void* y,
+                              size_t x_length, size_t y_length, const int64_t* sizes, size_t polygon_count) {
+    if (m_closed) {
+        throw std::runtime_error("oasis writer: add_layer after close");
+    }
+    if (polygon_count == 0) return;
+    if (x_length == 0 || y_length == 0) throw std::out_of_range("Out of bounds on buffer access (axis 0)");
+    check_chunk_reserves(sizes, polygon_count, layer_prefix(layer, datatype).size());
+    check_vertex_ranges(sizes, polygon_count, std::min(x_length, y_length));
+    if (wide)
+        encode_layer(layer, datatype, static_cast<const int64_t*>(x), static_cast<const int64_t*>(y), sizes,
+                     polygon_count);
+    else
+        encode_layer(layer, datatype, static_cast<const int32_t*>(x), static_cast<const int32_t*>(y), sizes,
+                     polygon_count);
 }
 
 size_t OasisWriter::close() {

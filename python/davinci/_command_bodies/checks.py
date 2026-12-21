@@ -880,8 +880,10 @@ def _require_nets(where, props, me, other):
         everything and ``props_ne`` nothing, silently (measured); a
         deck that lost its nets to a boolean deserves to hear it.
     """
-    bare = me if me.net_ids is None else other
-    if bare is not None and bare.net_ids is None:
+    from davinci._kernel import _connectivity_has_nets
+
+    bare = me if not _connectivity_has_nets(me, public=True) else other
+    if bare is not None and not _connectivity_has_nets(bare, public=True):
         raise TypeError(
             f"{where}: {props!r} needs net-carrying receivers, and "
             f"layer {bare.layer}/{bare.datatype} carries no net "

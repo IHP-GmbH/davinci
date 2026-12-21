@@ -15,7 +15,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#include "port/p5/graph.hpp"
+#include "port/p5/graph_columns.hpp"
 #include "connectivity/net_components.hpp"
 #include <algorithm>
 #include <atomic>
@@ -25,6 +25,176 @@
 #include <omp.h>
 
 namespace davinci::port::p5 {
+namespace {
+std::atomic<uint64_t> input_bytes{0}, output_bytes{0};
+
+template<class Storage>
+struct OwnedColumn : hierarchy::OwnerGeneration {
+    Storage values;
+    explicit OwnedColumn(Storage&& source)
+        : OwnerGeneration{hierarchy::OwnerType::KernelColumn, 0}, values(std::move(source)) {}
+};
+}
+
+void count_input_bytes(size_t bytes) { input_bytes.fetch_add(bytes, std::memory_order_relaxed); }
+void count_output_bytes(size_t bytes) { output_bytes.fetch_add(bytes, std::memory_order_relaxed); }
+
+CopyCounts copy_counts(bool reset) {
+    return {reset ? input_bytes.exchange(0) : input_bytes.load(),
+            reset ? output_bytes.exchange(0) : output_bytes.load(),
+            column_bytes_widened_read(reset)};
+}
+
+void GraphInput::bind(stream::StreamColumn source, bool boolean, bool endpoint) {
+    if (!source.count) return;
+    const bool packed = source.count == 1 || source.stride == static_cast<ptrdiff_t>(source.width);
+    const auto* data = source.data;
+    size_t width = source.width;
+    // Keep wide endpoints live through admission of both arguments, including unaligned arrays.
+    const bool borrow = packed && !source.swapped &&
+        ((width == 8 && !source.is_unsigned) ||
+         (!endpoint && ((width == 4 && !source.is_unsigned) ||
+                        (width == 1 && (source.is_unsigned || boolean)))));
+    if (!borrow) {
+        if (boolean && !endpoint) {
+            bytes_ = std::make_unique_for_overwrite<uint8_t[]>(source.count);
+            #pragma omp simd
+            for (int64_t i = 0; i < source.count; ++i) bytes_[i] = data[i * source.stride];
+            data = bytes_.get();
+        } else {
+            width = sizeof(int64_t);
+            converted_.assign(source, width);
+            data = static_cast<const unsigned char*>(converted_.data());
+        }
+        if (!endpoint) count_input_bytes(source.count * width);
+    }
+    set_view(data, source.count, width);
+}
+
+void GraphInput::set_view(const uint8_t* data, int64_t count, size_t width) {
+    contiguous = {data, count, static_cast<int64_t>(width),
+                  width == 8 ? p8::I64 : width == 4 ? p8::I32 : p8::U8};
+    if (width == 8) view = ColumnView(reinterpret_cast<const int64_t*>(data), count);
+    else if (width == 4) view = ColumnView(reinterpret_cast<const int32_t*>(data), count);
+    else view = ColumnView(data, count);
+}
+
+// Keep the row IDs that have been checked across public allocation callbacks.
+void GraphInput::snapshot() {
+    if (view.empty() || bytes_ || converted_.data()) return;
+    const size_t bytes = view.size() * static_cast<size_t>(contiguous.stride);
+    bytes_ = std::make_unique_for_overwrite<uint8_t[]>(bytes);
+    std::memcpy(bytes_.get(), contiguous.data, bytes);
+    set_view(bytes_.get(), contiguous.size, contiguous.stride);
+}
+
+void GraphInput::bind(const hierarchy::CheckedView& pin, bool endpoint) {
+    using Kind = hierarchy::ColumnKind;
+    const bool boolean = pin.kind == Kind::Bool;
+    stream::StreamColumn source;
+    source.data = static_cast<const unsigned char*>(pin.data);
+    source.count = pin.length;
+    source.stride = pin.stride * static_cast<ptrdiff_t>(pin.width);
+    source.width = pin.width;
+    source.is_unsigned = pin.kind == Kind::UInt32 || pin.kind == Kind::UInt64 || pin.kind == Kind::UInt8;
+    bind(source, boolean, endpoint);
+}
+
+namespace {
+template<class T>
+hierarchy::TypedSpan alias_span(const std::shared_ptr<void>& owner, void* data, size_t n, bool writable) {
+    if (writable)
+        return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(
+            owner, std::span(static_cast<T*>(data), n));
+    return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(
+        owner, std::span(static_cast<const T*>(data), n));
+}
+}
+
+hierarchy::TypedSpan alias_column(const std::shared_ptr<void>& owner, void* data, size_t n,
+                                  hierarchy::ColumnKind kind, bool writable) {
+    using hierarchy::ColumnKind;
+    switch (kind) {
+    case ColumnKind::Int64: return alias_span<int64_t>(owner, data, n, writable);
+    case ColumnKind::Int32: return alias_span<int32_t>(owner, data, n, writable);
+    case ColumnKind::UInt32: return alias_span<uint32_t>(owner, data, n, writable);
+    case ColumnKind::Bool: return alias_span<bool>(owner, data, n, writable);
+    default: throw std::invalid_argument("unsupported native column dtype");
+    }
+}
+
+hierarchy::TypedSpan constant_column(int64_t value, size_t length) {
+    auto scalar = std::make_shared<OwnedColumn<int64_t>>(std::move(value));
+    return hierarchy::TypedSpan::broadcast(hierarchy::OwnerToken(scalar), scalar->values, length);
+}
+
+hierarchy::TypedSpan copied_column(stream::StreamColumn source, int type) {
+    auto buffer = std::make_shared<p8::Buffer>(source.count, type);
+    const auto span = p8::buffer_span(buffer);
+    source.copy_to(span.width(), buffer->data());
+    count_input_bytes(span.width() * span.length());
+    return span;
+}
+
+Column copy_column(ColumnView view) {
+    Column result(view.begin(), view.end());
+    count_input_bytes(result.size() * sizeof(int64_t));
+    return result;
+}
+
+hierarchy::TypedSpan take_column(Column& values) {
+    auto owner = std::make_shared<OwnedColumn<Column>>(std::move(values));
+    return hierarchy::TypedSpan::from_column(hierarchy::OwnerToken(owner), owner->values);
+}
+
+hierarchy::TypedSpan take_flags(std::vector<uint8_t>& values) {
+    auto owner = std::make_shared<OwnedColumn<std::vector<uint8_t>>>(std::move(values));
+    return hierarchy::TypedSpan::from_flags(hierarchy::OwnerToken(owner), owner->values);
+}
+
+void export_mask(const Column& values, uint8_t* out) {
+    std::transform(values.begin(), values.end(), out, [](int64_t value) { return value != 0; });
+    count_output_bytes(values.size());
+}
+
+namespace {
+template<class Word>
+void write_integers(const Column& values, void* out, bool swapped) {
+    auto* bytes = static_cast<unsigned char*>(out);
+    #pragma omp simd
+    for (size_t i = 0; i < values.size(); ++i) {
+        Word word = static_cast<Word>(values[i]);
+        if (swapped) {
+            if constexpr (sizeof(Word) == 2) word = __builtin_bswap16(word);
+            if constexpr (sizeof(Word) == 4) word = __builtin_bswap32(word);
+            if constexpr (sizeof(Word) == 8) word = __builtin_bswap64(word);
+        }
+        std::memcpy(bytes + i * sizeof(Word), &word, sizeof(Word));
+    }
+}
+}
+
+void export_integer(const Column& values, void* out, size_t width, bool swapped) {
+    switch (width) {
+    case 1: write_integers<uint8_t>(values, out, swapped); break;
+    case 2: write_integers<uint16_t>(values, out, swapped); break;
+    case 4: write_integers<uint32_t>(values, out, swapped); break;
+    case 8: write_integers<uint64_t>(values, out, swapped); break;
+    default: throw std::invalid_argument("unsupported graph column width");
+    }
+    count_output_bytes(values.size() * width);
+}
+
+hierarchy::TypedSpan take_mask(Column& values) {
+    auto owner = std::make_shared<OwnedColumn<std::unique_ptr<bool[]>>>(
+        std::make_unique_for_overwrite<bool[]>(values.size()));
+    auto flags = std::span(owner->values.get(), values.size());
+    std::transform(values.begin(), values.end(), flags.begin(), [](int64_t value) { return value != 0; });
+    count_output_bytes(flags.size());
+    stream::release64(values);
+    return hierarchy::TypedSpan::from_buffer(hierarchy::OwnerToken(owner), flags);
+}
+
 namespace {
 void count_ok(int64_t n) {
     if (n < 0) throw std::invalid_argument("graph: negative count");
@@ -62,6 +232,22 @@ int64_t lca_one(int64_t a, int64_t b, ColumnView idom, ColumnView depth) {
     return a;
 }
 }
+hierarchy::TypedSpan component_labels(size_t nodes, int64_t*& labels) {
+    if (nodes >= std::numeric_limits<uint32_t>::max())
+        throw std::length_error("components: node count exceeds the forest range");
+    auto owner = std::make_shared<OwnedColumn<std::unique_ptr<int64_t[]>>>(
+        std::make_unique_for_overwrite<int64_t[]>(nodes));
+    labels = owner->values.get();
+    return hierarchy::TypedSpan::from_buffer(hierarchy::OwnerToken(owner), std::span(labels, nodes));
+}
+
+int64_t components(ColumnView a, ColumnView b, int64_t nodes, int64_t offset_b,
+                   bool active_only, bool dense, int threads, int64_t* labels) {
+    Column aligned_a, aligned_b;
+    return connectivity::edge_components(nodes, a.wide_data(aligned_a), b.wide_data(aligned_b), a.size(),
+                                         offset_b, active_only, dense, threads, labels);
+}
+
 Column pairs_ptr(ColumnView a, ColumnView b, int64_t nodes) {
     count_ok(nodes); same_size(a, b);
     if (!std::is_sorted(a.begin(), a.end()))

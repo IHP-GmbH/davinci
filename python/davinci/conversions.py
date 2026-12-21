@@ -47,7 +47,6 @@ exactly as it attributes the pairs.
 
 from __future__ import annotations
 
-from davinci.arrays import EdgeArray
 
 __all__ = ["EdgePairConversionMixin"]
 
@@ -86,7 +85,7 @@ class EdgePairConversionMixin:
 
     __slots__ = ()
 
-    def _pair_columns(self, where):
+    def _pair_columns(self, where, *, native_rows=False):
         """This receiver's pair columns and the rows they are.
 
         Returns
@@ -108,8 +107,8 @@ class EdgePairConversionMixin:
         if base != "edge_pair":
             raise TypeError(f"{where} takes an edge-pair layer, got {self.lay_type!r}")
         array = self.edge_pair_array
-        rows = (facade_column(self.index_ref, "int64") if self.is_ref else
-                facade_sequence(array.size, increment=True))
+        rows = (facade_column(self.index_ref, "int64", _native=native_rows) if self.is_ref else
+                facade_sequence(array.size, increment=True, _native=native_rows))
         return array, rows
 
     def polygons(self, e=0):
@@ -185,18 +184,26 @@ class EdgePairConversionMixin:
 
         Notes
         -----
-        WHICH EDGE IS FIRST. For a two-layer check it is the
-        receiver's edge -- ``a.separation(b, d).first_edges()`` are
-        ``a``'s -- on both engines. For a SYMMETRIC pair (``width``,
-        ``space``, ``isolated`` on polygons) the reference's first is
-        whichever edge its scanner met first, an order its own report
-        does not keep and that differs between ``space`` and
-        ``isolated`` over the same two edges; davinci's first is the
-        LESSER edge, the one the pair is reported with first on both
-        engines, and :meth:`second_edges` the greater. The DRC guide's
-        sentence that ``first_edges`` yields both edges of a symmetric
-        pair does not describe the reference's own 0.30.9 behaviour,
-        which yields exactly one per pair.
+        WHICH EDGE IS FIRST -- the pair's own order, as the reference
+        hands it out (KLayout 0.30.9; decision 349). For a two-layer
+        check it is the receiver's edge: ``a.separation(b,
+        d).first_edges()`` are ``a``'s. For a one-layer check it is the
+        edge the reference's box scanner reports first. Of two edges of
+        ONE polygon (``width``, ``notch``, a ``space`` notch) that is the
+        edge earlier in the polygon's stored order -- the outer contour,
+        then the holes by edge count and then by their points; each
+        contour from its lowest, then leftmost, vertex, the outer one
+        clockwise -- when the polygon has at most 100 edges, and the
+        scanner's sweep order above that (the boxes in bands by bottom,
+        each band by left, the later one first); a hierarchical run picks
+        it in the frame the polygon is held in, as the reference's deep
+        mode does in the cell's frame. Of two polygons (``space``,
+        ``isolated``) the polygon met first gives the first edge -- the
+        reference's own choice there follows its local processor and
+        may differ (any fixed pick is the rule for those pairs).
+        :meth:`second_edges` is the other edge. One edge per pair, as
+        0.30.9 yields (the DRC guide's sentence that ``first_edges``
+        yields both edges of a symmetric pair does not describe it).
         """
         return self._pair_edges("first_edges", 0)
 
@@ -231,10 +238,9 @@ class EdgePairConversionMixin:
         second). It is the order-free spelling of a pair: a relation
         against it asks about EITHER edge, where
         ``interacting(first_edges()).interacting(second_edges())`` asks
-        about both in a fixed order that the reference's own scanner
-        does not keep (see :meth:`first_edges`). The GF180 deck's CO.6a
-        reads its width pairs this way. The two split columns are
-        interleaved on the device; nothing runs per pair on the host.
+        about one edge of each set (see :meth:`first_edges` for which
+        edge is first). The two split columns are interleaved on the
+        device; nothing runs per pair on the host.
         """
         return self._pair_edges("to_edges", 2)
 
@@ -253,11 +259,8 @@ class EdgePairConversionMixin:
         Layer
             The edge layer.
         """
-        from davinci._kernel import facade_split_pairs
+        from davinci._kernel import _p8_pair_edge_array
         from davinci.layer import Layer
 
-        array, rows = self._pair_columns(where)
-        columns = (array.a_x1, array.a_y1, array.a_x2, array.a_y2,
-                   array.b_x1, array.b_y1, array.b_x2, array.b_y2)
-        cols = facade_split_pairs(columns, array.symmetric, rows, which)
-        return Layer.from_edge_array(self, EdgeArray(*cols))
+        array, rows = self._pair_columns(where, native_rows=True)
+        return Layer.from_edge_array(self, _p8_pair_edge_array(array, rows, which))

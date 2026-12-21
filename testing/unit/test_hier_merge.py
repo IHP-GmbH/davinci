@@ -278,7 +278,12 @@ def test_a_group_is_resolved_at_its_highest_member(opened):
     ptr, mem, top = (np.asarray(groups["group_ptr"]),
                      np.asarray(groups["members"]),
                      np.asarray(groups["top_level"]))
-    level = layer._poly_level()                      # noqa: SLF001
+    from davinci import _kernel
+
+    # the hierarchy level of each stored polygon: its variant's cell, then that cell's level
+    plan = layer._flatten_plan()                     # noqa: SLF001
+    cells = _kernel.p7_take(plan["cell_of"], layer.polygon_array.cell_trans_id)
+    level = _kernel.p7_take(plan["level"], cells)
     for g in range(int(ptr.size) - 1):               # loop-ok: fixed
         want = min(int(level[m]) for m in
                    mem[int(ptr[g]):int(ptr[g + 1])].tolist())

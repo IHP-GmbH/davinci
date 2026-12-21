@@ -240,10 +240,16 @@ performance/
   per_command/     command cost tests (see its own README)
     flat/          78 generated-input cost-test modules
     IHP/ GF/       documentation only
+  scaling/         the scaling guards (N vs 10N, timed or counted) and
+                   the wall-time bounds, one <unit module>_scaling.py per
+                   unit test module, beside the guard helper
+                   test_py2cpp_full_scaling.py
 ```
 
 `core/` measures one engine primitive on real layouts. `breadth/` runs
 the unit suite's random sweeps on more draws — a fuzz, not a benchmark.
+`scaling/` holds what the unit suite measured about time and growth: the
+unit suite checks answers only, and these import its helpers.
 `per_command/flat/` measures each command's cost on a generated input.
 The IHP and GF folders hold documentation only; no runnable
 production-layout deck pairs are shipped.

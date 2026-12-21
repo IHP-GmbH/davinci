@@ -20,6 +20,7 @@
 // substitutes test policy and cache behavior without claiming to validate GPU arithmetic.
 #ifdef TEST_REAL_DRIVER
 #include "checks/lane/driver.cpp"
+#include "port/runtime/cuda_lane.cpp"  // the CUDA routes the driver reaches
 #endif
 #include "checks/lane/choice.hpp"
 #include "checks/distance_checks.hpp"

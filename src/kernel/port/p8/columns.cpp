@@ -16,6 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p8/columns.hpp"
+#include "port/p4/pair_payload.hpp"
+#include "port/stream/columns.hpp"
 #include "machine/column_ops.hpp"
 #include "checks/parallel.hpp"
 #include <algorithm>
@@ -27,6 +29,7 @@
 #include <limits>
 #include <numeric>
 #include <queue>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -73,7 +76,54 @@ void coordinates(Column x, Column y) {
         throw std::invalid_argument("coordinates must share int32 or int64");
 }
 Column view(const Buffer& b) { return {b.words.data(),b.size,static_cast<int64_t>(width(b.type)),b.type}; }
+
+template<class T>
+hierarchy::TypedSpan span_of(const std::shared_ptr<Buffer>& buffer) {
+    return hierarchy::TypedSpan::from_result<hierarchy::OwnerType::KernelColumn>(buffer,
+        std::span(static_cast<T*>(buffer->data()), static_cast<size_t>(buffer->size)));
 }
+}
+
+hierarchy::TypedSpan buffer_span(const std::shared_ptr<Buffer>& buffer) {
+    switch (buffer->type) {
+        case Bool: return span_of<bool>(buffer);
+        case U8: return span_of<uint8_t>(buffer);
+        case I32: return span_of<int32_t>(buffer);
+        case U32: return span_of<uint32_t>(buffer);
+        case I64: return span_of<int64_t>(buffer);
+        case U64: return span_of<uint64_t>(buffer);
+        case F64: return span_of<double>(buffer);
+        case I8: return span_of<int8_t>(buffer);
+        case I16: return span_of<int16_t>(buffer);
+        case U16: return span_of<uint16_t>(buffer);
+    }
+    throw std::invalid_argument("expected a one-dimensional numeric column");
+}
+
+Column admitted_column(const hierarchy::CheckedView& view) {
+    static constexpr Type types[] = {I32, I64, U8, Bool, U32, F64, U64, I8, I16, U16};
+    return {view.data, static_cast<int64_t>(view.length),
+            view.stride * static_cast<int64_t>(view.width), types[static_cast<size_t>(view.kind)]};
+}
+
+Column false_column(int64_t size) noexcept {
+    static constexpr uint8_t zero = 0;
+    return {&zero, size, 0, Bool};
+}
+
+Column buffer_column(const Buffer& buffer) { return view(buffer); }
+
+std::shared_ptr<Buffer> native_byte_order(Column column) {
+    auto result = make(column.size, column.type);
+    // A same-width integer copy reverses the bytes of every word, including
+    // the payload bits of float64 values and NaNs.
+    const auto bytes = width(column.type);
+    stream::StreamColumn input{static_cast<const unsigned char*>(column.data),
+                               column.size, column.stride, bytes, false, true};
+    input.copy_to(bytes, result->data());
+    return result;
+}
+
 int64_t Column::integer(int64_t row) const {
     if(row < 0 || row >= size) throw std::out_of_range("column row outside bounds");
     const auto* p = static_cast<const uint8_t*>(data) + row * stride;
@@ -160,15 +210,18 @@ std::shared_ptr<Buffer> convert(Column c,int type,Column rows,bool gather) {
     }
     // Validate indices and widths before the parallel copy: exceptions must
     // never cross an OpenMP worker boundary.
+    std::vector<int64_t> selected;
+    if (gather && (type == c.type || type == F64)) selected.resize(out->size);
     for(int64_t i=0;i<out->size;++i) {
         auto r=gather?rows.integer(i):i;
         if(r<0 || r>=c.size) throw std::out_of_range("column row outside bounds");
+        if (!selected.empty()) selected[i] = r;
         if(type!=c.type && type!=F64) out->put(i,c.integer(r));
     }
     if(type==c.type || type==F64) {
         #pragma omp parallel for num_threads(threads) if(threads>1)
         for(int64_t i=0;i<out->size;++i) {
-            auto r=gather?rows.integer(i):i;
+            auto r=gather?selected[i]:i;
             auto* p=reinterpret_cast<uint8_t*>(out->data())+i*width(type);
             if(type==c.type) std::memcpy(p,static_cast<const uint8_t*>(c.data)+r*c.stride,width(type));
             else {double v=c.real(r); std::memcpy(p,&v,8);}
@@ -176,8 +229,15 @@ std::shared_ptr<Buffer> convert(Column c,int type,Column rows,bool gather) {
     }
     return out;
 }
+void sequence(int64_t* rows, int64_t n) {
+    std::iota(rows, rows + n, int64_t{0});
+}
 std::shared_ptr<Buffer> sequence(int64_t n,int type,int64_t value,bool increment) {
     auto out=make(n,type);
+    if (type == I64 && increment && value == 0) {
+        sequence(out->words.data(), n);
+        return out;
+    }
     if(increment && n && value>INT64_MAX-(n-1)) throw std::overflow_error("sequence overflow");
     // Width validation is sequential; writes over full columns are compiled.
     for(int64_t i=0;i<n;++i) {
@@ -229,7 +289,9 @@ namespace {
 // An int64 view of a coordinate column for ArgSort: in place when it is int64, else widened
 // into `copy`. O(1) or O(n).
 machine::math::KeyColumn key_of(Column c,std::vector<int64_t>& copy) {
-    if(c.type==I64 && c.stride>0 && c.stride%8==0) return {static_cast<const int64_t*>(c.data),c.stride/8};
+    if (c.type == I64 && c.stride > 0 && c.stride % 8 == 0 &&
+        reinterpret_cast<uintptr_t>(c.data) % alignof(int64_t) == 0)
+        return {static_cast<const int64_t*>(c.data), c.stride / 8};
     copy.resize(c.size);
     #pragma omp parallel for schedule(static)
     for(int64_t i=0;i<c.size;++i) copy[i]=c.integer(i);
@@ -344,13 +406,20 @@ Buffers cell_box_seed(const std::vector<Column>& boxes,const std::vector<Column>
         out[7]->put(v,cos[q]);out[8]->put(v,-sin[q]*sign);
         out[9]->put(v,sin[q]);out[10]->put(v,cos[q]*sign);
     }
-    #pragma omp parallel for
-    for(int64_t c=0;c<cells;++c) {
-        auto v=ident->integer(c);
-        if(v<0) {v=variants+c;ident->put(c,v);}
-        if(!boxes[0].integer(c)) continue;
-        for(int k=0;k<4;++k) out[k]->put(v,boxes[k+1].integer(c));
-        out[4]->put(v,1);
+    const auto seed = [&](int64_t c) {
+        auto v = ident->integer(c);
+        if (v < 0) { v = variants + c; ident->put(c, v); }
+        if (!boxes[0].integer(c)) return;
+        for (int k = 0; k < 4; ++k) out[k]->put(v, boxes[k + 1].integer(c));
+        out[4]->put(v, 1);
+    };
+    // Foreign floats or large unsigned words can fail on their first active
+    // cell. Keep that exception on the calling thread and preserve field order.
+    if (std::ranges::any_of(boxes, [](Column col) { return col.type == F64 || col.type == U64; })) {
+        std::ranges::for_each(std::views::iota(int64_t{0}, cells), seed);
+    } else {
+        #pragma omp parallel for
+        for (int64_t c = 0; c < cells; ++c) seed(c);
     }
     return out;
 }
@@ -390,7 +459,18 @@ Buffers graph_info(Column child,Column parent,int64_t n,Column tops) {
     std::copy(cycle.begin(),cycle.end(),cycles->words.begin());
     std::copy(top.begin(),top.end(),topbuf->words.begin());
     for(int64_t i=0;i<tops.size;++i) {
-        auto t=tops.integer(i);
+        // Public top IDs are cast to int64 before lookup. An unsigned ID
+        // above INT64_MAX and an unrepresentable float both lie outside the graph.
+        int64_t t;
+        if (tops.type == F64) {
+            const double id = tops.real(i);
+            t = (id >= -0x1p63 && id < 0x1p63) ? static_cast<int64_t>(id) : -1;
+        } else if (tops.type == U64) {
+            t = read<int64_t>(static_cast<const uint8_t*>(tops.data) + i * tops.stride);
+        } else {
+            const auto value = tops.integer(i);
+            t = tops.type == Bool ? value != 0 : value;
+        }
         if(t<0 || t>=n) throw std::out_of_range("top cell outside graph");
         depth->put(t,0);ready.push(t);
     }
@@ -456,31 +536,66 @@ std::shared_ptr<Buffer> name_rows(const std::vector<std::string>& names,const st
     for(size_t i=0;i<names.size();++i) if(names[i]==wanted) rows.push_back(i);
     auto out=make(rows.size());std::copy(rows.begin(),rows.end(),out->words.begin());return out;
 }
-Buffers split_pairs(const std::vector<Column>& c,Column sym,Column rows,int side) {
-    if(c.size()!=8) throw std::invalid_argument("pairs need eight columns");
-    for(auto col:c) {same(c[0],col);if((col.type!=I32 && col.type!=I64) || col.type!=c[0].type) throw std::invalid_argument("pair coordinates must share int32 or int64");}
-    same(c[0],sym);same(c[0],rows);
-    if(side<0 || side>2) throw std::invalid_argument("invalid pair side");
-    for(int64_t i=0;i<rows.size;++i) {rows.integer(i);sym.integer(i);}
-    int64_t n=c[0].size, mult=side==2?2:1;
-    Buffers out={make(n*mult),make(n*mult,c[0].type),make(n*mult,c[0].type),make(n*mult,c[0].type),make(n*mult,c[0].type)};
+static Buffers split_pair_rows(const std::vector<Column>& columns, Column symmetric, const Column* rows,
+                               int side, bool gather) {
+    if (columns.size() != 8) throw std::invalid_argument("pairs need eight columns");
+    const auto first = columns.front();
+    for (const auto column : columns) {
+        same(first, column);
+        if ((column.type != I32 && column.type != I64) || column.type != first.type)
+            throw std::invalid_argument("pair coordinates must share int32 or int64");
+    }
+    same(first, symmetric);
+    if (rows && !gather) same(first, *rows);
+    if (side < 0 || side > 2) throw std::invalid_argument("invalid pair side");
+    const int64_t n = rows ? rows->size : first.size;
+    const auto label_at = [rows](int64_t i) { return rows ? rows->integer(i) : i; };
+    for (int64_t i = 0; rows && i < n; ++i) {
+        const auto row = label_at(i);
+        if (gather && (row < 0 || row >= first.size))
+            throw std::out_of_range("pair row out of range");
+        symmetric.integer(gather ? row : i);
+    }
+    const int64_t mult = side == 2 ? 2 : 1;
+    const auto count = n * mult;
+    Buffers out = {make(count), make(count, first.type), make(count, first.type),
+                   make(count, first.type), make(count, first.type)};
+    // THE PAIR'S OWN ORDER (decision 349): first_edges / second_edges / to_edges hand the edges out as the pair
+    // holds them -- a two-layer check's receiver edge first; a one-layer check's the edge KLayout 0.30.9's box
+    // scanner reports first (checks/pipeline.cpp, one_polygon_order) -- symmetric or not, as KLayout's
+    // first_edges does (no lesser / greater normalization).
     #pragma omp parallel for
-    for(int64_t i=0;i<n;++i) {
-        bool swap=false;
-        if(sym.integer(i)) for(int key:{1,0,3,2}) {
-            auto a=c[key].integer(i), b=c[key+4].integer(i);
-            if(a!=b) {swap=b<a;break;}
-        }
-        for(int64_t j=0;j<mult;++j) {
-            auto which=side==2?j:side;
-            auto at=i*mult+j;
-            int base=(which!=swap)?4:0;
-            out[0]->put(at,rows.integer(i));
-            for(int k=0;k<4;++k) out[k+1]->put(at,c[base+k].integer(i));
+    for (int64_t i = 0; i < n; ++i) {
+        const auto label = label_at(i);
+        const auto row = gather ? label : i;
+        for (int j = 0; j < mult; ++j) {
+            const int which = side == 2 ? j : side;
+            const int base = which ? 4 : 0;
+            const auto at = i * mult + j;
+            out[0]->put(at, label);
+            for (int k = 0; k < 4; ++k) out[k + 1]->put(at, columns[base + k].integer(row));
         }
     }
     return out;
 }
+
+Buffers split_pairs(const std::vector<Column>& columns, Column symmetric, Column rows, int side) {
+    return split_pair_rows(columns, symmetric, &rows, side, false);
+}
+
+Buffers split_packed_pairs(const p4::PairPayload& pairs, int64_t size, int type,
+                           const Column* rows, int side, bool gather) {
+    const auto stride = static_cast<int64_t>(width(type));
+    const auto* data = static_cast<const uint8_t*>(pairs.packed_data());
+    if (size && !data) throw std::invalid_argument("expected packed pair coordinates");
+    std::vector<Column> columns(8);
+    for (size_t field = 0; field < columns.size(); ++field) {
+        columns[field] = {size ? data + field * size * stride : nullptr, size, stride, type};
+    }
+    const Column flags = pairs.has_symmetric() ? Column{pairs.symmetry_data(), size, 1, Bool} : false_column(size);
+    return split_pair_rows(columns, flags, rows, side, gather);
+}
+
 Buffers transform_points(Column x,Column y,double degrees,double mag,bool mirror,int64_t dx,int64_t dy) {
     same(x,y);
     if((x.type!=I32 && x.type!=I64) || x.type!=y.type) throw std::invalid_argument("coordinates must share int32 or int64");
@@ -558,6 +673,28 @@ bool invariant(Column angle, Column mag, bool ortho, bool norot, bool unit) {
     if (unit) for (int64_t i=0;i<mag.size;++i) if (mag.real(i)!=1.0) return false;
     return true;
 }
+bool inside_label_window(Column values, int64_t bound) {
+    const auto rows = std::views::iota(int64_t{0}, values.size);
+    return std::ranges::all_of(rows, [&](int64_t row) {
+        const auto value = values.integer(row);
+        return value >= -bound && value <= bound;
+    });
+}
+
+int first_box_outside(const Buffers& boxes, int64_t bound) {
+    // Sides are checked in column order, independent of which row failed.
+    constexpr int vertex[] = {0, 1, 0, 2};
+    for (int side = 0; side < 4; ++side) {
+        Column col = view(*boxes[side / 2]);
+        if (!col.size) continue;
+        col.data = static_cast<const uint8_t*>(col.data) + vertex[side] * col.stride;
+        col.size /= 4;
+        col.stride *= 4;
+        if (!inside_label_window(col, bound)) return side;
+    }
+    return -1;
+}
+
 Buffers point_boxes(Column x, Column y, int64_t left, int64_t bottom, int64_t right, int64_t top) {
     coordinates(x,y);
     if (x.size>INT64_MAX/4) throw std::overflow_error("box vertex count overflow");
@@ -624,26 +761,6 @@ Buffers dense_entries(const std::vector<Column>& entries,Column q,Column mirror,
         }
     }
     return out;
-}
-Buffers graph_csr(Column child,Column parent,int64_t n) {
-    same(child,parent);
-    std::vector<std::pair<int64_t,int64_t>> edges;
-    edges.reserve(child.size);
-    for(int64_t i=0;i<child.size;++i) {
-        auto c=child.integer(i),p=parent.integer(i);
-        if(c<0 || c>=n || p<0 || p>=n) throw std::out_of_range("graph cell outside bounds");
-        edges.emplace_back(c,p);
-    }
-    std::sort(edges.begin(),edges.end());
-    std::vector<int64_t> cols,values,counts(n);
-    for(size_t i=0;i<edges.size();) {
-        size_t j=i+1;while(j<edges.size() && edges[j]==edges[i]) ++j;
-        cols.push_back(edges[i].second);values.push_back(j-i);++counts[edges[i].first];i=j;
-    }
-    auto data=make(cols.size()),indices=make(cols.size(),n<=INT32_MAX && cols.size()<=INT32_MAX?I32:I64);
-    for(size_t i=0;i<cols.size();++i) {data->put(i,values[i]);indices->put(i,cols[i]);}
-    Column cc={counts.data(),n,8,I64};auto heads=offsets(cc);
-    return {data,indices,convert({heads->data(),heads->size,8,I64},indices->type,{},false)};
 }
 Buffers reverse_rings(Column x,Column y,Column sizes) {
     coordinates(x,y);auto off=offsets(sizes);

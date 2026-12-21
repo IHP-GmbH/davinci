@@ -38,12 +38,14 @@ import tempfile
 
 import pytest
 
+from davinci import _kernel
 from davinci.settings import Settings, settings
 
 DEFAULTS = {
     "temp_dir": None,
     "mode": "deep",
-    "device": "cpu",
+    # the owner's ruling 8b: the GPU where it is measured faster, else the CPU
+    "device": "auto",
     "memory_ceiling_gb": None,
     "max_memory_gb": None,
     "max_threads": None,
@@ -66,15 +68,25 @@ def keep():
         setattr(settings, name, value)
 
 
+#: The environment variables that seed a Settings' defaults (a runner sets
+#: some of them, e.g. ``DAVINCI_GPU=off`` on CI's CPU path).
+SEEDS = ("DAVINCI_DEVICE", "DAVINCI_GPU", "DAVINCI_GPU_DEVICES",
+         "DAVINCI_GPU_DISTANCE_MIN_EDGES", "DAVINCI_MACHINE_PROBE",
+         "DAVINCI_MAX_GPU_MEMORY_GB")
+
+
 @pytest.fixture
-def fresh():
+def fresh(monkeypatch):
     """A private Settings, for tests that must not touch the singleton.
 
     Returns
     -------
     Settings
-        A new instance at the defaults.
+        A new instance at the code's defaults: the environment variables
+        that would seed them are cleared first.
     """
+    for name in SEEDS:                                 # loop-ok: fixed
+        monkeypatch.delenv(name, raising=False)
     return Settings()
 
 
@@ -332,7 +344,7 @@ class TestMemoryHeadroom:
         del ballast
         assert after < before
 
-    def test_an_unreadable_statm_gives_none(self, keep, monkeypatch):
+    def test_an_unreadable_statm_gives_none(self, keep, monkeypatch, tmp_path):
         """The engine must not die because /proc is not mounted.
 
         Containers without a procfs are a normal place to run. The
@@ -341,24 +353,15 @@ class TestMemoryHeadroom:
         """
         settings.max_memory_gb = 8.0
 
-        def no_proc(*args, **kwargs):
-            raise OSError("no /proc here")
-
-        monkeypatch.setattr("builtins.open", no_proc)
+        monkeypatch.setattr(_kernel, "_resource_fs_root", bytes(tmp_path))
         assert settings.memory_headroom() is None
 
     def test_a_malformed_statm_gives_none(self, keep, monkeypatch, tmp_path):
-        fake = tmp_path / "statm"
+        fake = tmp_path / "proc" / "self" / "statm"
+        fake.parent.mkdir(parents=True)
         fake.write_text("not numbers at all")
-        real_open = open
-
-        def fake_open(path, *args, **kwargs):
-            if str(path) == "/proc/self/statm":
-                return real_open(fake, *args, **kwargs)
-            return real_open(path, *args, **kwargs)
-
         settings.max_memory_gb = 8.0
-        monkeypatch.setattr("builtins.open", fake_open)
+        monkeypatch.setattr(_kernel, "_resource_fs_root", bytes(tmp_path))
         assert settings.memory_headroom() is None
 
 
@@ -419,6 +422,36 @@ class TestMaxThreads:
         assert settings.max_threads == 4
 
 
+class TestGpuMemoryCeiling:
+    """``max_gpu_memory_gb`` takes its default from ``DAVINCI_MAX_GPU_MEMORY_GB``.
+
+    A scheduler sharing one GPU between jobs hands each its share in the
+    environment (a job's GPU memory, in GiB); the deck names none.
+    """
+
+    def test_unset_is_no_ceiling(self, fresh):
+        assert fresh.max_gpu_memory_gb is None
+
+    @pytest.mark.parametrize("given, ceiling", [("64", 64.0), (" 0.5 ", 0.5), ("", None)])
+    def test_the_environment_sets_the_default(self, monkeypatch, given, ceiling):
+        monkeypatch.setenv("DAVINCI_MAX_GPU_MEMORY_GB", given)
+        assert Settings().max_gpu_memory_gb == ceiling
+
+    @pytest.mark.parametrize("given", ["0", "-3", "abc", "inf", "nan"])
+    def test_a_bad_value_is_refused_by_name(self, monkeypatch, given):
+        monkeypatch.setenv("DAVINCI_MAX_GPU_MEMORY_GB", given)
+        with pytest.raises(ValueError, match="DAVINCI_MAX_GPU_MEMORY_GB must be a positive number"):
+            Settings()
+
+    def test_an_assignment_still_wins(self, monkeypatch):
+        monkeypatch.setenv("DAVINCI_MAX_GPU_MEMORY_GB", "64")
+        mine = Settings()
+        mine.max_gpu_memory_gb = 2
+        assert mine.max_gpu_memory_gb == 2.0
+        mine.max_gpu_memory_gb = None
+        assert mine.max_gpu_memory_gb is None
+
+
 class TestIndependence:
     """Setting one must not move another."""
 
@@ -473,7 +506,7 @@ class TestRepr:
         assert text.startswith("Settings(")
         assert "temp_dir=None" in text
         assert "mode='deep'" in text
-        assert "device='cpu'" in text
+        assert "device='auto'" in text
 
     def test_tracks_assignment(self, keep, tmp_path):
         settings.device = "gpu"

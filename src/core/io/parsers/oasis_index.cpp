@@ -533,6 +533,15 @@ private:
 } // namespace
 
 // Count sites without wrap; UINT64_MAX marks an unrepresentable product.
+common::BBox repetition_extent(const OasisLayoutIndex& index, uint32_t repetition_index) {
+    const common::BBox origin {0, 0, 0, 0};
+    if (repetition_index == kInvalidIndex) return origin;
+    if (repetition_index >= index.repetitions.size()) {
+        throw std::runtime_error("oasis index: invalid repetition index");
+    }
+    return repetition_bbox(index, origin, index.repetitions[repetition_index]);
+}
+
 uint64_t repetition_site_count(const RepetitionDescriptor* repetition) noexcept {
     if (repetition == nullptr) return 1u;
     switch (repetition->kind) {

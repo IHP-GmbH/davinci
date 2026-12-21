@@ -18,9 +18,11 @@
 
 #pragma once
 
+#include "connectivity/net_components.hpp"
 #include "geometry/types.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <vector>
 #include <utility>
@@ -306,6 +308,63 @@ bool select_interacting_streamed(
     int64_t max_count,
     geometry::LayerPolygons& out
 );
+
+// THE POLYGON PAIRS OF TWO MERGED LAYERS THAT SHARE A POINT, from the device lane: the nets'
+// device join of their rings (connectivity::device_meeting_pairs: every meeting ring pair, each
+// the device decided re-derived on the host and classed), turned into polygon pairs exactly (an
+// outline meeting, else a ring's first vertex inside an odd number of the other polygon's rings).
+// `keys` = (receiver group << 32 | argument group), each pair once, ascending, the groups those
+// of build_primary_groups (`groups_out`: the receiver's, rings per polygon, ascending). Taken
+// where select_interacting_on_device takes a call (both layers merged, holes where
+// checks::lane::relations_with_holes_taken, every coordinate inside +-2^29, the lane taking
+// relations and admitting the join, the columns within `lane.budget_bytes`); false otherwise,
+// the caller answering on its CPU path. `lane.host_path_bytes` is the caller's CPU path's host
+// memory for the admission's comparison; -1 takes the interacting relation's estimate;
+// `lane.caller_device_bytes`, what the caller holds for the device path beside the columns. Counts
+// the call (checks::lane::count_relation_call). O(vertices) host work plus the device join and
+// one exact test per device pair.
+bool device_polygon_pairs(
+    const geometry::LayerPolygons& primary,
+    const geometry::LayerPolygons& secondary,
+    int threads,
+    const connectivity::NetLaneOptions& lane,
+    std::vector<std::vector<int32_t>>& groups_out,
+    std::vector<uint64_t>& keys,
+    double* device_startup_seconds = nullptr
+);
+
+// THE INTERACTING SELECTION ON THE DEVICE LANE (`interacting` / `not_interacting`, the merged
+// form): the receiver polygons whose count of argument polygons sharing a point with them lies
+// in [min_count, max_count] (`positive_mode`; outside it otherwise) -- the prepared relation's
+// answer (select_by_prepared_polygon_relation_mode), byte for byte. The polygon pairs come from
+// the nets' device join (connectivity::device_meeting_pairs: every device pair re-derived on
+// the host), counted per receiver polygon here.
+// Taken only where it is that answer by construction: both layers MERGED (merge_normalized,
+// not sticky raw, valid topology: no polygon of a layer overlaps another of it, so sharing area
+// or touching is sharing a point) and HOLE-FREE (one ring a polygon), every coordinate inside
+// the device's +-2^29 window, the lane taking relations (checks::lane::relations_taken) and
+// admitting the join (`lane`, as for a net extraction), the columns (8 B a vertex and a ring)
+// within `lane.budget_bytes`. False (`out` unspecified) otherwise; the caller then answers
+// through its CPU path. Counts the call (checks::lane::count_relation_call).
+// O(vertices) host work plus the device join, its host share and one exact test per pair.
+bool select_interacting_on_device(
+    const geometry::LayerPolygons& primary,
+    const geometry::LayerPolygons& secondary,
+    bool positive_mode,
+    int64_t min_count,
+    int64_t max_count,
+    int threads,
+    const connectivity::NetLaneOptions& lane,
+    geometry::LayerPolygons& out
+);
+
+// THE RUN FEEDBACK'S HOST RELATION: an `interacting` / `not_interacting` the CPU answered between
+// `primary` and `secondary`, begun at `began`, reported to the run's learning
+// (checks::lane::finish_relation_call: both sets' edges and the seconds since) where an automatic
+// run learns from its calls; nothing otherwise. Never throws (called from a destructor).
+// O(rings) when it reports, O(1) otherwise.
+void note_host_relation(const geometry::LayerPolygons& primary, const geometry::LayerPolygons& secondary,
+                        std::chrono::steady_clock::time_point began) noexcept;
 
 geometry::LayerPolygons select_covering_by_polygon_relation(
     const geometry::LayerPolygons& primary,

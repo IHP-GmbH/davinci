@@ -656,11 +656,18 @@ def test_deep_edge_collection_forms_match_body(request, tmp_path, monkeypatch, c
     native = _deep_edges(davinci.Layout(path).read_layer(1, 0))
     args = () if command == "merged" else (native,)
     monkeypatch.setattr(CppCommandsMixin, "_cpp_fallback", _refuse)
-    if command == "intersections":
-        # KLayout's own answer on the projected edges
+    if command in ("intersections", "in_", "in_and_out"):
+        # KLayout's own answer on the projected edges: raw ones for intersections; in_ / in_and_out
+        # under merged semantics, which read both operands merged as the reference's in does -- the
+        # two placements 100 dbu apart overlap on one line and answer as one edge.
         flat = _projected_signature(native)
         edges = kdb_edges(flat)
-        assert _projected_signature(native.intersections(native)) == _kl_rows(edges.intersections(edges))
+        edges.merged_semantics = command != "intersections"
+        if command == "in_and_out":
+            want = tuple(_kl_rows(part) for part in edges.in_and_out(edges))
+        else:
+            want = _kl_rows(getattr(edges, command)(edges))
+        assert _projected_signature(getattr(native, command)(native)) == want
         return
     assert _matches(request, _projected_signature(getattr(native, command)(*args)))
 

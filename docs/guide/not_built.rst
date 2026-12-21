@@ -4,7 +4,7 @@ Not built yet
 =============
 
 Stated plainly so nothing in this guide reads as a promise. The other pages
-describe what 1.3.1 does; this one lists what it does not: not implemented at
+describe what Davinci 1.4.0 does; this one lists what it does not: not implemented at
 all, deep receivers not checked, refused by name, and out of scope by
 decision.
 

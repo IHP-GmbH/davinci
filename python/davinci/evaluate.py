@@ -60,10 +60,9 @@ class _Shape(Mapping):
         The receiver.
     """
 
-    __slots__ = ("_layer", "_cache")
+    __slots__ = ("_columns",)
 
-    # Every measurement, and how to get it. The value is a key into
-    # :meth:`_compute`; the mapping's keys are what a refusal lists.
+    # Every measurement the mapping offers; the native columns measure each on first request.
     KEYS = ("area", "perimeter", "holes", "bbox.width", "bbox.height")
 
     def __init__(self, layer):
@@ -74,8 +73,9 @@ class _Shape(Mapping):
         layer : davinci.layer.Layer
             The receiver.
         """
-        self._layer = layer
-        self._cache = {}
+        from davinci._kernel import ShapeColumns
+
+        self._columns = ShapeColumns(layer)
 
     def __getitem__(self, key):
         """One measurement, computed at most once.
@@ -96,11 +96,20 @@ class _Shape(Mapping):
             For a name that is not one of :data:`KEYS` -- measured
             nothing, so the expression refuses it.
         """
-        if key not in self.KEYS:
-            raise KeyError(key)
-        if key not in self._cache:
-            self._cache[key] = self._compute(key)
-        return self._cache[key]
+        from davinci._kernel import _PinnedColumn
+
+        value = self._measurement(key)
+        return value.export() if isinstance(value, _PinnedColumn) else value
+
+    def _measurement(self, key):
+        """Read a cached measurement for native expression binding.
+
+        Returns
+        -------
+        object
+            Pinned float64 column.
+        """
+        return self._columns.column(key)
 
     def __contains__(self, key):
         """Whether ``key`` names a measurement -- without measuring it.
@@ -138,29 +147,6 @@ class _Shape(Mapping):
             The count.
         """
         return len(self.KEYS)
-
-    def _compute(self, key):
-        """Measure one column, in microns where a micron applies.
-
-        Parameters
-        ----------
-        key : str
-            One of :data:`KEYS`.
-
-        Returns
-        -------
-        numpy.ndarray
-            float64, one per row; ``holes`` is a count and stays whole.
-
-        Notes
-        -----
-        ONE C++ CALL over the receiver's host row columns
-        (``_kernel.port_p4_measure``): each measurement is an exact integer
-        in dbu, divided once by the run's dbu.
-        """
-        from davinci import _kernel
-
-        return _kernel.port_p4_measure(self._layer, key)
 
 
 class PropertyCommandsMixin:
@@ -375,9 +361,10 @@ class PropertyCommandsMixin:
             selected.
         """
         from davinci import _kernel
+        from davinci.expressions import _truth
         program, ctx = self._program_context(expression, variables, "split_if")
-        rows = _predicate_rows(program, ctx, self.size)
-        return self.select(rows), self.select(_kernel.port_p3_complement(self.size, rows))
+        kept, rest = _kernel.port_expr_split_rows(_truth(program.run(ctx), self.size), ctx.skipped)
+        return self.select(kept), self.select(rest)
 
     def select_props(self, *keys):
         """A new layer keeping only the NAMED property columns.
@@ -575,7 +562,9 @@ def _column(value, size):
     """
     if isinstance(value, np.ndarray) and value.ndim == 1:
         if value.dtype == bool:
-            return value.astype(np.float64)
+            from davinci import _kernel
+
+            return _kernel.facade_column(value, np.float64)
         return value
     if isinstance(value, np.ndarray):
         value = value.item()
@@ -597,7 +586,9 @@ def _evaluated_rows(layer, skipped):
     """
     from davinci import _kernel
 
-    kept = _kernel.port_p4_kept(skipped)
+    from davinci.layer import Layer
+
+    kept = _kernel.port_p4_kept(skipped, _native=getattr(type(layer), "select", None) is Layer.select)
     return layer if kept is None else layer.select(kept)
 
 
@@ -615,7 +606,7 @@ def _count_evaluate():
 
 
 def _predicate_rows(program, context, size):
-    """Choose true, unskipped rows using native truth, gather and mask columns.
+    """Choose the true, unskipped rows in one native pass over the truth and skip columns.
 
     Returns
     -------
@@ -625,7 +616,4 @@ def _predicate_rows(program, context, size):
     from davinci import _kernel
     from davinci.expressions import _truth
 
-    truth = _truth(program.run(context), size)
-    rows = _kernel.p7_bit_rows(truth, 1)
-    skipped = _kernel.facade_column(context.skipped, rows=rows)
-    return _kernel.p7_choose(rows, skipped, negate=True)
+    return _kernel.port_expr_predicate_rows(_truth(program.run(context), size), context.skipped)

@@ -24,8 +24,95 @@ the edges it could build.
 
 from __future__ import annotations
 
+from davinci._kernel import (
+    _StorageTable, _array_dtype, _array_engine_owned,
+    _array_public_column, _bind_edges, _storage_columns, _storage_length,
+)
 
-class EdgeArray:
+
+class _NativeEdgeArray(_StorageTable):
+    """Publish a native command result as mutable array columns on first access."""
+
+    # Each facade exposes this slot under its producer-specific owner name.
+    __slots__ = ("_packed",)
+
+    @classmethod
+    def _from_native(cls, owner):
+        """Hold a packed command result until a caller requests its mutable columns.
+
+        Parameters
+        ----------
+        owner : native handle
+            The native distance command's owned result.
+        """
+        # The native base's own __new__ (object.__new__ refuses an extension
+        # type); the linter cannot see that base, so it misreads the call.
+        out = cls.__new__(cls)  # pylint: disable=no-value-for-parameter
+        object.__setattr__(out, cls._owner_slot, owner)
+        return out
+
+    def _export(self):
+        """Populate the public slots with writable views that pin the native allocation.
+
+        Returns
+        -------
+        None
+            Each later read returns the same column object.
+        """
+        owner = getattr(self, self._owner_slot)
+        if owner is None:
+            return
+        columns = self._column_views(owner)
+        if getattr(self, self._owner_slot) is not owner:
+            return
+        for name, column in zip(self._column_names, columns):  # loop-ok: fixed public columns
+            object.__setattr__(self, name, column)
+        object.__setattr__(self, self._owner_slot, None)
+
+    def __getattr__(self, name):
+        """Expose the columns on their first explicit read.
+
+        Parameters
+        ----------
+        name : str
+            Requested attribute.
+        """
+        if name == self._owner_slot:
+            return None
+        if name in self._column_names and getattr(self, self._owner_slot) is not None:
+            self._export()
+        return object.__getattribute__(self, name)
+
+    def __setattr__(self, name, value):
+        """Make a replacement column visible to every subsequent command.
+
+        Parameters
+        ----------
+        name, value
+            The slot and its new value.
+        """
+        if name in self._column_names and getattr(self, self._owner_slot) is not None:
+            self._export()
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name):
+        """Remove an exported or pending column from the public array.
+
+        Parameters
+        ----------
+        name : str
+            Slot to delete.
+        """
+        if name in self._column_names and getattr(self, self._owner_slot) is not None:
+            self._export()
+        object.__delattr__(self, name)
+
+
+_COLUMNS = ("poly_id", "x1", "y1", "x2", "y2")
+
+
+@_storage_columns("edge", *_COLUMNS)
+class EdgeArray(_NativeEdgeArray):
     """Edges, as columns. One row per edge.
 
     A ring of N vertices is exactly N edges, including the closing edge back
@@ -36,7 +123,21 @@ class EdgeArray:
     float upstream of every predicate built on it.
     """
 
-    __slots__ = ("poly_id", "x1", "y1", "x2", "y2")
+    _column_names = _COLUMNS
+    _native_edges = _NativeEdgeArray._packed
+    _owner_slot = "_native_edges"
+    __slots__ = _COLUMNS
+
+    @staticmethod
+    def _column_views(owner):
+        """Expose the native endpoint and provenance buffers.
+
+        Parameters
+        ----------
+        owner : native handle
+            The five columns of the expression result.
+        """
+        return owner.columns()
 
     def __init__(self, poly_id, x1, y1, x2, y2):
         """Bind the edge columns.
@@ -56,19 +157,7 @@ class EdgeArray:
         ValueError
             If a column is not one-dimensional or lengths differ.
         """
-        facts = (_column_facts("poly_id", poly_id),
-                 _column_facts("x1", x1), _column_facts("y1", y1),
-                 _column_facts("x2", x2), _column_facts("y2", y2))
-        lengths, dtypes = zip(*facts)
-        if len(set(lengths)) != 1:
-            raise ValueError("EdgeArray columns must have equal lengths")
-        if dtypes[0] != "int64":
-            raise TypeError("EdgeArray poly_id must be int64")
-        if len(set(dtypes[1:])) != 1 or dtypes[1] not in ("int32", "int64"):
-            raise TypeError("EdgeArray coordinates must share int32 or int64")
-        self.poly_id = native_column(poly_id)
-        self.x1, self.y1 = native_column(x1), native_column(y1)
-        self.x2, self.y2 = native_column(x2), native_column(y2)
+        _bind_edges(self, EdgeArray, (poly_id, x1, y1, x2, y2), _column_facts)
 
     @property
     def size(self) -> int:
@@ -79,7 +168,9 @@ class EdgeArray:
         int
             Rows in the array.
         """
-        return int(self.poly_id.shape[0])
+        if self._native_edges is not None:
+            return self._native_edges.size
+        return _storage_length(self, "poly_id")
 
     @property
     def dtype(self):
@@ -90,7 +181,7 @@ class EdgeArray:
         numpy.dtype
             int32 or int64 -- one width for the whole run.
         """
-        return self.x1.dtype
+        return self._native_edges.dtype if self._native_edges is not None else _array_dtype(self, "x1")
 
     def __len__(self) -> int:
         """Row count.
@@ -158,15 +249,7 @@ def is_engine_owned(value):
     bool
         True when following the array bases ends at an engine object; nothing is copied to ask.
     """
-    owner = value
-    while True:
-        if isinstance(owner, memoryview):
-            owner = owner.obj
-        elif type(owner).__module__ == "numpy" and getattr(owner, "base", None) is not None:
-            owner = owner.base
-        else:
-            break
-    return type(owner).__module__ in ("davinci._core", "davinci._kernel")
+    return _array_engine_owned(value)
 
 
 def native_column(value):
@@ -182,10 +265,4 @@ def native_column(value):
     numpy.ndarray or None
         Existing engine views stay views; other storage moves to C++.
     """
-    if value is None:
-        return None
-    if is_engine_owned(value):
-        return value
-    from davinci._kernel import facade_column
-
-    return facade_column(value)
+    return _array_public_column(value)

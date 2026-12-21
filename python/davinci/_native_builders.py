@@ -51,14 +51,16 @@ def host_attributed_rows(layer, plan):
         return None
     generated = flatness._generated(layer)
     variant = None if generated else flatness.host_variant_per_row(layer)
-    if not generated and (variant is None or len(variant) != len(sizes)):
+    if not generated and variant is None:
         return None
-    counts, owners = _kernel.facade_attributed_rows(
-        sizes, variant, int(plan["ident"][int(plan["top"])]))
+    got = _kernel.generate_attributed(sizes, variant, plan["ident"], int(plan["top"]))
+    if got is None:
+        return None
+    counts, owners = got
     return x, y, counts, owners
 
 
-def host_deep_generated(layer, plan, stream, frame):
+def host_deep_generated(layer, plan, stream, frame, coordinate_dtype=None):
     """Wrap native tidied rings and resolution-frame attribution.
 
     Returns
@@ -70,11 +72,18 @@ def host_deep_generated(layer, plan, stream, frame):
     from davinci.layer import Layer
     from davinci._runcontext import resolve_threads
 
-    x, y, sizes, counts, ctid = _kernel.facade_generated_rows(
-        *stream, plan["ident"], frame, resolve_threads())
-    made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
-                               polygon_array=PolygonArray(ctid, counts),
-                               layout=layer._layout)
+    if coordinate_dtype is None:
+        x, y, sizes, counts, ctid = _kernel.facade_generated_rows(
+            *stream, plan["ident"], frame, resolve_threads(), _native=layer._layout is not None)
+        made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
+                                   polygon_array=PolygonArray(ctid, counts), layout=layer._layout)
+    else:
+        x, y, sizes, counts, ctid, offsets = _kernel._p2_generated_columns(
+            *stream, plan["ident"], frame, coordinate_dtype == np.int32, resolve_threads())
+        made = Layer("polygon", layer.layer, layer.datatype, polygon_array=PolygonArray(ctid, counts),
+                     layout=layer._layout)
+        made._x, made._y, made._sizes = x, y, sizes
+        made._build_polygon_facts(offsets)
     made._deep_rows = True
     made._in_cells = False
     if layer._layout is not None:
@@ -110,7 +119,7 @@ def top_variant(plan) -> int:
     rows are in the top's frame, placed exactly once, so this is what
     they are worth.
     """
-    return int(plan["ident"][int(plan["top"])])
+    return int(_kernel.generate_top_variant(plan["ident"], int(plan["top"])))
 
 
 def attributed_columns(layer, plan):
@@ -138,13 +147,14 @@ def attributed_columns(layer, plan):
     if layer._layout is None:
         return None
     x, y, sizes, _offsets = layer._host_row_vertices()
-    sizes = np.asarray(sizes).astype(np.int64, copy=False)
-    if flatness._generated(layer):
-        return x, y, sizes, _kernel.facade_sequence(sizes.shape[0], value=top_variant(plan))
-    ctid = flatness.host_variant_per_row(layer)
-    if ctid is None or ctid.shape[0] != sizes.shape[0]:
+    generated = flatness._generated(layer)
+    ctid = None if generated else flatness.host_variant_per_row(layer)
+    if not generated and ctid is None:
         return None
-    return x, y, sizes, np.asarray(ctid).astype(np.int64, copy=False)
+    got = _kernel.generate_attributed(np.asarray(sizes), ctid, plan["ident"], int(plan["top"]))
+    if got is None:
+        return None
+    return x, y, got[0], got[1]
 
 
 def attributed_owner(layer, where):
@@ -193,9 +203,9 @@ def attributed_owner(layer, where):
             f"hierarchy, so its rows cannot be placed -- flatten the "
             f"design")
     x, y, sizes, ctid = got
+    column, counts = _kernel.generate_owner_columns(sizes, ctid)
     made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
-                               polygon_array=PolygonArray(ctid.astype(np.uint32),
-                                                          sizes.astype(np.uint32)),
+                               polygon_array=PolygonArray(column, counts),
                                layout=layer._layout)
     made._deep_rows = True
     made._raw = layer._raw
@@ -248,8 +258,7 @@ def deep_owner(layer, ctid, stream, compress=True, orient=True, in_cells=False):
         threads = int(settings.threads) if settings.threads is not None else 0
         x, y, sizes = _kernel.tidy_rings(x, y, sizes, compress=compress, orient=orient,
                                          threads=threads)
-    counts = np.asarray(sizes).astype(np.uint32, copy=False)
-    column = np.asarray(ctid).astype(np.uint32, copy=False)
+    column, counts = _kernel.generate_owner_columns(sizes, ctid)
     made = Layer.from_vertices(layer.layer, layer.datatype, x, y, sizes,
                                polygon_array=PolygonArray(column, counts),
                                layout=layer._layout)
@@ -294,12 +303,6 @@ def drawn_edges(layer, flat=None):
     the layer is not flat already), then four coordinate columns and one
     id column per vertex.
     """
-    from davinci import _kernel
     flat = layer.as_flat() if flat is None else flat
     x, y, sizes, _offsets = flat._host_row_vertices()
-    offsets = _kernel.facade_offsets(sizes)
-    rows = _kernel.facade_sequence(len(x), increment=True)
-    owner, x1, y1, x2, y2 = _kernel.facade_implicit_edges(x, y, offsets, rows)
-    if flat.is_ref:
-        owner = _kernel.facade_column(flat.index_ref, "int64", rows=owner)
-    return owner, x1, y1, x2, y2
+    return _kernel.generate_drawn_edges(x, y, sizes, flat.index_ref if flat.is_ref else None)

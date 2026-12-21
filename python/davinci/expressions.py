@@ -570,43 +570,6 @@ def compile_expression(text):
     return Program(source, _Parser(_tokens(source)).program())
 
 
-def _expression_may_skip(text):
-    """Whether an expression can execute the row-filter side effect.
-
-    Parameters
-    ----------
-    text : str
-        Expression source accepted by :func:`compile_expression`.
-
-    Returns
-    -------
-    bool
-        True when a bare or called ``skip`` node occurs in its AST.
-    """
-    return _tree_has_skip(compile_expression(text).tree)
-
-
-def _tree_has_skip(node):
-    """Find a ``skip`` node recursively in one parsed call tree.
-
-    Parameters
-    ----------
-    node : object
-        Tuple/list AST node or one of its scalar leaves.
-
-    Returns
-    -------
-    bool
-        True when this subtree contains a skip side effect.
-    """
-    if not isinstance(node, (tuple, list)):
-        return False
-    if len(node) > 1 and node[0] in ("call", "name") and node[1] == "skip":
-        return True
-    # loop-ok: args
-    return any(_tree_has_skip(item) for item in node)
-
-
 class Context:
     """What one expression may reach: columns, variables, side effects.
 
@@ -617,19 +580,18 @@ class Context:
     variables : dict
         Names the caller passed in, each one scalar.
     props : davinci.props.Props or None
-        The row properties ``value()`` reads.
+        The row properties ``value()`` reads: the engine's own store.
     scalars : dict
-        Zero-argument geometry the expression may name -- ``area`` and
-        ``perimeter`` for a net context, nothing for a plain one. A
-        value may be a :class:`Deferred`, computed on its first read.
+        Zero-argument values the expression may name, a column or a
+        scalar each -- ``area`` and ``perimeter`` for a net context,
+        nothing for a plain one.
     keyed : dict
-        One-argument geometry: ``{"area": {"m": column}}``; a column
-        may be a :class:`Deferred` too.
-    shape : collections.abc.Mapping
+        One-argument values: ``{"area": {"m": column}}``.
+    shape : dict or davinci.evaluate._Shape
         Per-row shape measurements, by dotted name:
-        ``{"area": col, "perimeter": col, "bbox.width": col, ...}``.
-        Held as given, never copied, so a lazy mapping measures only
-        the columns a program reads.
+        ``{"area": col, "perimeter": col, "bbox.width": col, ...}``. A
+        layer hands its own measures, held as given, never copied, and
+        each measured only when a program names it.
 
     Attributes
     ----------
@@ -637,6 +599,16 @@ class Context:
         What ``put`` wrote, name to column.
     skipped : numpy.ndarray
         Boolean per row; True means the row is dropped.
+
+    Notes
+    -----
+    ONLY ENGINE DATA BINDS. When a program runs, every value it may
+    name -- a variable, a scalar, a keyed column, a dict's measure, a
+    local -- is admitted once as a native column, and the properties
+    and measures must be the engine's own stores. Binding then reads
+    native columns and the program's tree only, so nothing a program
+    names can change the rows or the skipped state while it binds. A
+    :class:`Deferred` is a computation, not a value, and is refused.
     """
 
     __slots__ = ("size", "variables", "props", "scalars", "keyed",
@@ -679,6 +651,9 @@ class Context:
 
 class Deferred:
     """A context column computed only if the program reads it.
+
+    The compiled program refuses one: only values bind (see
+    :class:`Context`).
 
     Parameters
     ----------
@@ -812,7 +787,7 @@ def _literal(node, where):
                           f"not a computed one")
 
 
-def _attr(node, ctx):
+def _attr(node, ctx, native=False):
     """A dotted access, which is only ever ``shape.<something>``.
 
     Parameters
@@ -843,7 +818,13 @@ def _attr(node, ctx):
         raise ExpressionError(
             f"shape.{key} is not a measurement this engine provides -- "
             f"have {have}")
-    return ctx.shape[key]
+    shape = ctx.shape
+    if native:
+        from davinci.evaluate import _Shape
+
+        if type(shape) is _Shape:
+            return shape._measurement(key)
+    return shape[key]
 
 
 def _path(node):

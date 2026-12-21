@@ -65,53 +65,44 @@ def kind(layer):
     return layer._lay_type.removesuffix("_ref")
 
 
-def expression_code(node, variables, code):
-    """Lower a parsed scalar syntax tree to native expression nodes.
-
-    Parameters
-    ----------
-    node, variables, code : object
-        Parser node, scalar bindings and output instruction list.
+def _stored_column(array, name):
+    """Admit the live storage of a read or its caller-supplied replacement.
 
     Returns
     -------
-    int
-        Native instruction index.
+    object
+        A pinned native input or the value supplied by a foreign accessor.
     """
-    from davinci.expressions import ExpressionError
-    tag = node[0]
-    if tag == "num":
-        return expression_emit(code, tag, "", node[1], [])
-    if tag == "str":
-        return expression_emit(code, tag, node[1], 0.0, [])
-    if tag == "name":
-        if node[1] not in variables or any(n[0] == "var" and n[1] == node[1] for n in code):  # loop-ok: syntax instructions
-            return expression_emit(code, tag, node[1], 0.0, [])
-        item = variables[node[1]]
-        return expression_emit(code, "str", item, 0.0, []) if isinstance(item, str) else expression_emit(code, "num", "", float(item), [])
-    if tag == "attr":
-        return expression_emit(code, "shape", expression_shape(node), 0.0, [])
-    if tag == "call":
-        kind_name, word, children = expression_call(node, variables, code)
-        return expression_emit(code, kind_name, word, 0.0, children)
-    if tag in ("seq", "bin", "un", "var", "if"):
-        word = node[1] if tag in ("bin", "un", "var") else ""
-        operands = node[1] if tag == "seq" else node[2:] if word else node[1:]
-        children = [expression_code(n, variables, code) for n in operands]  # loop-ok: syntax nodes
-        return expression_emit(code, tag, word, 0.0, children)
-    raise ExpressionError(f"unsupported expression syntax {tag}")
+    from davinci.arrays import PolygonArray, TextArray
+    from davinci.store import StoredLayer
+
+    if type(array) in (PolygonArray, TextArray, StoredLayer) and isinstance(
+            getattr(type(array), name, None), _kernel.ReadColumnSlot):
+        return getattr(array, "_buffer_" + name)
+    return getattr(array, name)
 
 
-def expression_emit(code, tag, word, value, children):
-    """Append one scalar syntax instruction.
+def _flat_area_columns(layer):
+    """Read the four native ring columns of a flat owner at its original width.
 
     Returns
     -------
-    int
-        Its native instruction index.
+    tuple
+        Pinned read columns or the receiver's host row projection.
     """
-    code.append((tag, word, value, children))
-    return len(code) - 1
+    from davinci.cpproute import CppLayer
+    from davinci.layer import Layer
+
+    if (type(layer) is CppLayer and CppLayer._host_row_vertices is Layer._host_row_vertices
+            and layer._lay_type == "polygon" and layer._ref_base_id is None
+            and getattr(layer._layout, "coord_width", None) == "int32"
+            and all(type(getattr(CppLayer, name)) is _kernel.ReadColumnSlot
+                    for name in ("_x", "_y", "_sizes", "_offsets"))):
+        layer._require_kind("polygon")
+        columns = (layer._buffer_x, layer._buffer_y, layer._buffer_sizes, layer._buffer_offsets)
+        if all(type(column) is _kernel._PinnedColumn for column in columns):
+            return columns
+    return layer._host_row_vertices()
 
 
 def expression_shape(node):
@@ -131,26 +122,6 @@ def expression_shape(node):
     if node != ("name", "shape") or word not in ("area", "perimeter", "holes", "bbox.width", "bbox.height"):
         raise ExpressionError("unknown shape measurement")
     return word
-
-
-def expression_call(node, variables, code):
-    """Validate a scalar language call and lower its arguments.
-
-    Returns
-    -------
-    tuple
-        Native kind, literal property name and instruction children.
-    """
-    from davinci.expressions import ExpressionError
-    name, args = node[1:]
-    if name == "skip" and len(args) <= 1:
-        return "skip", "", [expression_code(n, variables, code) for n in args]  # loop-ok: syntax arguments
-    if name not in ("value", "put") or len(args) != (1 if name == "value" else 2):
-        raise ExpressionError(f"unsupported call or argument count: {name}")
-    if args[0][0] not in ("str", "name"):
-        raise ExpressionError("a property name must be literal")
-    children = [] if name == "value" else [expression_code(args[1], variables, code)]
-    return "property" if name == "value" else "put", args[0][1], children
 
 
 def text_args(args, where):
@@ -308,7 +279,6 @@ def _p3_combined_operand(source, argument, plan):
         ``hier.distance._combined_operand``, built from native columns); None
         when a side has no row attribution.
     """
-    import numpy as np
     from davinci.arrays.polygon import PolygonArray
     from davinci.layer import Layer
     from davinci._native_builders import host_attributed_rows
@@ -317,11 +287,11 @@ def _p3_combined_operand(source, argument, plan):
     if mine is None or theirs is None:
         return None
     join = _kernel.port_p2_join_column
-    counts = join(mine[2], theirs[2])
-    owners = np.asarray(join(mine[3], theirs[3])).astype(np.uint32, copy=False)
+    counts = join(mine[2], theirs[2], owned=True)
+    owners = _kernel._p2_registry_ids(join(mine[3], theirs[3], owned=True))
     return Layer.from_vertices(
-        source.layer, source.datatype, join(mine[0], theirs[0]), join(mine[1], theirs[1]), counts,
-        polygon_array=PolygonArray(owners, np.asarray(counts).astype(np.uint32, copy=False)),
+        source.layer, source.datatype, join(mine[0], theirs[0], owned=True), join(mine[1], theirs[1], owned=True), counts,
+        polygon_array=PolygonArray(owners, _kernel._p2_registry_ids(counts)),
         layout=source._layout)
 
 
@@ -349,11 +319,88 @@ def _whole_layer_interacting(region, theirs, lo, hi, negate):
         The kept receiver rows, ascending; None when the argument reaches past
         32-bit coordinates (the core's edges are 32-bit) or a kept polygon is
         not one of the receiver's, so the row-identity relation answers.
+
+    Notes
+    -----
+    The device lane answers first where it takes the pair
+    (``Region.interacting_device``: both regions merged, holes included where
+    the lane takes them, the lane offered as for a net extraction of their
+    rings); the polygons are the same either way.
     """
     from davinci._cppops import fits_int32
+    from davinci import _cppgpu
     if not fits_int32(theirs) or not fits_int32(region):
         return None
+    budget, minimum = (0, 0) if type(theirs) is not type(region) else \
+        _cppgpu.relations_request(region.count() + theirs.count())
+    if minimum:
+        kept = region.interacting_device(theirs, lo, hi, negate, budget, minimum)
+        if kept is not None:
+            return region.selection_rows(kept)
     return region.selection_rows(region.interacting(theirs, lo, hi, negate))
+
+
+def _rows_sharing_area(region, theirs, negate):
+    """The rows of the merged receiver sharing AREA with ``theirs`` (or, negated, none), or None.
+
+    Parameters
+    ----------
+    region, theirs : Region
+        The merged receiver and the merged argument.
+    negate : bool
+        False: the rows sharing area (``not_outside`` / ``overlapping``);
+        True: those sharing none (``outside``).
+
+    Returns
+    -------
+    numpy.ndarray or None
+        ``Region.rows_sharing_area``'s rows, ascending; None where that test
+        decides nothing (the caller then runs the row relation).
+
+    Notes
+    -----
+    The device lane answers first where it takes the pair
+    (``Region.rows_sharing_area_device``, offered as an ``interacting``
+    selection is, :func:`davinci._cppgpu.relations_request`): its polygon
+    pairs sharing a point are the candidates, and the area test decides
+    each candidate receiver on the host; the rows are the same either way.
+    A run on the CPU alone gets ``(0, 0)`` and never asks the lane.
+    """
+    from davinci import _cppgpu
+    budget, minimum = (0, 0) if type(theirs) is not type(region) else \
+        _cppgpu.relations_request(region.count() + theirs.count())
+    if minimum:
+        rows = region.rows_sharing_area_device(theirs, negate, budget, minimum)
+        if rows is not None:
+            return rows
+    return region.rows_sharing_area(theirs, negate)
+
+
+def _relation_lane(mode, region, theirs):
+    """The device lane's options for one row relation, as keywords of ``port_p3_relation``.
+
+    Parameters
+    ----------
+    mode : str
+        The relation.
+    region, theirs : Region
+        The receiver and the argument.
+
+    Returns
+    -------
+    dict
+        For ``inside`` (whose first step is the area test of the receiver
+        against the argument, ``port::p3::relation_with_lane``): the lane's
+        options as an ``interacting`` selection gets them
+        (:func:`davinci._cppgpu.relations_request`) when they are non-zero;
+        empty otherwise -- every other relation, a run on the CPU alone, a
+        pair below the join's minimum -- so the relation asks no lane.
+    """
+    from davinci import _cppgpu
+    if mode != "inside" or type(theirs) is not type(region):
+        return {}
+    budget, minimum = _cppgpu.relations_request(region.count() + theirs.count())
+    return {"lane_budget": budget, "lane_min_rings": minimum} if minimum else {}
 
 
 def _edges_meeting(mine, argument, negate):
@@ -443,7 +490,7 @@ def _cell_frame_edge_rows(layer):
         answer. Only slots are read before that: asking the store would build
         an owner that is only reserved. Memory: 16 B per edge for the handle.
     """
-    from davinci.cpproute import _host, _key, _set_slot
+    from davinci.cpproute import _key, _set_slot
     from davinci.layer import edges_known_merged
     from davinci.placement import host_plan
 
@@ -454,7 +501,7 @@ def _cell_frame_edge_rows(layer):
     if not edges_known_merged(layer) or not _kernel.port_p1_unmagnified(host_plan(layer._layout)["ct_mag"]):
         return None
     ea = layer.edge_array
-    rows = _kernel.port_p2_edge_columns(*(_host(c) for c in (ea.x1, ea.y1, ea.x2, ea.y2)))  # loop-ok: four buffers
+    rows = _kernel._p2_array_edge_table(ea, owned=True)
     return _kernel.Edges.from_rows(_key(layer), rows)
 
 
@@ -543,7 +590,7 @@ class Mixin:
         if props is not None:
             out._props = _kernel.NumericProps.from_props(props, region.count(), numeric_only=False).select(rows)
         if nets is not None:
-            out._net = _kernel.port_p3_gather(nets, rows)
+            out._net = _kernel.port_p3_gather(nets, rows, _owned=True)
             out._net_frame = self._net_frame
         return out
 
@@ -567,11 +614,11 @@ class Mixin:
             if props is not None:
                 props = _kernel.NumericProps.from_props(props, self.size, numeric_only=False).select(source)
             if nets is not None:
-                nets = _kernel.port_p3_gather(nets, source)
+                nets = _kernel.port_p3_gather(nets, source, _owned=True)
         else:
             raw = self._cpp_rows_region()
         if not self._raw:
-            return _kernel.port_p3_payload_map(raw, region, props, nets)
+            return _kernel.port_p3_payload_map(raw, region, props, nets, _owned=True)
         return props, nets
 
     def _p3_filter(self, name, measure, bounds, negate=False, power=0, inclusive=None, hier=True):
@@ -622,7 +669,7 @@ class Mixin:
                     return self._p3_raw_filter(name, measure, lo, hi, exact if inclusive is None else inclusive, negate)
         region = self._p3_region()
         rows = _kernel.port_p3_filter(region, measure, lo, hi,
-                                      exact if inclusive is None else inclusive, negate)
+                                      exact if inclusive is None else inclusive, negate, _owned=True)
         return self._p3_pick(name, region, rows)
 
     def _p3_cell_frame_filter(self, name, measure, bounds, negate, power, inclusive):
@@ -648,7 +695,7 @@ class Mixin:
             return None
         lo, hi, exact = window(bounds, 1, power)
         rows = _kernel.port_p3_filter(self._p3_stored_region(), measure, lo, hi,
-                                      exact if inclusive is None else inclusive, negate)
+                                      exact if inclusive is None else inclusive, negate, _owned=True)
         source = getattr(self, "_source", None) or self
         width = _width(source)
         picked = _kernel.port_p1_gather(source._host_row_vertices()[:3], rows, width=width)
@@ -664,7 +711,6 @@ class Mixin:
         Layer
             Stored references or attributed generated rows.
         """
-        import numpy as np
         from davinci.cpproute import count_route
         from davinci._native_builders import top_variant
         from davinci._port_p7_cmds import frame_columns as frame_row_columns
@@ -684,15 +730,15 @@ class Mixin:
                 raise NotImplementedError(f"layer {self.layer}/{self.datatype} is deep and a placement in its layout changes what {word!r} measures per image (a rotation off the invariance class, or a magnification) -- this predicate or row attribution is unsupported, so flatten the design for this filter")
             if not got["generated"]:
                 return self.select(got["positions"])
-            columns = PolygonArray(np.asarray(got["owners"]).astype(np.uint32, copy=False),
-                                   np.asarray(got["sizes"]).astype(np.uint32, copy=False))
+            # The uint32 owner and count columns, cast natively (no copy when already uint32).
+            owners, counts = _kernel.generate_owner_columns(got["sizes"], got["owners"])
             out = Layer.from_vertices(self.layer, self.datatype, got["x"], got["y"], got["sizes"],
-                                      polygon_array=columns, layout=self._layout)
+                                      polygon_array=PolygonArray(owners, counts), layout=self._layout)
             out._deep_rows, out._in_cells = True, True
             out._register(self._layout.store, is_original=False)
             return out
         region = self._p3_stored_region()
-        return self.select(_kernel.port_p3_filter(region, measure, lo, hi, inclusive, negate))
+        return self.select(_kernel.port_p3_filter(region, measure, lo, hi, inclusive, negate, _owned=True))
 
     def _p3_stored_filter(self, name, measure, bounds, negate=False, power=0):
         """Filter audited stored columns without exporting measures to Python.
@@ -702,11 +748,10 @@ class Mixin:
         Layer
             A stored subset, or native placed rows when image verdicts disagree.
         """
-        import numpy as np
         from davinci import _cpphier
         lo, hi, exact = window(bounds, self._hbase._dbu() if power else 1, power)
-        selected = np.asarray(_kernel.port_p3_audited_filter(
-            self._haudit.impl, self._haudit.cells, self._hier_rows(), measure, lo, hi, exact, negate))
+        selected = _kernel.port_p3_audited_filter(
+            self._haudit.impl, self._haudit.cells, self._hier_rows(), measure, lo, hi, exact, negate, _owned=True)
         if len(selected) and selected[0] == -1:
             _cpphier._refuse(self, "a row measures two ways")
             return self._p3_filter(name, measure, bounds, negate, power, hier=False)
@@ -757,7 +802,7 @@ class Mixin:
         if mode == "inside":
             theirs = theirs.merged()
         if mode in ("outside", "overlapping") and not self._raw and not other._raw:
-            rows = region.rows_sharing_area(theirs, (not negate) if mode == "outside" else negate)
+            rows = _rows_sharing_area(region, theirs, (not negate) if mode == "outside" else negate)
             if rows is not None:
                 return self._p3_pick(name, region, rows)
         if whole_layer:
@@ -765,7 +810,7 @@ class Mixin:
             if rows is not None:
                 return self._p3_pick(name, region, rows)
         ids_a, ids_b = self._p3_relation_ids(other, region, theirs) if mode in ("covering", "interacting") else (None, None)
-        rows = _kernel.port_p3_relation(region, theirs, mode, lo, hi, negate, ids_a, ids_b, other._raw)
+        rows = _kernel.port_p3_relation(region, theirs, mode, lo, hi, negate, ids_a, ids_b, other._raw, _owned=True, **_relation_lane(mode, region, theirs))
         return self._p3_pick(name, region, rows)
 
     def _p3_deep_inside_framed(self, source, other, negate):
@@ -799,7 +844,6 @@ class Mixin:
         columns, the resolved copies, the per-frame merge, 12 B per
         candidate pair.
         """
-        import numpy as np
         from davinci.cpproute import CppLayer
         from davinci.placement import can_flatten_natively, host_plan
         from davinci._cppresolve import resolved
@@ -815,24 +859,25 @@ class Mixin:
         plan = host_plan(layout)
         if _p3_no_copy_shares_area(source, other, argument):
             # nothing of the receiver meets the argument's area: no copy is inside
-            empty = _kernel.port_p3_constant(0, 0)
-            return source.select(_kernel.port_p3_complement(source.size, empty) if negate else empty)
+            empty = _kernel.port_p3_constant(0, 0, _owned=True)
+            return source.select(_kernel.port_p3_complement(source.size, empty, _owned=True) if negate else empty)
         combined = _p3_combined_operand(source, argument, plan)
         got = None if combined is None else resolved(combined, 0)
         if got is None:
             return None
         x, y, sizes, frame, pid = got
         try:
-            copies, passing = _kernel.port_p3_deep_inside(x, y, sizes, frame, pid, source.size, negate)
+            copies, passing = _kernel.port_p3_deep_inside(x, y, sizes, frame, pid, source.size, negate, _owned=True)
         except RuntimeError:
             return None
-        agreed = np.asarray(_kernel.port_p3_agreed(source.size, _kernel.p7_take(pid, copies), passing))
+        origins = _kernel.port_p3_gather(pid, copies, _owned=True)
+        agreed = _kernel.port_p3_agreed(source.size, origins, passing, _owned=True)
         if not len(agreed) or agreed[0] != -1:
             return source.select(agreed)
-        rows = _kernel.p7_take(copies, passing)
-        stream = _kernel.facade_gather_rings(x, y, sizes, rows)
-        widths = (self.coord_dtype, self.coord_dtype, np.int64)
-        stream = tuple(np.asarray(c).astype(w, copy=False) for c, w in zip(stream, widths))  # loop-ok: three columns
+        rows = _kernel.port_p3_gather(copies, passing, _owned=True)
+        # The gather keeps x / y at their width (the resolve's: the run's) and counts int64; a
+        # wider coordinate column would be narrowed to the run width natively, checked.
+        stream = _kernel.frame_run_width(_kernel.facade_gather_rings(x, y, sizes, rows)[:3], self.coord_dtype)
         out = host_deep_generated(source, plan, stream, _kernel.p7_take(frame, rows))
         out._raw = source._raw
         return out
@@ -847,7 +892,6 @@ class Mixin:
             resolution frame, :meth:`_p3_deep_inside_framed`), or the passing
             images in the top frame when the resolve does not take the pair.
         """
-        import numpy as np
         from davinci.cpproute import _key, CppLayer, count_route
         framed = self._p3_deep_inside_framed(source, other, negate)
         if framed is not None:
@@ -860,16 +904,17 @@ class Mixin:
         sizes, x, y, origins = layout_tree(self._layout).expand(*_stored_rings(source), with_source=True, host=True, threads=1)
         region = _kernel.Region.from_rings(_key(self), x, y, sizes, merge=False)
         theirs = CppLayer.adopt(other)._p3_region(lend=True).merged()
-        rows = _kernel.port_p3_relation(region, theirs, "inside", negate=negate)
-        agreed = np.asarray(_kernel.port_p3_agreed(source.size, origins, rows))
+        rows = _kernel.port_p3_relation(region, theirs, "inside", negate=negate, _owned=True)
+        agreed = _kernel.port_p3_agreed(source.size, origins, rows, _owned=True)
         count_route(name)
         if not len(agreed) or agreed[0] != -1:
             return source.select(agreed)
-        x, y, sizes = region.select(rows).rings()
-        owners = _kernel.port_p3_constant(len(sizes), top_variant(host_plan(self._layout)))
-        columns = PolygonArray(np.asarray(owners).astype(np.uint32, copy=False), np.asarray(sizes).astype(np.uint32, copy=False))
-        out = Layer.from_vertices(self.layer, self.datatype, x.astype(self.coord_dtype, copy=False),
-                                  y.astype(self.coord_dtype, copy=False), sizes, polygon_array=columns, layout=self._layout)
+        # The passing images' rings at the run width (narrowed natively, checked), counts int64.
+        x, y, sizes = _kernel.frame_run_width(region.select(rows), self.coord_dtype, _from_region=True)
+        owners = _kernel._p3_variant_constant(len(sizes), top_variant(host_plan(self._layout)))
+        owners, counts = _kernel.generate_owner_columns(sizes, owners)
+        out = Layer.from_vertices(self.layer, self.datatype, x, y, sizes,
+                                  polygon_array=PolygonArray(owners, counts), layout=self._layout)
         out._deep_rows, out._in_cells, out._clean = True, True, True
         out._register(self._layout.store, is_original=False)
         return out
@@ -964,7 +1009,6 @@ class Mixin:
         Layer
             Source polygon winding markers.
         """
-        import numpy as np
         from davinci import flatness
         from davinci.cpproute import _polygon_layer, count_route
         from davinci.layer import Layer
@@ -982,11 +1026,11 @@ class Mixin:
         columns = None
         if deep:
             from davinci.arrays.polygon import PolygonArray
-            columns = PolygonArray(np.asarray(variants).astype(np.uint32, copy=False),
-                                   np.asarray(counts).astype(np.uint32, copy=False))
-        out = Layer.from_vertices(self.layer, self.datatype,
-                                  np.asarray(ox).astype(self.coord_dtype, copy=False),
-                                  np.asarray(oy).astype(self.coord_dtype, copy=False), counts,
+            # The uint32 variant and count columns, cast natively.
+            columns = PolygonArray(*_kernel.generate_owner_columns(counts, variants))
+        # The markers' int64 coordinates at the layer's width (narrowed natively, checked).
+        ox, oy, counts = _kernel.frame_run_width((ox, oy, counts), self.coord_dtype)
+        out = Layer.from_vertices(self.layer, self.datatype, ox, oy, counts,
                                   polygon_array=columns, layout=self._layout)
         if deep:
             out._deep_rows, out._in_cells = True, True
@@ -1533,11 +1577,17 @@ class Mixin:
             Stored row variants.
         """
         from davinci.placement import _stored_rings
-        base = self._refbase() if self.is_ref else self
-        column = base.polygon_array if self.is_ref else base._polygon_array
+
+        base = self._refbase()
+        column = self._polygon_array if base is None else base.polygon_array
         if column is None:
             raise TypeError(f"layer {self.layer}/{self.datatype} has no per-row cell attribution, so its rows cannot be projected -- a flattened layer is already flat and its multiplicity is one everywhere, but this one views a layout that carries hierarchy")
-        return _stored_rings(self)[4]
+        source = self if base is None else base
+        if not all(isinstance(getattr(source, slot, None), _kernel._PinnedColumn)
+                   for slot in ("_buffer_x", "_buffer_y", "_buffer_offsets", "_buffer_sizes")):
+            return _stored_rings(self)[4]
+        owners = _stored_column(column, "cell_trans_id")
+        return owners if base is None else _kernel.port_p3_gather(owners, self._reference_index(), _owned=True)
 
     def _p3_other_count(self):
         """Reduce nonpolygon row multiplicities in compiled code.
@@ -1554,20 +1604,20 @@ class Mixin:
             return self.size
         base = self._refbase()
         if kind(self) == "text":
-            owners = self._text_array.cell_trans_id if base is None else base.text_array.cell_trans_id
+            owners = _stored_column(self._text_array if base is None else base.text_array, "cell_trans_id")
             if base is not None:
-                owners = _kernel.port_p3_gather(owners, self.index_ref)
+                owners = _kernel.port_p3_gather(owners, self._reference_index(), _owned=True)
         else:
             owners = self._edge_variants if base is None else base.edge_variants
             if owners is not None and base is not None:
-                owners = _kernel.port_p3_gather(owners, self.index_ref)
+                owners = _kernel.port_p3_gather(owners, self._reference_index(), _owned=True)
             if owners is None:
                 polygons = self._polygon_array if base is None else base.polygon_array
                 if polygons is None:
                     return self.size
                 offsets = self._offsets if base is None else base.offsets
-                owners = _kernel.port_p3_indexed_owners(offsets, polygons.cell_trans_id,
-                                                        None if base is None else self.index_ref)
+                owners = _kernel.port_p3_indexed_owners(offsets, _stored_column(polygons, "cell_trans_id"),
+                                                        None if base is None else self._reference_index(), _owned=True)
         plan = host_plan(self._layout)
         return _kernel.port_p3_weighted_count(owners, plan["cell_of"], plan["_flat_multiplicity"])
 
@@ -1621,29 +1671,29 @@ class Mixin:
             source = layout_tree(self._layout).expand(*_stored_rings(self), with_source=True, host=True, threads=1)[3]
             stored = self._ref_base_id if self.is_ref else reserve_owner(self)
             if self.is_ref:
-                source = _kernel.port_p3_gather(self.index_ref, source)
+                source = _kernel.port_p3_gather(self._reference_index(), source, _owned=True)
             raw_owner = False
         owner = self if raw_owner else self._cpp_view_owner(region)
         base = owner._ref_base_id if owner.is_ref else reserve_owner(owner)
-        mine = owner.index_ref if owner.is_ref else range(region.count())
+        mine = owner._reference_index() if owner.is_ref else range(region.count())
         sets = []
         for cond in conditions:  # loop-ok: condition arguments
             if not isinstance(cond, Layer):
                 raise TypeError(f"{('if_all', 'if_any', 'if_none')[mode]} takes selections from this layer or result layers to attribute by contact, got {type(cond).__name__}")
             if cond.is_ref:
                 if source is not None and cond._ref_base_id == stored:
-                    sets.append(_kernel.port_p3_combine(source, [cond.index_ref], 1))
+                    sets.append(_kernel.port_p3_combine(source, [cond._reference_index()], 1, _owned=True))
                     continue
                 if cond._ref_base_id != base:
                     own = self._ref_base_id if self.is_ref else self._require_registered()
                     if owner is not self and cond._ref_base_id == own:
                         raise TypeError("a selection of this layer's rows as drawn is not a condition on its merged polygons")
                     raise TypeError("condition rows are receiver-relative and name a different owner")
-                sets.append(cond.index_ref)
+                sets.append(cond._reference_index())
             else:
                 selected = self._p3_attributed(cond)
-                sets.append(selected.index_ref)
-        rows = _kernel.port_p3_combine(mine, sets, mode)
+                sets.append(selected._reference_index())
+        rows = _kernel.port_p3_combine(mine, sets, mode, _owned=True)
         return self._p3_pick(("if_all", "if_any", "if_none")[mode], region, rows)
 
     def _p3_nonpolygon_if(self, conditions, mode):
@@ -1657,7 +1707,7 @@ class Mixin:
         from davinci.cpproute import count_route, reserve_owner
         from davinci.layer import Layer
         base = self._ref_base_id if self.is_ref else reserve_owner(self)
-        mine = self.index_ref if self.is_ref else range(self.size)
+        mine = self._reference_index() if self.is_ref else range(self.size)
         sets = []
         for cond in conditions:  # loop-ok: condition arguments
             if not isinstance(cond, Layer):
@@ -1665,10 +1715,10 @@ class Mixin:
             if cond.is_ref:
                 if cond._ref_base_id != base:
                     raise TypeError("condition rows are receiver-relative and name a different owner")
-                sets.append(cond.index_ref)
+                sets.append(cond._reference_index())
             else:
-                sets.append(self._p3_attributed(cond).index_ref)
-        rows = _kernel.port_p3_combine(mine, sets, mode)
+                sets.append(self._p3_attributed(cond)._reference_index())
+        rows = _kernel.port_p3_combine(mine, sets, mode, _owned=True)
         out = self.select(rows)
         count_route(("if_all", "if_any", "if_none")[mode])
         return out
@@ -1718,14 +1768,17 @@ class Mixin:
         """
         from davinci.selects import TEXT_BOX_DBU
         from davinci.cpproute import count_route
+        from davinci.layer import Layer
         self._require_kind("text")
         want, glob, mode = text_args(args, "texts_not" if negate else "texts")
         count_route("texts_not" if negate else "texts")
         base = self._refbase()
         arr = self._text_array if base is None else base.text_array
-        rows = _kernel.port_p3_matching(arr.text, want, glob, negate)
+        native = isinstance(self, Layer)
+        rows = _kernel._p3_matching_array(arr, want, glob, negate, _owned=native)
         if base is not None:
-            rows = _kernel.port_p3_combine(self.index_ref, [rows], 1)
+            index = self._reference_index() if native else self.index_ref
+            rows = _kernel.port_p3_combine(index, [rows], 1, _owned=native)
         if mode is None:
             return self.select(rows)
         return self._p3_label_boxes(rows, TEXT_BOX_DBU)
@@ -1767,12 +1820,10 @@ class Mixin:
         self._require_kind("polygon")
         if variables is not None and not isinstance(variables, dict):
             raise TypeError(f"selected_if takes variables as a dict, got {type(variables).__name__}")
-        program = compile_expression(expression)
-        code = []
-        root = expression_code(program.tree, variables or {}, code)
+        program = _kernel.port_expr_lower(compile_expression(expression).tree, variables)
         region, props, original = self._p3_predicate_operand()
         try:
-            rows = _kernel.port_p3_expression(region, code, root, props, self._dbu())
+            rows = _kernel.port_p3_expression(region, program, None, props, self._dbu(), _owned=True)
         except (ValueError, IndexError) as exc:
             if str(exc).startswith("unknown expression name: "):
                 name = str(exc).removeprefix("unknown expression name: ")
@@ -1783,7 +1834,7 @@ class Mixin:
         answer = self._cpp_reference("selected_if", region, rows, region.select(rows), merged=False)
         answer._props = None if props is None else props.select(rows)
         if self._net is not None:
-            answer._net = _kernel.port_p3_gather(_kernel.port_p3_gather(self._net, original), rows)
+            answer._net = _kernel.port_p3_gather(_kernel.port_p3_gather(self._net, original, _owned=True), rows, _owned=True)
             answer._net_frame = self._net_frame
         return answer
 
@@ -1815,17 +1866,15 @@ class Mixin:
         """
         from davinci import flatness
         from davinci.cpproute import _key
-        from davinci.placement import _stored_rings, layout_tree, _memory_box_bytes
 
         if self._cpp_hollow() or flatness._is_flat_already(self):
             return self._p3_stored_region(), self._props, None
-        sizes, x, y, original = layout_tree(self._layout).expand(
-            *_stored_rings(self), with_source=True, host=True, threads=1,
-            budget=_memory_box_bytes())
+        sizes, x, y, original = _kernel._p2_predicate_images(self)
         source = _kernel.Region.from_rings(_key(self), x, y, sizes, merge=False)
         props = self._props
         if props is not None:
-            props = _kernel.NumericProps.from_props(props, self.size, numeric_only=False).select(original)
+            store = _kernel.NumericProps.from_props(props, self.size, numeric_only=False)
+            props = _kernel._p2_select_props(store, original)
         return source, props, original
 
     def select_if(self, expression, variables=None):
@@ -1865,17 +1914,22 @@ class Mixin:
             Native boxed label geometry.
         """
         from davinci.cpproute import _key, count_route, CppLayer
+        from davinci._core import _p3_project_labels
         from davinci.placement import layout_tree
         from davinci.layout import design_is_flat
         base = self._refbase()
         arr = self._text_array if base is None else base.text_array
         if base is not None:
-            rows = _kernel.port_p3_gather(self.index_ref, rows)
-        points = _kernel.port_p3_points(arr.x, arr.y, arr.cell_trans_id, rows)
+            rows = _kernel.port_p3_gather(self._reference_index(), rows, _owned=True)
+        columns = tuple(_stored_column(arr, name) for name in ("x", "y", "cell_trans_id"))
+        points = _kernel.port_p3_points(*columns, rows, _owned=True)
         x, y = points[:2]
         if self._layout is not None and not design_is_flat(self._layout):
-            _sizes, x, y = layout_tree(self._layout).expand(*points, host=True, threads=1)
-        stream = _kernel.port_p3_boxes(x, y, grow)
+            x, y = _p3_project_labels(layout_tree(self._layout), points)
+        stream = _kernel.port_p3_boxes(x, y, grow, _owned=True)
+        # The ring reader admits external uint64 coordinates through its array interface.
+        stream = tuple(c.export() if isinstance(c, _kernel._P3Column) and c.dtype.name == "uint64" else c
+                       for c in stream)  # loop-ok: three ring columns
         handle = _kernel.Region.from_rings(_key(self), *stream, merge=False)
         count_route("texts_boxes")
         return CppLayer.born("polygon", self, handle, merged=False)
@@ -1910,7 +1964,7 @@ class Mixin:
                 raise ValueError(f"with_length takes lengths in microns, not {value}")
         name = "without_length" if negate else "with_length"
         if pairs:
-            rows = _kernel.port_p3_pair_length(self.edge_pair_array, lo, hi, exact, negate, both)
+            rows = _kernel.port_p3_pair_length(self.edge_pair_array, lo, hi, exact, negate, both, _owned=True)
             return self.select(rows)
         stored = _cell_frame_edge_rows(self)
         if stored is not None:
@@ -1985,7 +2039,7 @@ class Mixin:
         lower = (1, 0) if lower_all or lower_none else direction(lo, limit, exact, name)
         upper = (1, 0) if exact or upper_all or upper_none else direction(hi, limit, where=name)
         rows = _kernel.port_p3_pair_angle(array, lower, upper, exact, negate,
-                                          lower_all, upper_all, lower_none, upper_none)
+                                          lower_all, upper_all, lower_none, upper_none, _owned=True)
         return self.select(rows)
 
     def with_internal_angle(self, *bounds):
@@ -2032,10 +2086,10 @@ class Mixin:
             first, sizes = self._offsets, self._sizes
             base_id = self._require_registered()
         else:
-            first = _kernel.port_p3_gather(base.offsets, self._index_ref)
-            sizes = _kernel.port_p3_gather(base.sizes, self._index_ref)
+            first = _kernel.port_p3_gather(_stored_column(base, "offsets"), self._index_ref, _owned=True)
+            sizes = _kernel.port_p3_gather(_stored_column(base, "sizes"), self._index_ref, _owned=True)
             base_id = self._ref_base_id
-        index = _kernel.port_p3_implicit(first, sizes, rows)
+        index = _kernel.port_p3_implicit(first, sizes, rows, _owned=True)
         out = Layer("edge_ref", self._layer, self._datatype, layout=self._layout)
         out._ref_base_id, out._index_ref = base_id, index
         out._edge_owner_id = self._edge_owner_id
@@ -2115,7 +2169,7 @@ class Mixin:
                 other._require_kind("polygon")
             theirs = argument._p3_edges_read(merge=bool(counts))[1]
             region = self._p3_region()
-            rows = _kernel.port_p3_region_edge_relation(region, theirs, lo, hi, negate)
+            rows = _kernel.port_p3_region_edge_relation(region, theirs, lo, hi, negate, _owned=True)
             return self._p3_pick(name, region, rows)
         receiver, mine = self._p3_edges_read()
         if mode == "interacting" and not counts and not self._raw and not argument._raw:
@@ -2215,7 +2269,7 @@ class Mixin:
             if values[0] not in family:
                 name = "without_angle" if negate else "with_angle"
                 raise ValueError(f"{name} takes an angle in degrees or one of ('ortho', 'diagonal', 'diagonal_only'), got {values[0]!r}")
-            return _kernel.port_p3_edge_angle(edges, (1, 0), (1, 0), negate=negate, family=family[values[0]])
+            return _kernel.port_p3_edge_angle(edges, (1, 0), (1, 0), negate=negate, family=family[values[0]], _owned=True)
         if len(values) == 2 and values[0] is None:
             values[0] = -90
         spelling = values[0]
@@ -2227,7 +2281,7 @@ class Mixin:
         name = "without_angle" if negate else "with_angle"
         lower = direction(spelling, limit, exact, name)
         upper = lower if exact else direction(values[1], limit, where=name)
-        return _kernel.port_p3_edge_angle(edges, lower, upper, exact, negate, absolute)
+        return _kernel.port_p3_edge_angle(edges, lower, upper, exact, negate, absolute, _owned=True)
 
     def _p3_corners(self, args, negate):
         """Dispatch a complete polygon column to the existing native corner kernel.
@@ -2253,9 +2307,9 @@ class Mixin:
             raise TypeError(f"{name}({args[1]!r}) is an EDGE option; a polygon receiver measures a CORNER angle over the whole circle and the reference refuses the word on a polygon layer too")
         hi = float(args[1]) if len(args) == 2 else lo + .0001
         if self._raw:
-            incoming, outgoing = _kernel.port_p3_corners(self._p3_corner_region(), corner_bound(lo), corner_bound(hi), negate, True)
+            incoming, outgoing = _kernel.port_p3_corners(self._p3_corner_region(), corner_bound(lo), corner_bound(hi), negate, True, _owned=True)
         else:
-            incoming, outgoing = _kernel.port_p3_merged_corners(self._p3_region(), lo, hi, negate)
+            incoming, outgoing = _kernel.port_p3_merged_corners(self._p3_region(), lo, hi, negate, _owned=True)
         count_route("without_angle" if negate else "with_angle")
         return pair_layer(self, incoming, outgoing)
 
@@ -2311,7 +2365,7 @@ class Mixin:
         """
         from davinci import flatness
         if not self._cpp_hollow() and flatness._is_flat_already(self):
-            value, wide = _kernel.port_p3_raw_area(*self._host_row_vertices(), guard_total=self._raw)
+            value, wide = _kernel.port_p3_raw_area(*_flat_area_columns(self), guard_total=self._raw)
             if self._raw or wide:
                 return value
         region = self._p3_region()
@@ -2350,12 +2404,12 @@ class Mixin:
         """
         from davinci import flatness
         if self._cpp_hollow() or flatness._is_flat_already(self):
-            return self.index_ref if self.is_ref else range(self.size)
+            return self._reference_index() if self.is_ref else range(self.size)
         from davinci.placement import layout_tree, _stored_rings
         source = layout_tree(self._layout).expand(*_stored_rings(self), with_source=True, host=True, threads=1)[3]
         if self.is_ref:
-            source = _kernel.port_p3_gather(self.index_ref, source)
-        return _kernel.port_p3_occurrence_ids(source, stride)
+            source = _kernel.port_p3_gather(self._reference_index(), source, _owned=True)
+        return _kernel.port_p3_occurrence_ids(source, stride, _owned=True)
 
     def ongrid(self, *grid):
         """Test polygon vertices against scalar grids in the native kernel.
@@ -2383,7 +2437,7 @@ class Mixin:
         gy = gx if len(grid) == 1 else int(window((grid[1],), self._dbu(), 1)[0])
         if gx < 0 or gy < 0:
             raise ValueError("ongrid requires a positive grid value")
-        points = _kernel.port_p3_grid(self._p3_region(), gx, gy, self._raw)
+        points = _kernel.port_p3_grid(self._p3_region(), gx, gy, self._raw, _owned=True)
         count_route("ongrid")
         return pair_layer(self, points, points)
 

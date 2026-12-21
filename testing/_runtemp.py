@@ -134,6 +134,11 @@ TEST_TMP = private_root(os.environ.get("DAVINCI_TEST_TMP", default_root()))
 # a .pyc is written by rename, so concurrent writers cannot corrupt it,
 # and eight workers compiling 231 modules each would be pure waste.
 sys.pycache_prefix = os.path.join(TEST_TMP, "pycache")
+# AND FOR EVERY INTERPRETER THE RUN STARTS: the workers of a parallel run,
+# and the Python a test starts itself (a child that imports the unit
+# suite's helpers, a pytest run inside a test) -- each would otherwise write
+# its byte code beside the source it imports, in the tree.
+os.environ["PYTHONPYCACHEPREFIX"] = sys.pycache_prefix
 
 # A WORKER OF A PARALLEL RUN GETS ITS OWN ROOT. ``pytest -n auto`` (xdist)
 # starts every worker as a fresh interpreter with PYTEST_XDIST_WORKER set

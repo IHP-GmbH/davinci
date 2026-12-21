@@ -1,9 +1,9 @@
 Hardware: CPU and GPU
 =====================
 
-**The CPU does the work. A GPU is optional: on a GPU run, two operations go to the GPU,
-and only where that machine's own measurements predict a saving.** Everything else
-runs on the CPU exactly as on a CPU run.
+**The CPU does the work. A GPU is optional: by default the operations below go to the GPU,
+each call where that machine's own measurements give the device the call.** Everything
+else runs on the CPU exactly as on a CPU run, and the answers are the same either way.
 
 .. list-table::
    :header-rows: 1
@@ -13,15 +13,15 @@ runs on the CPU exactly as on a CPU run.
      - settings
      - what computes where
    * - default
-     - ``device="cpu"``
-     - every command on the CPU, in C++ (with NumPy)
+     - ``device="auto"``, ``gpu="auto"``
+     - the C++ route on the CPU, except the operations below, which go to the **OpenCL
+       device lane** (a CPU run on a machine without a usable GPU)
+   * - CPU
+     - ``device="cpu"`` or ``gpu="off"``
+     - every command on the CPU, in C++ (with NumPy); no device library is opened
    * - GPU
-     - ``device="gpu"``
-     - the C++ route on the CPU, except the two operations below, which may go to the
-       **OpenCL device lane**
-   * - ``"auto"``
-     - ``device="auto"``
-     - stays on the CPU in 1.3.1
+     - ``device="gpu"`` or ``gpu="on"``
+     - as the default, and a warning once when no GPU is usable
 
 Threads and the memory ceiling are settings of their own:
 :attr:`~davinci.Settings.threads`, :attr:`~davinci.Settings.max_threads`,
@@ -41,39 +41,40 @@ the unequal-CPU KLayout comparison and the same-CPU memory-budget trade.
 What the GPU does and does not speed up
 ---------------------------------------
 
-On a GPU run (``device="gpu"``), these two operations may run on the GPU:
+On a default or GPU run, these operations may run on the GPU:
 
-- a **one-layer** ``space`` or ``isolated`` check (one layer against itself);
-- the joins of a **net extraction** (:class:`~davinci.Connectivity` nets, which the
-  antenna check builds on); the union of the joined rings stays on the CPU.
+- every **distance check**: one-layer ``space`` and ``isolated``, two-layer ``separation``,
+  ``overlap``, ``enclosing``, ``enclosed`` (flat, and the deep ``enclosed`` pass), a polygon's
+  own ``width`` and ``notch``, and each under ``props_eq`` / ``props_ne`` between ``nets`` answers;
+- the joins of a **net extraction** (:class:`~davinci.Connectivity` nets, which the antenna
+  check builds on) where the device path holds no more host memory than the host join;
+- the **merges'** box clusters and coalesced-rectangle unions, where the process holds the device;
+- ``interacting`` / ``not_interacting`` between two merged layers without holes, of 16,384
+  polygons or more: the net extraction's device join, every pair re-derived on the host.
 
 Everything else stays on the CPU, on a GPU run as on a CPU run:
 
-- ``width`` and ``notch`` (checks inside one polygon);
-- the two-layer checks: ``separation``, ``overlap``, ``enclosing``, ``enclosed``;
-- a ``space`` or ``isolated`` with ``whole_edges``;
-- booleans, merges, sizing, selections, edges, density, fill and reading or writing a
-  layout;
+- a distance check with ``whole_edges``, a ``negative`` one, or one returning edge ids;
+- booleans, sizing, other selections (``interacting`` too, on a raw layer),
+  edges, density, fill, the antenna check's per-net areas and perimeters, and layout I/O;
 - a check with a coordinate past ±2\ :sup:`29` database units (every check of a run
   whose coordinates are stored in 64 bits);
 - a check larger than the device's memory budget, and every call on a machine without a
   usable OpenCL device.
 
-The two GPU operations are a part of a deck run, not the whole of it: a deck that spends
-little of its time in one-layer spacing and net extraction gains little from a GPU.
+Every device path is exact, so the lane takes its work wherever the machine's measurements
+give the device the call, even where it is not faster.
 
-How a GPU call is checked. The lane answers each polygon it can decide exactly and hands
-the rest back to the CPU code in the same call, so a GPU call returns the CPU's rows. The
-suite compares the lane's rows with the CPU kernels' rows on an OpenCL device
-(``testing/unit/test_cpplane.py``, ``test_cppgpu.py``, ``test_cppnetlane.py``). A device
-answer that fails validation is recomputed on the CPU and counted as
-``rejected_answers`` in ``davinci._kernel.lane_counters()``; a nonzero count is an
-engine fault and is logged as a warning.
+How a GPU call is checked. The lane answers each polygon it can decide exactly and hands the
+rest back to the CPU code in the same call; the host re-derives every device row's marker
+with the CPU pair rules (and checks its nets under a net constraint), so a GPU call returns
+the CPU's rows, compared byte for byte in ``testing/unit/test_cpplane*.py``, ``test_cppgpu.py``
+and ``test_cppnetlane.py``. A device answer that fails validation is recomputed on the CPU and
+counted as ``rejected_answers`` in ``davinci._kernel.lane_counters()``: an engine fault, logged.
 
-Which GPUs. The lane is plain OpenCL 1.2, opened at run time (``libOpenCL.so.1``); it
-needs no particular vendor. The distance check needs 64-bit floating point
-(``cl_khr_fp64``). Net joins use integer arithmetic only. The 1.3.1 whole-deck
-measurements below used an NVIDIA RTX 5070 Laptop GPU.
+Which GPUs. The lane is plain OpenCL 1.2, opened at run time (``libOpenCL.so.1``); it needs
+no particular vendor. The distance check needs 64-bit floating point (``cl_khr_fp64``). Net
+joins use integer arithmetic only. The 1.3.1 measurements below used an RTX 5070 Laptop GPU.
 
 Measured on a laptop
 --------------------
@@ -139,15 +140,15 @@ What this shows, and what it does not:
 Running on the GPU
 ------------------
 
-**Step 1 -- measure the machine once.** A GPU run uses the device only after it has
-measured the device against the CPU on this machine. Until those measurements exist for
-the machine, its CPUs, thread count, CPU affinity and driver, a GPU run stays on the CPU
-and loads no device driver. One run with ``DAVINCI_OPENCL_RECALIBRATE=1`` measures and
-caches them:
+**Step 1 -- the machine is measured once.** A GPU run uses the device only after it has measured
+the device against the CPU on this machine. The first run that may use the device (``"auto"`` or
+``"gpu"``) on a machine with no measurements for this engine build measures them once, in a child
+process, and caches them; a measurement that leaves no evidence is not retried for that build. To
+measure again (a new driver, another thread count), run once with ``DAVINCI_OPENCL_RECALIBRATE=1``:
 
 .. code-block:: bash
 
-   DAVINCI_DEVICE=gpu DAVINCI_OPENCL_RECALIBRATE=1 python3 run_drc.py --path=chip.gds
+   DAVINCI_OPENCL_RECALIBRATE=1 python3 run_drc.py --path=chip.gds --device=gpu
 
 It times fixed workloads at two sizes, plus a marker-heavy ``space`` workload, on each
 eligible device and on the C++ CPU path at the run's thread count, checks that the rows
@@ -171,12 +172,14 @@ count or affinity mask is a different cache entry.
    print(davinci._cppgpu.device_counts())    # calls the GPU answered, per command
    print(davinci._cppgpu.fallback_counts())  # calls asked of the GPU that the CPU answered
 
-A rule deck names no device, so a deck run takes it from the environment; the runner's
-table workers inherit it:
+A rule deck names no device: a deck run takes it from the runner's ``--device``
+(``"auto"`` unless given), which the deck's auto setup sets as the engine's device and,
+through ``DAVINCI_DEVICE``, in every process the runner starts (a ``DAVINCI_DEVICE``
+already in the environment is overridden):
 
 .. code-block:: bash
 
-   DAVINCI_DEVICE=gpu python3 run_drc.py --path=chip.gds
+   python3 run_drc.py --path=chip.gds --device=gpu
 
 With measurements cached, a GPU run reads them without loading a driver, and opens the
 device only when it pays: at the first call whose predicted saving -- or the running
@@ -220,7 +223,7 @@ platform or device name (for example, ``5070``):
 
 .. code-block:: bash
 
-   DAVINCI_DEVICE=gpu DAVINCI_OPENCL_DEVICE=nvidia python3 run_drc.py --path=chip.gds
+   DAVINCI_OPENCL_DEVICE=nvidia python3 run_drc.py --path=chip.gds --device=gpu
 
 or, from Python, :attr:`~davinci.Settings.gpu_devices` (read when that environment
 variable is unset), which also takes an index from the machine probe's listing:
@@ -284,16 +287,42 @@ else ``~/.cache/davinci/machine``; :attr:`~davinci.Settings.machine_probe` (``ca
 without opening any device library. The GPU run above makes its own measured choices
 through the OpenCL lane.
 
+**A new engine build is measured on its own.** The lane's measurements belong to one
+engine build, so the first ``"auto"`` (or ``"gpu"``) run of a new build on a machine with
+an OpenCL GPU measures it once, in a child process (the run's own processes never open
+the driver to measure, so table workers forked later keep a working lane), under a lock
+in the lane's cache folder; every later run reads the result. ``install.sh`` does this at
+the end of an install, and records each OpenCL device's launch facts (compute units, the
+largest work-group, local memory, preferred and native int/long vector widths, and on
+NVIDIA the compute capability and warp size) in ``machine-profile.json``, with each CUDA
+device's compute capability, launch limits and unified memory (``pageable_memory_access``:
+its kernels read pageable host memory, HMM; ``managed_memory``,
+``concurrent_managed_access``); the same facts are in
+``davinci.machine.probe().accelerators``. The lane sizes its work-groups from the
+device: a multiple of the kernel's preferred size, and its one-group scan as wide as
+the device and its local memory allow; its kernels are scalar, which is the native
+form where the device reports vector widths of 1 (NVIDIA and AMD GPUs).
+
+**The card's slots.** Opening a device costs a process its OpenCL context, 100-200 MiB
+of host memory, so a run uses each device through a fixed number of slots, as many as the
+machine has processor threads (``DAVINCI_LANE_DEVICE_SLOTS`` fixes the count): an
+automatic run's process opens the device only while it holds one of its slots (a lock
+file in the lane's cache folder, the holder's pid inside), keeps the slot until it exits,
+and the card's memory share is divided among the live holders at each call, so a deck
+run's table workers all use the card and together stay within its share. A process that
+finds every slot held answers on the CPU, with the same answers, and asks again at its
+next call.
+
 Helpers that load a device driver (accelerator enumeration, OpenCL calibration) run in
 a separate process with a CPU time limit, a wall deadline that kills the helper's whole
 process group, crash isolation and an output size limit, but no address-space or data
 limit: device drivers can reserve virtual address space beyond their physical
-allocations. Driver virtual-memory use was not measured for 1.3.1.
+allocations. Driver virtual-memory use is not measured.
 Other helpers run under an address-space ceiling
 (``RLIMIT_AS``).
 
-The GPU operations in this release are the eligible one-layer distance checks
-and net joins described above.
+The GPU operations in this release are the distance checks, net joins and merge pieces
+described above.
 
 The installer
 -------------
@@ -302,4 +331,105 @@ The installer
 to each and the run-times present, and says which of them this release computes on. It
 offers the OpenCL loader only for a GPU with its driver -- inside the environment or
 from the package manager, as the install route decides -- and installs no driver.
-``docs/INSTALLING.md`` in the repository has the details.
+``docs/INSTALLING.md`` in the repository has the details. It also records what the
+build decided about the CUDA routes (below), from the package's ``cuda-routes.txt``.
+
+The compute routes
+------------------
+
+The device lane reaches a device by one of four device routes, and every one answers
+the CPU kernels' rows exactly:
+
+=====  ================  =============================================================
+route  name              what runs
+=====  ================  =============================================================
+1      ``opencl``        the OpenCL C kernels on a GPU, built by its driver at run time
+2      ``cuda``          the same kernels on a CUDA card, compiled by the package build
+                         for the card's exact architecture; buffers in its memory
+3      ``cuda-uvm``      the same kernels on unified memory, one address space for
+                         host and card (placed per ``DAVINCI_CUDA_UVM_FORM``, below);
+                         only where the build built it, on a card that reads
+                         pageable host memory (HMM)
+4      ``tandem``        the CPU pipeline and the device on one distance check at
+                         once, the subjects split by the two measured costs
+5      ``opencl-cpu``    the OpenCL C kernels on a CPU OpenCL device (PoCL)
+6      ``cpu``           the native C++ kernels alone
+=====  ================  =============================================================
+
+``"auto"`` measures every route the machine offers, once per engine build, and each
+operation takes the fastest exact one; ``DAVINCI_GPU_ROUTE`` (a list of the names
+above) narrows the offer, and the tandem runs only where it is named, since no whole run
+has yet measured it faster. The merges' two pieces -- ``clusters`` (a merge's touching
+boxes labelled on the device, from 65,536 boxes) and ``union`` (a coalesced cluster of
+rectangles unioned on its compressed grid, answered where the CPU's union is canonical)
+-- run wherever the process already holds the device lane; ``DAVINCI_GPU_ROUTE`` naming
+them (``merges`` for both) runs them as well. Their answers are the CPU's.
+
+An automatic run holds a card through the route whose process needs the least host memory
+(OpenCL loads the loader, every vendor's implementation and a just-in-time compiler, about
+0.2 GiB) unless a heavier route is at least 1.5x faster, and keeps one route per card for both
+operations unless another saves a third more. ``python -m testing.gpu_checks routes`` measures
+the routes, and route 3's forms with ``--uvm-forms``, on your machine.
+
+The build compiles the CUDA routes' kernels for the cards it finds before it compiles
+anything else (``nvcc`` and the cards' compute capabilities; ``DAVINCI_NVCC`` and
+``DAVINCI_CUDA_ARCH`` override them), and a machine without the toolkit or a card builds
+without them. The lane's device memory is bounded by
+:attr:`~davinci.Settings.max_gpu_memory_gb` and by three quarters of the card's memory.
+
+Route 3 (unified memory, the ``nvidia_uvm`` driver) is built where a card has managed
+memory with concurrent access and reads pageable host memory (HMM), and the driver exports
+the placement calls (``cuMemAdvise``, ``cuMemPrefetchAsync``); the package's
+``cuda-routes.txt`` says so on its second line, or why not (``DAVINCI_CUDA_UVM=1`` builds it
+for another machine, ``0`` never). It runs the same kernels as route 2 with its memory
+placed in one of these forms, the answers the same in each; unset, ``advised``, ``staged``,
+``mapped`` and ``system`` are each offered as a device of their own and measured, and
+``DAVINCI_CUDA_UVM_FORM`` names one form alone (``managed`` only when named):
+
+============  ===============================================================================
+form          what it does
+============  ===============================================================================
+``managed``   managed memory, no hints, the lane's staged copies (route 3 as first built)
+``staged``    managed memory placed: working buffers preferred on the card and prefetched
+              there before use, staging halves on the host mapped for the card; staged copies
+``advised``   placed, and the transfers in place: the range the host maps comes to the
+              host first, the host writes a check's inputs into it and they are prefetched to
+              the card before the kernel; the outputs prefetched back before the host reads
+              them; no pinned staging
+``mapped``    as ``advised``, except that the inputs stay in host memory, mapped for the
+              card, which reads them over the bus where they lie (zero-copy on managed memory)
+``system``    HMM zero-copy: the buffers are the host's own pageable memory, which the card
+              reads and writes through the host's page tables; no managed memory, no copy
+============  ===============================================================================
+
+Each form is measured (and cached) as a device of its own, and ``"auto"`` takes route 3,
+and which form, only where it measures the better route. A card without HMM (a laptop GPU, typically) never
+gets route 3; the lane's choice report says why (``cuda-uvm: not offered: ...``).
+
+The run plan
+------------
+
+``davinci.machine.plan_run(tables)`` plans a rule-deck run from the same probe and budget:
+as many rule tables at once as the threads the process may use (its CPU affinity, within
+a cgroup's CPU quota), never more than ``tables`` (``0``: no limit) nor more than the
+budget's memory holds at 256 MiB a table, and at least one; the run's threads, which a
+deck's table scheduler shares among the tables; the memory budget the tables' measured
+admission keeps their peaks under (the memory the process may still use, within a cgroup
+limit, less the reserve: never an out-of-memory stop); the GPU, held by one table worker
+at a time; and any NPU, reported only. Its ``line`` is the run log's ``[PLAN]`` line.
+
+.. code-block:: python
+
+   import davinci.machine
+
+   plan = davinci.machine.plan_run(40)
+   print(plan["line"])                        # the run log's [PLAN] line
+   print(plan["tables"], plan["threads"], plan["memory_bytes"])
+
+Each rule deck's runner calls it in its **auto setup**, the deck's default (``--auto``),
+which no switch turns off: the plan decides the tables at once, their threads and memory
+and the engine's device setting (the runner's
+``--device``, ``"auto"`` unless given), and a ``--table_jobs``, ``--mp``,
+``--max_threads`` or ``--max_memory_gb`` given to the runner is accepted and named in the
+``[PLAN]`` line as overridden, not used. A run is bounded by bounding its process: its
+CPU affinity and a cgroup's CPU quota and memory limit, which the plan reads.

@@ -17,11 +17,12 @@
  */
 
 #pragma once
+#include "port/p5/graph.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
 namespace davinci::port::p4 {
-std::vector<double> measure(const std::int64_t* x, const std::int64_t* y,
-    const std::int64_t* sizes, const std::int64_t* offsets, std::int64_t n,
+std::vector<double> measure(p5::ColumnView x, p5::ColumnView y,
+    p5::ColumnView sizes, p5::ColumnView offsets, std::int64_t n,
     const std::string& key, std::int64_t dbu);
 }

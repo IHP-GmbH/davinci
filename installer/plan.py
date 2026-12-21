@@ -81,7 +81,7 @@ CONFIG_KEYS = {"route": ROUTES, "sources": pkgs.SOURCES,
                "opencl": ("include", "skip", "local", "system"),
                "prefix": None, "python": hwdetect.PYTHONS, "march": None,
                "link_bin": None, "engine_gpu": ("off", "auto"),
-               "engine_tmp": None}
+               "engine_tmp": None, "tune": ("on", "off")}
 
 
 class ConfigError(ValueError):
@@ -154,10 +154,10 @@ def write_config(path, answers, inventory=()):
         "# replay: ./install.sh --yes --config %s" % path,
         "# keys: route (environment|system|commands), sources "
         "(enabled|official|thirdparty), opencl (include|skip), prefix, "
-        "python, march, link_bin, engine_gpu (off|auto), engine_tmp "
-        "(a folder|default)"]
+        "python, march, tune (on|off), link_bin, engine_gpu (off|auto), "
+        "engine_tmp (a folder|default)"]
     for key in ("route", "sources", "opencl", "prefix", "python", "march",
-                "link_bin", "engine_gpu", "engine_tmp"):
+                "tune", "link_bin", "engine_gpu", "engine_tmp"):
         if answers.get(key):
             lines.append("%s = %s" % (key, answers[key]))
     if inventory:
@@ -752,7 +752,7 @@ def decide(facts, options, system=None, workdir=None):
         ``hwdetect.detect`` output.
     options : dict
         ``route``, ``sources``, ``mode``, ``prefix``, ``env``, ``python``,
-        ``runtimes``, ``wheelhouse``, ``source``, ``march``,
+        ``runtimes``, ``wheelhouse``, ``source``, ``march``, ``tune``,
         ``link_bin``.
     system : hwdetect.System or None
         The machine (routes system / commands read its package metadata).
@@ -996,6 +996,16 @@ def decisions(facts, plan):
                         f for f in cpu["flags"] if f != "hypervisor") or "-"),
                     "rule": "every source build targets the CPU it runs on "
                     "(native); a wheel is generic"})
+        if plan["options"].get("tune"):
+            out.append({"setting": "tuned build", "value": "on (DAVINCI_TUNE=1)",
+                        "fact": "this CPU by name, link-time optimisation with "
+                        "its jobs from this machine's measured LTO memory "
+                        "(installer/ltomem.py; the first tuned build: every "
+                        "usable CPU, and measured), "
+                        "-fno-semantic-interposition -fno-plt "
+                        "-fno-math-errno",
+                        "rule": "--tune: same answers (-ffp-contract=off "
+                        "kept), measured before it becomes the default"})
         out.append({"setting": "compilers at once",
                     "value": str(plan["build_jobs"]),
                     "fact": "%.1f GiB available%s, %d usable CPUs" % (
@@ -1283,8 +1293,9 @@ def _plan_lines(plan):
                          " ".join(plan["conda_packages"])))
     lines.append("engine    %s: %s" % (eng["kind"], eng["why"]))
     if eng["kind"] == "source":
-        lines.append("build     -march=%s, %d parallel compilers" % (
-            opt.get("march") or "native", plan["build_jobs"]))
+        lines.append("build     -march=%s%s, %d parallel compilers" % (
+            opt.get("march") or "native",
+            ", tuned" if opt.get("tune") else "", plan["build_jobs"]))
     for entry in plan["runtimes"]:
         state = entry["choice"] if not entry["present"] or \
             entry["choice"] != "present" else "present (%s)" % entry["present"]
@@ -1378,8 +1389,9 @@ def routes_report(facts, options, system, workdir=None):
                      env["environment"]["python_version"],
                      " ".join(env["conda_packages"]), env["engine"]["kind"]))
     if env["engine"]["kind"] == "source":
-        lines.append("          build -march=%s, %d parallel compilers" % (
-            options.get("march") or "native", env["build_jobs"]))
+        lines.append("          build -march=%s%s, %d parallel compilers" % (
+            options.get("march") or "native",
+            ", tuned" if options.get("tune") else "", env["build_jobs"]))
     lines.append("(b) system      -> /opt/davinci (sudo ./install.sh), and "
                  "(c) commands -> ~/davinci; packages per source:")
     seen = None
@@ -1616,6 +1628,7 @@ def shell_lines(plan, answers_path=""):
               "ENGINE_PATH": eng["path"],
               "BUILD_JOBS": str(plan["build_jobs"]),
               "MARCH": opt.get("march") or "native",
+              "TUNE": "1" if opt.get("tune") else "0",
               "SYSTEM_PKGS": " ".join(plan["system_packages"]),
               "MISSING_PKGS": " ".join(sysplan.get("missing") or []),
               "META_KNOWN": "1" if (sysplan.get("metadata") or {}).get(
@@ -1659,11 +1672,13 @@ def answers_of(plan):
     -------
     dict
         ``route``, ``sources``, ``opencl``, ``prefix``, ``python``,
-        ``march``, ``link_bin``.
+        ``march``, ``tune``, ``link_bin``.
     """
     opt = plan["options"]
     out = {"route": plan["route"], "prefix": opt["prefix"],
            "march": opt.get("march") or "native"}
+    if opt.get("tune"):
+        out["tune"] = "on"
     if plan["route"] != "environment":
         out["sources"] = plan["system"]["sources"]
     if opt.get("python"):
@@ -1853,7 +1868,8 @@ def _options(args):
         name, _, choice = item.partition("=")
         runtimes[name.strip()] = choice.strip()
     answered = set(config)
-    for key in ("route", "sources", "prefix", "python", "march", "link_bin"):
+    for key in ("route", "sources", "prefix", "python", "march", "link_bin",
+                "tune"):
         if getattr(args, key, None):
             answered.add(key)
     if runtimes:
@@ -1871,6 +1887,7 @@ def _options(args):
             "route": route, "sources": args.sources or config.get("sources"),
             "python": args.python or config.get("python"),
             "march": args.march or config.get("march") or "native",
+            "tune": bool(args.tune) or config.get("tune") == "on",
             "link_bin": link, "runtimes": runtimes,
             "wheelhouse": args.wheelhouse or "", "source": args.source or "",
             "answered": sorted(answered), "config": path,
@@ -1899,6 +1916,7 @@ def _parser():
                         default="auto")
     parser.add_argument("--python", choices=hwdetect.PYTHONS)
     parser.add_argument("--march")
+    parser.add_argument("--tune", action="store_true")
     parser.add_argument("--runtimes", choices=("local", "system", "skip"))
     parser.add_argument("--runtime", action="append", metavar="NAME=CHOICE")
     parser.add_argument("--wheelhouse")

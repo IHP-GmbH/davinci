@@ -41,6 +41,11 @@ import test_cpproute_distance as dist
 
 from davinci import _cppgpu, _kernel, cpproute
 from davinci.settings import GPU_DISTANCE_MIN_EDGES, Settings, settings
+from _deliberate import forking
+
+#: The lane is set up on a real device here, so a CPU run (--device=cpu) DESELECTS this module
+#: (conftest: the gpu marker) and never touches the card; unitsgpu-full (--device=gpu) runs it.
+pytestmark = pytest.mark.gpu
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -58,16 +63,21 @@ def _lane_on_any_device():
 
 @pytest.fixture(autouse=True)
 def _restored():
-    """The session's device and threshold put back after each test.
+    """The GPU path named, and the session's settings put back after each test.
+
+    THIS MODULE TESTS THE GPU PATH, so it names it (``settings.gpu = "on"``)
+    whatever the session's path: a CPU session runs with the switch
+    ``"off"``, which keeps every command on the host.
 
     Yields
     ------
     None
         Nothing.
     """
-    before = (settings.device, settings.gpu_distance_min_edges)
+    before = (settings.device, settings.gpu_distance_min_edges, settings.gpu)
+    settings.gpu = "on"
     yield
-    settings.device, settings.gpu_distance_min_edges = before
+    settings.device, settings.gpu_distance_min_edges, settings.gpu = before
 
 
 @pytest.fixture(scope="module")
@@ -350,6 +360,34 @@ class TestTheChoice:
         settings.gpu_distance_min_edges = 0
         assert not _cppgpu.wants_device(_Region(10 ** 9), None)
 
+    @pytest.mark.parametrize("device", ["gpu", "auto"])
+    def test_never_with_the_switch_off(self, monkeypatch, device):
+        """``gpu = "off"`` keeps every check on the host, whatever the device word."""
+        settings.device = device
+        settings.gpu = "off"
+        settings.gpu_distance_min_edges = 0
+
+        def refused(op=None):
+            raise AssertionError("the lane was asked with the gpu switch off")
+
+        monkeypatch.setattr(_cppgpu, "lane_ready", refused)
+        assert not _cppgpu.wants_device(_Region(10 ** 9), None)
+        assert _cppgpu.lane_request(10 ** 9) == (0, 0)
+        assert _cppgpu.nets_request(10 ** 9) == (0, 0)
+        assert not _cppgpu.uses_device()
+
+    @pytest.mark.parametrize("gpu", ["auto", "on"])
+    def test_auto_offers_the_device(self, monkeypatch, gpu):
+        """The default device word offers the lane what it takes, from the threshold up."""
+        settings.device = "auto"
+        settings.gpu = gpu
+        settings.gpu_distance_min_edges = 1000
+        monkeypatch.setattr(_cppgpu, "lane_ready", lambda op=None: True)
+        assert _cppgpu.uses_device()
+        assert _cppgpu.wants_device(_Region(1000), None)
+        assert not _cppgpu.wants_device(_Region(999), None)
+        assert _cppgpu.asks_for_device() is (gpu == "on")
+
     def test_never_without_a_device(self, monkeypatch):
         settings.device = "gpu"
         settings.gpu_distance_min_edges = 0
@@ -420,8 +458,19 @@ class TestTheSettings:
         assert Settings().device == word.lower()
 
     def test_the_device_default_is_the_cpu(self, monkeypatch):
-        monkeypatch.delenv("DAVINCI_DEVICE", raising=False)
+        """Where the runner's environment keeps the host (``DAVINCI_DEVICE=cpu``)."""
+        monkeypatch.setenv("DAVINCI_DEVICE", "cpu")
         assert Settings().device == "cpu"
+
+    def test_the_device_default_is_auto(self, monkeypatch):
+        """The owner's ruling 8b: the GPU where it is measured faster, else the CPU."""
+        monkeypatch.delenv("DAVINCI_DEVICE", raising=False)
+        assert Settings().device == "auto"
+
+    def test_the_switch_default_is_auto(self, monkeypatch):
+        """The owner's ruling 8: the gpu switch is "auto" unless a run names it."""
+        monkeypatch.delenv("DAVINCI_GPU", raising=False)
+        assert Settings().gpu == "auto"
 
     def test_the_backends_word_is_refused(self, monkeypatch):
         monkeypatch.setenv("DAVINCI_DEVICE", "cuda")
@@ -458,11 +507,41 @@ class TestTheSettings:
         assert own.gpu_distance_min_edges == 1000
         assert type(own.gpu_distance_min_edges) is int
 
-    @pytest.mark.parametrize("device,level", [("gpu", "WARNING"), ("cpu", "DEBUG")])
-    def test_a_lane_without_a_device_says_so_once(self, monkeypatch, caplog, device, level):
-        """No usable OpenCL device: a GPU run is warned once, with the reason."""
+    @pytest.mark.parametrize("device,gpu,forced", [
+        ("gpu", "auto", True), ("auto", "on", True), ("auto", "auto", False), ("cpu", "auto", False)])
+    def test_a_run_that_asks_for_the_device_forces_the_lane(self, device, gpu, forced):
+        """``device = "gpu"`` (or ``gpu = "on"``) hands the lane the forced flag at each request.
+
+        Then every eligible call goes to the device whatever its measured costs
+        predict (``lane::set_forced_device``); ``"auto"`` leaves the measured
+        payback in charge. The flag travels with the budget hand-over, so a
+        change of the setting between commands takes effect on the next one.
+        """
+        before = (settings.device, settings.gpu, _kernel.lane_forced_device())
+        try:
+            settings.device = device
+            settings.gpu = gpu
+            assert _cppgpu._budget_bytes() > 0
+            assert _kernel.lane_forced_device() is forced
+            assert _kernel.lane_device_slots() >= 1
+        finally:
+            settings.device, settings.gpu = before[:2]
+            _kernel.lane_forced_device(before[2])
+
+    @pytest.mark.parametrize("device,gpu,level", [
+        pytest.param("gpu", "auto", "WARNING", id="gpu-WARNING"),
+        pytest.param("auto", "on", "WARNING", id="auto-on-WARNING"),
+        pytest.param("auto", "auto", "DEBUG", id="auto-auto-DEBUG")])
+    def test_a_lane_without_a_device_says_so_once(self, monkeypatch, caplog, device, gpu, level):
+        """No usable OpenCL device: a run that asks for the GPU is warned once, with the reason.
+
+        An ``"auto"`` run on such a machine is a CPU run: it says so at debug level only.
+        A run that keeps every command on the host sets nothing up and says nothing
+        (``test_a_host_run_sets_no_lane_up``).
+        """
         settings.device = device
-        monkeypatch.setattr(_cppgpu, "_ASKED", [])
+        settings.gpu = gpu
+        monkeypatch.setattr(_cppgpu, "_POLICY", _kernel._LanePolicy())
         monkeypatch.setattr(_kernel, "lane_configure", lambda allow, **kwargs: (False, "no OpenCL device"))
         monkeypatch.setattr(_kernel, "lane_ready", lambda op=None: False)
         with caplog.at_level("DEBUG", logger="davinci"):
@@ -472,19 +551,74 @@ class TestTheSettings:
                 if "device lane is off" in r.message and "no OpenCL device" in r.message]
         assert [r.levelname for r in said] == [level]
 
+    @pytest.mark.parametrize("device,gpu", [("cpu", "on"), ("cpu", "auto"), ("auto", "off"),
+                                            ("gpu", "off"), ("cpu", "off")])
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_a_host_run_sets_no_lane_up(self, monkeypatch, caplog, device, gpu, configured):
+        """``settings.device = "cpu"`` or ``settings.gpu = "off"``: no setup, for any caller.
+
+        The product asks ``uses_device()`` before the lane; a direct caller (a test, a
+        benchmark) reaches ``lane_ready`` itself, and on a machine with device evidence the
+        automatic setup used to make the lane ready under the switch "off". Now nothing is
+        set up, read, measured or said, the one setup of the process is not spent (a part
+        of it that may use the device still sets up once), and a lane configured explicitly
+        in the process is still the answer.
+        """
+        calls = []
+        settings.device = device
+        settings.gpu = gpu
+        monkeypatch.setattr(_cppgpu, "_POLICY", _kernel._LanePolicy())
+        monkeypatch.setattr(_kernel, "lane_configure",
+                            lambda allow, **kwargs: calls.append(kwargs) or (False, "no OpenCL device"))
+        monkeypatch.setattr(_kernel, "lane_ready", lambda op=None: configured)
+        monkeypatch.setattr(_kernel, "lane_choice", lambda: "space: cpu\nnets: cpu\n")
+        monkeypatch.setattr(_cppgpu, "_measure_once", lambda *args: pytest.fail("measured"))
+        with caplog.at_level("DEBUG", logger="davinci"):
+            assert _cppgpu.lane_ready() is configured
+            assert _cppgpu.lane_ready("space") is configured
+        assert calls == []
+        assert not [r for r in caplog.records if "device lane" in r.getMessage()]
+        # the device allowed later in the same process: the one setup happens then
+        settings.device, settings.gpu = "auto", "auto"
+        _cppgpu.lane_ready()
+        _cppgpu.lane_ready()
+        assert len(calls) == 1
+
     def test_a_forked_child_asks_the_lane_again(self, monkeypatch):
         """The guard is per process: a child (another pid in the guard) configures afresh, its parent once."""
-        import os
+        import multiprocessing
+        from davinci import _runcontext
 
         calls = []
+        monkeypatch.setattr(_runcontext, "resolve_threads", lambda: 1)
         monkeypatch.setattr(_kernel, "lane_configure",
                             lambda allow, **kwargs: calls.append(kwargs) or (False, "no OpenCL device"))
         monkeypatch.setattr(_kernel, "lane_ready", lambda op=None: False)
         monkeypatch.setattr(_kernel, "lane_choice", lambda: "space: cpu\nnets: cpu\n")
-        monkeypatch.setattr(_cppgpu, "_ASKED", [os.getpid() + 1])  # what a forked child inherits
+        monkeypatch.setattr(_cppgpu, "_POLICY", _kernel._LanePolicy())
+        # a run that may use the device: a CPU session's device word ("cpu") sets no lane up
+        monkeypatch.setattr(settings, "device", "auto")
         _cppgpu.lane_ready()
         _cppgpu.lane_ready()
-        assert len(calls) == 1 and _cppgpu._ASKED == [os.getpid()]
+        assert len(calls) == 1
+
+        def ask_in_child():
+            _cppgpu.lane_ready()
+            _cppgpu.lane_ready()
+            assert len(calls) == 2
+
+        child = multiprocessing.get_context("fork").Process(target=ask_in_child)
+        with forking():
+            child.start()
+        child.join(15)
+        try:
+            assert child.exitcode == 0
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join()
+        _cppgpu.lane_ready()
+        assert len(calls) == 1
 
     def test_the_lane_is_measured_at_the_works_thread_team(self, monkeypatch):
         """Calibration gets the thread team the process's work runs on, not the run's ceiling."""
@@ -494,7 +628,9 @@ class TestTheSettings:
         monkeypatch.setattr(_kernel, "lane_ready", lambda op=None: False)
         monkeypatch.setattr(_kernel, "lane_choice", lambda: "space: cpu\nnets: cpu\n")
         monkeypatch.setattr(settings, "threads", 1)
-        monkeypatch.setattr(_cppgpu, "_ASKED", [])
+        monkeypatch.setattr(_cppgpu, "_POLICY", _kernel._LanePolicy())
+        # a run that may use the device: a CPU session's device word ("cpu") sets no lane up
+        monkeypatch.setattr(settings, "device", "auto")
         settings.max_threads = 12
         try:
             _cppgpu.lane_ready()

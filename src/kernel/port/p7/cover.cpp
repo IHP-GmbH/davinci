@@ -16,7 +16,9 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "port/p7/cover.hpp"
+#include "port/p7/command_columns.hpp"
+#include "port/p7/partner.hpp"
+#include "port/stream/result_column.hpp"
 #include "bridge/rings.hpp"
 #include "api/polygon_set.hpp"
 #include <algorithm>
@@ -64,6 +66,59 @@ bool pieces(api::PolygonSet& region, i64 cell, i64 owner, Rings& out) {
     out.cell.assign(out.sizes.size(), cell); out.owner.assign(out.sizes.size(), owner);
     return true;
 }
+}
+
+RingColumns take_ring_columns(Rings& rings, bool wide) {
+    auto coordinates = [wide](std::vector<i64>& values) {
+        if (wide) return stream::take_result(values);
+        auto words = narrow(values);
+        stream::release64(values);
+        return stream::take_result(words);
+    };
+    auto first = starts(rings.sizes.data(), rings.sizes.size());
+    return {coordinates(rings.x), coordinates(rings.y), stream::take_result(rings.sizes),
+            stream::take_result(first), stream::take_result(rings.cell), stream::take_result(rings.owner)};
+}
+
+void TableColumns::bind(const void* const* fields, const i64* lengths) {
+    const i64 rows = lengths[3];
+    if (lengths[0] != lengths[1] || lengths[2] != rows || lengths[4] != rows || lengths[5] != rows)
+        throw std::invalid_argument("cover table column counts differ");
+    std::copy_n(fields, fields_.size(), fields_.begin());
+    vertices_ = lengths[0];
+    rows_ = rows;
+}
+
+TableView TableColumns::read(std::vector<stream::StreamBuffer>& aligned) const {
+    std::array<const i64*, 6> words;
+    for (size_t i = 0; i < fields_.size(); ++i) {
+        const void* data = fields_[i];
+        if (reinterpret_cast<uintptr_t>(data) % alignof(i64)) {
+            // Each reader owns its alignment copy, including simultaneous reads.
+            auto& copy = aligned.emplace_back();
+            stream::StreamColumn source{static_cast<const unsigned char*>(data),
+                                        i < 2 ? vertices_ : rows_, sizeof(i64), sizeof(i64)};
+            copy.assign(source, sizeof(i64));
+            data = copy.data();
+        }
+        words[i] = static_cast<const i64*>(data);
+    }
+    return {words[0], words[1], words[2], words[3], words[4], words[5], vertices_, rows_};
+}
+
+std::vector<i64> constant(i64 count, i64 value) {
+    if (count < 0) throw std::invalid_argument("column count must be nonnegative");
+    return std::vector<i64>(count, value);
+}
+
+std::vector<i64> nonempty_positions(const std::vector<api::PolygonSet*>& regions) {
+    // Serial and in order: each region is asked once, as its own emptiness
+    // test asks it (a held region may load on that first count).
+    std::vector<i64> out;
+    out.reserve(regions.size());
+    for (std::size_t i = 0; i < regions.size(); ++i)
+        if (regions[i]->path_count() != 0) out.push_back(static_cast<i64>(i));
+    return out;
 }
 
 std::vector<u8> relation_union(const std::vector<const u8*>& columns, i64 n) {

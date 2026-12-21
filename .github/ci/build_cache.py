@@ -478,12 +478,15 @@ def cmd_build(args) -> int:
     pkg = repo / "python"
     shutil.rmtree(pkg / "build", ignore_errors=True)
     ckey = _cython_key(repo)
-    generated = [pkg / "davinci" / "_core.cpp", pkg / "davinci" / "_kernel.cpp"]
+    # setup.py writes Cython's output under build/cython/, one .cpp per .pyx.
+    gen = pkg / "build" / "cython" / "davinci"
+    generated = [gen / (p.stem + ".cpp") for p in sorted((pkg / "davinci").glob("*.pyx"))]
     ccached = cache / "cython" / ckey
     if all((ccached / g.name).is_file() for g in generated):
         # Copied in AFTER the checkout, so newer than every Cython input:
         # cythonize skips them. The key is the content of those inputs, so
         # the skip is right by construction, not by timestamp luck.
+        gen.mkdir(parents=True, exist_ok=True)
         for g in generated:
             shutil.copyfile(ccached / g.name, g)
         print(f"cython cache HIT ({ckey})")

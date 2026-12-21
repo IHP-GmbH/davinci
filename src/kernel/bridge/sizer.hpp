@@ -104,6 +104,16 @@ bool set_staged_shrink(bool staged);
 // How many shrinks this process took in steps so far; for tests.
 uint64_t staged_shrinks_taken();
 
+// FOR TESTS AND A/B RUNS ONLY: a shrink of a merged layer holding more
+// polygons than this is answered in batches of so many polygons, each with
+// the transient memory of its own polygons alone (shrink_in_batches in
+// sizer.cpp; the answers are the same rows); 0 answers every shrink at once,
+// as before. Returns the setting in force before.
+size_t set_shrink_batch(size_t polygons);
+
+// How many shrinks this process answered in batches so far; for tests.
+uint64_t batched_shrinks_taken();
+
 // FOR TESTS AND A/B RUNS ONLY: false makes a growth's box shortcut test a
 // rectangle against every other path's whole box grown by 11 offsets (the
 // no_limit miter) in every mode, as before it took the mode's own bound

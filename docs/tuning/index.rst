@@ -52,9 +52,10 @@ controls, and the diagnostic switches.
        cache and batch planners read it; temporary allocations and
        other held data can exceed it.
    * - :attr:`~davinci.Settings.device`
-     - ``"cpu"`` (the default), ``"gpu"`` or ``"auto"`` (the CPU today).
-       The word is ``"gpu"``; the backend's own name is refused. Where the
-       work runs, not how much of the machine it may take.
+     - ``"auto"`` (the default: the GPU where measured faster, else the
+       CPU), ``"cpu"`` or ``"gpu"``. The word is ``"gpu"``; the backend's
+       own name is refused. Where the work runs, not how much of the
+       machine it may take.
    * - :attr:`~davinci.Settings.gpu_distance_min_edges`
      - On a GPU run, the merged operand size in edges from
        which a one-layer distance check (``space``, ``isolated``) runs on the
@@ -90,7 +91,7 @@ The defaults, as a fresh process reports them:
 
    >>> s = davinci.settings
    >>> s.device, s.threads, s.max_memory_gb
-   ('cpu', None, None)
+   ('auto', None, None)
    >>> s.memory_headroom()   # None: no ceiling is set
 
 Threads: the default leaves a third of the idle budget free
@@ -110,7 +111,7 @@ and the run pays for it once per operation. So the pool
    kernel costs to run; a boolean across a whole chip is the opposite case.
    There is a crossover between the two, and the engine does not yet know
    where a given run sits. The trade-off was measured on earlier builds of the
-   engine and is **not measured for 1.3.1**.
+   engine and has **not been measured since**.
 
    Two practical consequences. A deck runner that runs many small testcases
    at once is better served by a few threads per worker process, which is why
@@ -174,13 +175,18 @@ footprint:
    while other allocations and retained data can grow past it. On a machine
    without swap, the operating system can kill a run that outgrows memory.
 
-The deck runners' ceilings
---------------------------
+The deck runners' auto setup
+----------------------------
 
 The PDK deck runners (``run_drc.py`` of the IHP SG13G2 and GF180MCU decks)
-take the ceilings on the command line and hand them to the engine before any
-rule runs. The ceilings are the same flags in both; how the
-tables are spread over worker processes differs:
+plan every run before the layout is read: their **auto setup** (``--auto``,
+which no switch turns off) asks ``davinci.machine.plan_run`` for the
+plan (:doc:`../guide/hardware`) and logs it in one ``[PLAN]`` line -- the
+rule tables run at once (as many as the CPUs the process may use, while the
+measured memory holds them), the threads they share, the memory budget their
+admission keeps the measured peaks under, and the engine's device setting
+(the runner's ``--device``, ``"auto"`` unless given). The resource flags are still accepted, so scripts keep
+working, but the plan is what runs:
 
 .. list-table::
    :header-rows: 1
@@ -189,58 +195,48 @@ tables are spread over worker processes differs:
    * - flag
      - meaning
    * - ``--max_threads N`` (aliases ``--thr``, ``--density_thr``), both runners
-     - The engine thread ceiling of the run. It sets
-       :attr:`~davinci.Settings.threads` when given (one thread at least);
-       when omitted the engine decides as above. With several workers it is
-       split between them.
+     - Accepted, not used: the plan's threads are the run's, and the
+       ``[PLAN]`` line names the value given as overridden.
    * - ``--max_memory_gb G``, both runners
-     - The memory ceiling of the run. It sets
-       :attr:`~davinci.Settings.max_memory_gb` when given (1.5 GiB at least);
-       when omitted the engine decides.
-   * - ``--table_jobs N``, the IHP SG13G2 runner
-     - How many rule tables run at once, each in a worker forked **after** the
-       layout is read and the shared layers are derived, so the read and the
-       shared derivations are paid once. The thread ceiling is split between
-       the workers and the run's memory is kept under ``--max_memory_gb``.
-       The default, 1, runs the tables one after another in one process.
-       This runner has no ``--mp``.
+     - Accepted, not used: the plan's memory budget is the run's, and the
+       ``[PLAN]`` line names the value given.
+   * - ``--table_jobs N``, the IHP SG13G2 runner; ``--mp N`` (alias ``--m``),
+       the GF180MCU runner
+     - Accepted, not used: the plan decides how many rule tables run at once.
+       The full deck runs them in workers forked **after** the layout is read
+       and the shared layers are derived, so the read and the shared
+       derivations are paid once; the plan's threads and memory are shared
+       out between the workers. The ``[PLAN]`` line names the value given.
    * - ``--small_run_points P``, the IHP SG13G2 runner
-     - With ``--table_jobs`` above 1: a design of at most ``P`` placed points
-       (every cell's points as the reader's probe counts them at open, times
-       the copies the top cell places) runs its tables one after another in
-       one process instead of forking workers, with the same report; ``0``
-       always forks. The default is the deck's ``SMALL_RUN_PLACED_POINTS``
-       (100,000 in ``ihp_sg13g2.py``).
-   * - ``--mp N`` (alias ``--m``), the GF180MCU runner
-     - How many tables run at once. The full deck runs its tables in workers
-       forked after one layout read and the shared setup; named tables
-       (``--table``) run as children of their own. **Supplied ceilings are
-       divided by the children actually running**, with floors of
-       **1 thread** and **1.5 GiB** per child; the floors, and a command that
-       grows past its share, can take the whole run past what was asked
-       for. Its default is the machine's headroom budget below (22 on a
-       24-thread machine, 44 on 48 threads, otherwise the core count minus
-       one twelfth).
+     - When the plan runs several tables at once: a design of at most ``P``
+       placed points (every cell's points as the reader's probe counts them
+       at open, times the copies the top cell places) runs its tables one
+       after another in one process instead of forking workers, with the same
+       report; ``0`` always forks. The default is the deck's
+       ``SMALL_RUN_PLACED_POINTS`` (100,000 in ``ihp_sg13g2.py``).
+
+To bound a run, bound what its process may use: its CPU affinity and a
+cgroup's CPU quota and memory limit, which the plan reads.
 
 .. code-block:: bash
 
-   # IHP SG13G2: four tables at once, a budget of 20 threads and 18 GiB in all
-   python3 run_drc.py --path=design.gds --table_jobs=4 --max_threads=20 --max_memory_gb=18
+   # the CPUs and memory this process may use, planned by the engine
+   python3 run_drc.py --path=design.gds
 
-   # GF180MCU: the same budget over 4 workers of 5 threads / 4.5 GiB
-   python3 run_drc.py --path=design.gds --mp=4 --max_threads=20 --max_memory_gb=18
+   # bounded to 20 CPUs: the plan runs at most 20 tables at once over 20 threads
+   taskset -c 0-19 python3 run_drc.py --path=design.gds
 
-   # one table in one process, everything the engine decides
-   python3 run_drc.py --path=design.gds --table=metal1
+   # one table at a time: give the run one CPU
+   taskset -c 0 python3 run_drc.py --path=design.gds
 
-The aim of the division is that **the sum of the concurrent peaks stays
+The plan's tables at once are what **keeps the sum of the concurrent peaks
 under the budget**: a harness that starts *N* processes with *T* threads each
-is *N x T* threads to the machine, and *N* peaks of memory at once. Sizing the
-per-process ceiling from the run's total and the worker count is an admission
-budget, not an enforced limit: the memory the parent holds, the per-child
-floors and a command's own growth are not bounded by the division. The
-floors keep a large worker count from starving each child of the minimum it
-needs to open a layout at all.
+is *N x T* threads to the machine, and *N* peaks of memory at once. The
+shares are an admission budget, not an enforced limit: the memory the parent
+holds and a command's own growth are not bounded by the division. A harness
+that starts several deck runs at once bounds each one the same way, by its
+CPU affinity or cgroup; a share passed as ``--max_threads`` or
+``--max_memory_gb`` is named in each run's ``[PLAN]`` line, not used.
 
 Leaving headroom for the machine
 --------------------------------
@@ -279,9 +275,10 @@ Three things make the numbers mean something:
   two ``/proc/stat`` samples 0.2 s apart say what is busy now; the one-minute
   load average lags by a minute.
 
-The ``--mp`` default of the GF180MCU runner is this budget's thread
-count, and ``--max_threads`` / ``--max_memory_gb`` are how a run states its
-share of it in every runner.
+A deck run takes its share of this budget through what its process may use:
+its CPU affinity and a cgroup's CPU quota and memory limit, which the run's
+plan reads (a ``--max_threads`` or ``--max_memory_gb`` given to the runner is
+named in its ``[PLAN]`` line, not used).
 
 The run setup, and how to inspect it
 ------------------------------------
@@ -318,10 +315,10 @@ Set them before opening a layout.
 eight-thread pool. A pool an embedding application has already sized is adopted
 as it is and never raised.
 
-:attr:`~davinci.Settings.device` keeps ``"cpu"`` as its default and accepts an
-opt-in ``"auto"``, which resolves to the cpu and says so in the log. It never
-moves a run to the GPU merely because a
-GPU exists.
+:attr:`~davinci.Settings.device` defaults to ``"auto"``: a command takes the GPU
+only where the machine's measurements say the device lane is faster, with the
+same answers, and runs on the CPU everywhere else. It never moves a run to the
+GPU merely because a GPU exists; ``"cpu"`` keeps every command on the host.
 
 The pool rule
 ^^^^^^^^^^^^^

@@ -45,6 +45,7 @@ under test.
 
 import glob
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -240,3 +241,50 @@ def test_a_private_root_of_ours_is_accepted_twice(tmp_path):
     assert stat.S_IMODE(os.lstat(root).st_mode) == 0o700
     os.chmod(root, 0o755)                   # read and search are not writes
     assert _runtemp.private_root(root) == root
+
+
+# ------------------------------------------------ no byte code in the tree
+#
+# A run leaves the tree as it found it, byte code included: the suite's own
+# conftest is compiled by pytest before it can redirect anything, and a test
+# may start interpreters of its own that import the suite's helpers.
+
+CHILD_IMPORTS_A_HELPER = (
+    "import os, subprocess, sys\n"
+    "def test_a_child_imports_a_helper_of_the_suite():\n"
+    "    assert os.environ['PYTHONPYCACHEPREFIX'] == sys.pycache_prefix\n"
+    "    subprocess.run([sys.executable, '-c', 'import suite_helper'], check=True)\n")
+
+
+@pytest.mark.slow
+def test_a_run_leaves_no_byte_code_beside_the_suite(tmp_path):
+    """A copy of the suite's plugin files, run under a pytest started WITHOUT a prefix.
+
+    The copy stands in for ``testing/``: its conftest is loaded the way pytest loads
+    the suite's (compiled and cached before its first line runs), and the project's
+    test starts a child that imports a module beside it, as the unit suite's tests
+    that run ``_gdsgen`` / ``_layoutgen`` in a child do. Neither may leave a
+    ``__pycache__`` in the copy.
+    """
+    suite = tmp_path / "suite"
+    shutil.copytree(os.path.join(TESTING, "hiercorpus"), suite / "hiercorpus",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("conftest.py", "_runtemp.py"):     # loop-ok: two files
+        shutil.copy(os.path.join(TESTING, name), suite / name)
+    (suite / "suite_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "test_subject.py").write_text(CHILD_IMPORTS_A_HELPER, encoding="utf-8")
+    (project / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("PYTEST_") and k not in ("PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")}
+    env["DAVINCI_TEST_TMP"] = str(tmp_path / "root")
+    env["PYTHONPATH"] = os.pathsep.join([str(suite)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "conftest", str(project)],
+                          cwd=project, env=env, capture_output=True, text=True, timeout=600, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    left = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("__pycache__")
+                  if p.is_relative_to(suite) or p.is_relative_to(project))
+    assert left == [], left
+    # the byte code went where the run's root keeps it
+    assert any((tmp_path / "root" / "pycache").rglob("suite_helper*.pyc"))

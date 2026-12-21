@@ -992,8 +992,9 @@ std::vector<uint8_t> pieces_apart(const geometry::LayerPolygons& a, const geomet
 }
 
 bool polygons_sharing_area(const geometry::LayerPolygons& a, const geometry::LayerPolygons& b,
-                           std::vector<uint8_t>& shares) {
+                           std::vector<uint8_t>& shares, bool only_flagged) {
     const size_t n = a.paths.size();
+    if (only_flagged && shares.size() != n) return false;
     if (n == 0 || b.paths.empty()) {  // nothing shares area with nothing
         shares.assign(n, 0);
         return true;
@@ -1030,7 +1031,7 @@ bool polygons_sharing_area(const geometry::LayerPolygons& a, const geometry::Lay
     }
     std::sort(holes.begin(), holes.end());
 
-    shares.assign(n, 0);
+    if (!only_flagged) shares.assign(n, 0);
     const auto paths = static_cast<int64_t>(n);
     // A FEW LARGE RECEIVERS OVER A DENSE B ARE THE COSTLY CASE (Dualgate over
     // COMP), so the receivers run in parallel also when they are few, one at a
@@ -1048,9 +1049,11 @@ bool polygons_sharing_area(const geometry::LayerPolygons& a, const geometry::Lay
             const auto at = static_cast<size_t>(k);
             const Path64& hull = a.paths[at];
             if (static_cast<size_t>(geometry::topology::normalize_owner_index(a.owner_idx[at], n, at)) != at ||
-                hull.size() < 3) {
+                hull.size() < 3 || (only_flagged && shares[at] == 0)) {
+                if (only_flagged) shares[at] = 0;  // a hole, a degenerate hull, an unflagged polygon
                 continue;
             }
+            if (only_flagged) shares[at] = 0;  // decided below, as without the flags
             const auto first_hole = std::lower_bound(holes.begin(), holes.end(),
                                                      std::make_pair(static_cast<uint32_t>(at), uint32_t{0}));
             const GridBox box = box_of_path(hull);

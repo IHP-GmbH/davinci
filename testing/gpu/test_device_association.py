@@ -21,11 +21,10 @@ the GPU did. Three things here can, over one representative of every
 command family of the flat surface:
 
 1. WHERE THE WORK RAN. A GPU run's work goes to the OpenCL lane only for
-   the lane's operations -- here ``space`` and ``isolated``, one-layer
-   distance checks; the lane's counters must grow for those, and for no
-   other family. A distance check of a polygon's own edges (``width``) is
-   asked of the device and answered on the host by the route's rule
-   (``_cppgpu.fallback_counts``).
+   the lane's operations -- here the distance checks: ``space`` and
+   ``isolated`` (one layer), ``width`` (a polygon's own edges) and
+   ``separation`` (two layers); the lane's counters must grow for those,
+   and for no other family.
 2. WHERE THE RESULT LIVES. The lane hands its rows back to the C++ route,
    which builds the answer: every family's own columns are host memory
    (numpy arrays), on a GPU run as on a CPU run.
@@ -73,13 +72,13 @@ COMMANDS = {
     "overlapping": lambda a, b: a.overlapping(b),
 }
 
-#: The families the lane answers: one-layer distance checks (the "self" pool).
-ON_THE_LANE = {"space", "isolated"}
+#: The families the lane answers: the distance checks -- one layer (the "self"
+#: pool), a polygon's own edges (``width``) and two layers (``separation``).
+ON_THE_LANE = {"space", "isolated", "width", "separation"}
 
 #: The distance families asked of the device and answered on the host by
-#: the route's rule: a polygon's own edges (``width``) and two layers
-#: (``separation``) are not on the lane.
-ASKED_ON_THE_HOST = {"width", "separation"}
+#: the route's rule: none now (every distance pool is the lane's on a GPU run).
+ASKED_ON_THE_HOST = set()
 
 ORACLE = cb.load("and")
 

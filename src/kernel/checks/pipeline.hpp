@@ -64,6 +64,19 @@ struct PipelineParams {
     NetMatch net_match = NetMatch::Any;
     const i64* subject_nets = nullptr;
     const i64* intruder_nets = nullptr;
+    // A TWO-LAYER SEPARATION: for every intruder edge, the subject polygon whose OWN edge it runs
+    // along (collinear, the same direction, sharing length -- the subject's boundary drawn on the
+    // other layer) or -1. Such an edge is left out of that subject's pool, as partner and as
+    // shield (run_pairs_on_edge_grid; the lane: lane_pool2, pairs2_of, lane_shields2): a
+    // separation is measured between two different shapes, and a pair of a subject edge with
+    // its own boundary's twin is the shape's notch, not a gap to another shape (the owner,
+    // 07 Dec 2026, on IHP NBL.c, where pwell_block is drawn on nBuLay). For every other subject
+    // the edge pairs as before. Null: no twin edges.
+    const std::int32_t* twin_edge_owner = nullptr;
+    // A ONE-LAYER CHECK'S PAIR ORDER (one_polygon_order): a pair of two edges of one polygon leaves with the
+    // edge KLayout's box scanner reports first as its first edge. Set for the self and own-polygon pools of
+    // a positive check whose rows are pairs (not negative output, not exact source rows).
+    bool scanner_pair_order = false;
 };
 
 // Whether a polygon of net `other` belongs to the pool of a subject of net `mine` under
@@ -150,11 +163,26 @@ struct Scratch {
 };
 
 // A delivered marker plus its original two global edge indices. Ordering validates
-// only these pairs; returns the number absent from the CPU traversal. O(pool + rows).
+// only these pairs; returns the number absent from the CPU traversal. `pool`: POOL_SELF, or
+// POOL_INTRA (the subject's pool is its own edges: no candidate polygons, never hollow).
+// O(pool + rows).
 using DeviceOrderRow = std::array<i64, 12>;
+
+// KLAYOUT 0.30.9'S FIRST EDGE OF A ONE-POLYGON PAIR (decision 349): for the pairs (a[k], b[k]) of edges of ONE
+// polygon -- its edges e[0, n) as the kernel holds them, a[k] the pair's first part as the kernel emits it --
+// swap[k] = 1 where KLayout's box scanner reports b[k] first: the edges entered in the polygon's stored order
+// (outer contour, then the holes by edge count and then by their points; each contour from its lowest, then
+// leftmost, vertex, the outer one clockwise), up to 100 of them every pair in that order, above that the
+// scanner's sweep replayed exactly with `enl` (the check distance in dbu). O(n log n + candidate pairs)
+// above 100 edges, O(n + count) else.
+void one_polygon_order(const Edge* e, i64 n, i64 enl, const i64* a, const i64* b, i64 count, std::uint8_t* swap);
+
+// Whether the kernel's own edge order of one polygon e[0, n) already is KLayout's scanner order: at most 100 edges, one
+// contour, starting at its lowest (then leftmost) vertex -- then a pair's first edge is simply its lower edge. O(n).
+bool polygon_in_scanner_order(const Edge* e, i64 n);
 i64 key_device_subject(Scratch& sc, i64 si, const Polys& polys, const Grid& bbox_grid,
                          const PipelineParams& pp, const std::vector<DeviceOrderRow>& delivered,
-                         std::array<std::uint64_t, 3>* keys);
+                         std::array<std::uint64_t, 3>* keys, int pool);
 
 // Positive pair pipeline of one subject against the polygon-bbox grid (SELF / INTRA).
 // Appends 10-column rows (first edge, second edge, subject group, partner group).
@@ -192,5 +220,10 @@ void subject_run_pairs_edge_grid_team(std::vector<Scratch>& team, int threads, i
 // How many threads a subject of `subject_edges` edges is worth (1 = run it alone, in a
 // block with other subjects), out of `threads`.
 i64 team_size_for(i64 subject_edges, int threads);
+
+// Whether a subject polygon's pool is gathered near its edges only (a ring, a frame: its box
+// grown by `di` is more than 8x the area of its edges' boxes grown by `di`), as the pipelines
+// decide it when PipelineParams::near_edge_pools is set. O(subject edges).
+bool subject_pool_near_edges(const Edge* se, i64 ns, const BBox& sb, i64 di);
 
 }  // namespace davinci::checks::detail

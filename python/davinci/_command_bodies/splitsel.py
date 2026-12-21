@@ -44,22 +44,30 @@ from davinci._command_bodies import unanswered
 __all__ = ["SelectSplitMixin"]
 
 
-def _host_rows(index):
-    """A row index as a host int64 array.
+def _host_rows(layer):
+    """Admit a reference index for native condition membership.
 
     Parameters
     ----------
-    index : array-like
-        A reference's ``index_ref``.
+    layer : Layer
+        The reference supplying the index.
 
     Returns
     -------
-    numpy.ndarray
-        The same positions, passed to native condition membership operations.
+    object
+        Native int64 positions or the converted public index of a foreign carrier.
     """
-    import numpy as np
+    from davinci import _kernel
+    from davinci.layer import Layer
 
-    return np.asarray(index).astype(np.int64, copy=False)
+    if isinstance(layer, Layer):
+        index = layer._reference_index()
+        if isinstance(index, _kernel._PinnedColumn):
+            return _kernel._p2_reference_rows(index)
+    else:
+        index = layer.index_ref
+    # One native int64 pass (a value past int64 is refused by name); an int64 index comes back uncopied.
+    return _kernel.port_netstack_int64(index, typed=False, name="index")
 
 
 class SelectSplitMixin:
@@ -425,22 +433,24 @@ class SelectSplitMixin:
             contact.
         """
         from davinci import _kernel
+        from davinci.layer import Layer
+
         me = self._merged_view()
         if me.is_ref:
             base = me._ref_base_id
-            mine = _host_rows(me.index_ref)
+            mine = _host_rows(me)
         else:
             base = me.lay_id if me.lay_id is not None else id(me)
-            mine = _kernel.facade_sequence(me.size, increment=True)
+            mine = range(me.size) if isinstance(me, Layer) else _kernel.facade_sequence(me.size, increment=True)
         sets = []
         for cond in conditions:  # loop-ok: condition arguments
             if getattr(cond, "is_ref", False):
                 if getattr(cond, "_ref_base_id", None) != base:
                     raise self._foreign_condition(cond, me, where)
-                sets.append(_host_rows(cond.index_ref))
+                sets.append(_host_rows(cond))
                 continue
             sets.append(me._if_attributed(cond, where, base))
-        rows = _kernel.port_p3_combine(mine, sets, {"and": 0, "or": 1, "none": 2}[mode])
+        rows = _kernel.port_p3_combine(mine, sets, {"and": 0, "or": 1, "none": 2}[mode], _owned=isinstance(me, Layer))
         return me.select(rows)
 
     def _if_attributed(self, cond, where, base):
@@ -496,7 +506,7 @@ class SelectSplitMixin:
             hit = self.interacting(probe)
         else:
             hit = self.interacting(cond)
-        return _host_rows(hit.index_ref)
+        return _host_rows(hit)
 
     def pull_interacting(self, other):
         """The OTHER layer's shapes that touch or overlap this one.

@@ -1,0 +1,240 @@
+{
+ "class": "Angle45",
+ "command": "edges",
+ "davinci": {
+  "commit": "5a249ac5",
+  "count": 2,
+  "device": "cpu",
+  "items": [
+   [
+    -35,
+    -440,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    10,
+    420
+   ]
+  ],
+  "outputs": {
+   "deck": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  }
+ },
+ "dbu": 0.001,
+ "deck": "ihp",
+ "doc": {
+  "expectation": "The box corner (9, 420) lies 0.545 dbu OUTSIDE the polygon: the exact union leaves the edge at the off-grid point (9.545, 420), which an integer merge must snap; the documentation does not say how. Both engines snap to (10, 420): a CONTROL of d_angle45 (the engines agree when the corner is outside).",
+  "quote": "_drc_layer.rb:3495 (edges): \"Polygon layers are decomposed into the edges making up the polygons. [...] Merged semantics applies, i.e. the result reflects merged polygons rather than individual ones unless raw mode is chosen.\"",
+  "verdict": "DOC_SILENT"
+ },
+ "expression_davinci": "tm2 = layout.read_layer(134, 0); circles = tm2.area_ratio(1.270, 1.276).without_holes().bbox_aspect_ratio(1, 1); (tm2 - circles).to_edges().without_angle(0, True).without_angle(45, True).without_angle(90, True)",
+ "expression_klayout": "layer_polys = input(134, 0); maybe_circle1 = layer_polys.with_bbox_aspect_ratio(1); maybe_circle2 = maybe_circle1.select { |polygon| polygon.num_points >= 16 }; circles = maybe_circle2.without_holes.with_area_ratio(1.270, 1.276); non_circular = layer_polys.not(circles); non_circular.edges.without_angle(0, absolute).without_angle(45, absolute).without_angle(90, absolute).output(\"deck\", \"d\")",
+ "id": "d_angle45_corner_outside",
+ "klayout": {
+  "count": 2,
+  "deep": {
+   "count": 2,
+   "items": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  },
+  "flat": {
+   "count": 2,
+   "items": [
+    [
+     -35,
+     -440,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     10,
+     420
+    ]
+   ]
+  },
+  "items": [
+   [
+    -35,
+    -440,
+    0,
+    0
+   ],
+   [
+    0,
+    0,
+    10,
+    420
+   ]
+  ],
+  "mode": "deep",
+  "modes": {
+   "deep": {
+    "deck": [
+     [
+      -35,
+      -440,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      10,
+      420
+     ]
+    ]
+   },
+   "flat": {
+    "deck": [
+     [
+      -35,
+      -440,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      10,
+      420
+     ]
+    ]
+   }
+  },
+  "version": "KLayout 0.30.9"
+ },
+ "layers": {
+  "134/0": [
+   [
+    [
+     -35,
+     -440
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     10,
+     440
+    ],
+    [
+     15010,
+     440
+    ],
+    [
+     15010,
+     -440
+    ]
+   ],
+   [
+    [
+     9,
+     420
+    ],
+    [
+     9,
+     5420
+    ],
+    [
+     15010,
+     5420
+    ],
+    [
+     15010,
+     420
+    ]
+   ]
+  ]
+ },
+ "provenance": {
+  "date": "2026-12-15",
+  "generator": "side_projects/kl_diff_tests_2026-12-07/gen_records.py",
+  "note": "deep results flattened before output; klayout.mode = the IHP reference deck's default; klayout.modes / davinci.outputs: every output, edge pairs as 8-lists (the test's form)"
+ },
+ "rule": "topmetal2_drw_Angle45",
+ "scene": {
+  "cells": {
+   "TOP": {
+    "insts": [],
+    "shapes": {
+     "134/0": [
+      [
+       [
+        -35,
+        -440
+       ],
+       [
+        0,
+        0
+       ],
+       [
+        10,
+        440
+       ],
+       [
+        15010,
+        440
+       ],
+       [
+        15010,
+        -440
+       ]
+      ],
+      [
+       [
+        9,
+        420
+       ],
+       [
+        9,
+        5420
+       ],
+       [
+        15010,
+        5420
+       ],
+       [
+        15010,
+        420
+       ]
+      ]
+     ]
+    }
+   }
+  },
+  "top": "TOP"
+ },
+ "source": "hand-made",
+ "status": "REVIEW"
+}

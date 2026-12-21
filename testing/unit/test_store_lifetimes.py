@@ -434,8 +434,7 @@ class TestTheCountUnderThreads:
         assert store.claims(lay_id) == 1
         assert [last.vertices_of(i).tolist() for i in range(2)] == want
 
-    def test_a_holder_applies_only_what_waits_for_it(self, read,
-                                                     monkeypatch):
+    def test_a_holder_applies_only_what_waits_for_it(self, read):
         """Measured before: one thread applied every change the others
         queued while it held the lock (177,950 in one hold under 32
         threads), so the backlog grew without bound.
@@ -444,27 +443,17 @@ class TestTheCountUnderThreads:
         apply, and each other thread can have queued only the one change
         it is waiting to apply.
         """
-        from davinci.store import LayerStore
-
         source, store = read
         owners = [_owner(source)]
-        backlog = [0]
-        apply_count = LayerStore._apply_count
-
-        def apply_and_measure(self, lay_id, step):
-            backlog[0] = max(backlog[0], len(self._changes))
-            apply_count(self, lay_id, step)
 
         def work(_i):
             for _ in range(self.ROUNDS):
                 ref = _reference(owners[0], [0])
                 del ref
 
-        monkeypatch.setattr(LayerStore, "_apply_count", apply_and_measure)
         assert self._run(work) == []
-        monkeypatch.undo()
         assert store.claims(owners[0].lay_id) == 1
-        assert backlog[0] < self.THREADS
+        assert store._count_backlog() < self.THREADS
 
 
 @pytest.mark.usefixtures("layouts")

@@ -44,6 +44,11 @@ use; IMPOSE caps each resource by a switch -- ``settings.max_threads``,
 ``"auto"`` turns the accelerators on whenever a usable one exists;
 ``"off"`` probes without opening any device library.
 
+THE RUN PLAN (:func:`plan_run`): what a deck run takes from the budget --
+the rule tables at once, the threads they share, the memory their admission
+keeps their measured peaks under, and the GPU -- with the run log's
+``[PLAN]`` line.
+
 THE RUN LOG (:func:`log_lines`): ``[MACHINE]`` (the profile), ``[RES]
 discovered`` and ``[RES] used`` (the budget).
 
@@ -52,9 +57,7 @@ THE DECK SWITCHES (:func:`add_resource_arguments`,
 runner.
 """
 
-import json
-import threading
-
+from davinci import _kernel
 from davinci.settings import GPU_SWITCHES, settings
 
 #: The switches :func:`add_resource_arguments` adds, with their help text.
@@ -75,11 +78,8 @@ RESOURCE_SWITCHES = {
                        "again) or skip (no calibration, no cache)",
 }
 
-_LOCK = threading.Lock()
-_PROFILE = {}
 
-
-class MachineProfile:
+class MachineProfile(_kernel._ProfileOwner):
     """The machine probe's record (read-only).
 
     Attributes
@@ -96,7 +96,7 @@ class MachineProfile:
         The run log's ``[MACHINE]`` line.
     """
 
-    __slots__ = ("data", "json", "log_line")
+    __slots__ = ()
 
     def __init__(self, text, line):
         """Wrap the probe's JSON text and log line.
@@ -108,9 +108,7 @@ class MachineProfile:
         line : str
             Its ``[MACHINE]`` line.
         """
-        self.json = text
-        self.data = json.loads(text)
-        self.log_line = line
+        self._import_record(text, line)
 
     @property
     def threads(self):
@@ -121,7 +119,7 @@ class MachineProfile:
         int
             CPU threads this process may use.
         """
-        return self.data["cpu"]["usable_threads"]
+        return self._threads()
 
     @property
     def usable_bytes(self):
@@ -132,7 +130,7 @@ class MachineProfile:
         int
             Host memory this process may hold, in bytes.
         """
-        return self.data["memory"]["usable_bytes"]
+        return self._usable_bytes()
 
     @property
     def devices(self):
@@ -144,7 +142,7 @@ class MachineProfile:
             Physical devices with keys, kinds, names, memory and API
             views; the host is first when reached by an API.
         """
-        return self.data["devices"]
+        return self._section("devices")
 
     @property
     def accelerators(self):
@@ -155,7 +153,7 @@ class MachineProfile:
         list of dict
             Every API's view of every device.
         """
-        return self.data["accelerators"]
+        return self._section("accelerators")
 
     @property
     def apis(self):
@@ -166,7 +164,7 @@ class MachineProfile:
         list of dict
             State and reason for each API: ok, absent, failed or skipped.
         """
-        return self.data["apis"]
+        return self._section("apis")
 
     def __repr__(self):
         """Describe the machine probe record.
@@ -179,7 +177,7 @@ class MachineProfile:
         return f"MachineProfile({self.log_line!r})"
 
 
-class ResourceBudget:
+class ResourceBudget(_kernel._BudgetOwner):
     """What a run plans with (read-only).
 
     Attributes
@@ -194,7 +192,7 @@ class ResourceBudget:
         The run log's ``[RES]`` lines.
     """
 
-    __slots__ = ("data", "log_lines")
+    __slots__ = ()
 
     def __init__(self, text, lines):
         """Wrap the budget's JSON text and log lines.
@@ -206,8 +204,7 @@ class ResourceBudget:
         lines : str
             Its resource log lines.
         """
-        self.data = json.loads(text)
-        self.log_lines = lines
+        self._import_record(text, lines)
 
     @property
     def threads(self):
@@ -218,7 +215,7 @@ class ResourceBudget:
         int
             CPU pool size.
         """
-        return self.data["threads"]
+        return self._threads()
 
     @property
     def plan_bytes(self):
@@ -229,7 +226,7 @@ class ResourceBudget:
         int
             Ceiling the plan's live peak must stay under, in bytes.
         """
-        return self.data["plan_bytes"]
+        return self._plan_bytes()
 
     @property
     def gpu_on(self):
@@ -240,7 +237,7 @@ class ResourceBudget:
         bool
             Whether any accelerator is planned on.
         """
-        return self.data["gpu_on"]
+        return self._gpu_on()
 
     @property
     def usable_devices(self):
@@ -251,7 +248,7 @@ class ResourceBudget:
         list of dict
             Accelerators the plan may place work on.
         """
-        return [d for d in self.data["devices"] if d["usable"]]
+        return self._usable_devices()
 
     @property
     def warnings(self):
@@ -262,7 +259,7 @@ class ResourceBudget:
         list of str
             Switches lowered to the machine and requested devices that are missing.
         """
-        return self.data["warnings"]
+        return self._section("warnings")
 
     def __repr__(self):
         """Describe the resource budget.
@@ -304,7 +301,6 @@ def probe(*, accelerators=None, calibrate=True, cache_mode=None,
     MachineProfile
         The profile.
     """
-    from davinci import _kernel
     from davinci._version import __version__
 
     if accelerators is None:
@@ -313,22 +309,8 @@ def probe(*, accelerators=None, calibrate=True, cache_mode=None,
         cache_mode = settings.machine_probe
     key = (bool(accelerators), bool(calibrate), cache_mode, cache_dir,
            tuple(sorted((k, repr(v)) for k, v in testing.items())))
-    fs_root = testing.get("fs_root", "")
-    affinity = testing.get("affinity_override", 0)
-    with _LOCK:
-        held = None if refresh else _PROFILE.get(key)
-        if held is not None:
-            text, line = _kernel.machine_refresh(
-                held.json, fs_root=fs_root, affinity_override=affinity)
-            profile = MachineProfile(text, line)
-        else:
-            text, line = _kernel.machine_probe(
-                accelerators=accelerators, calibrate=calibrate,
-                cache_mode=cache_mode, cache_dir=cache_dir,
-                engine_version=__version__, **testing)
-            profile = MachineProfile(text, line)
-        _PROFILE[key] = profile
-    return profile
+    return _kernel._owned_probe(MachineProfile, key, accelerators, calibrate, cache_mode,
+                                cache_dir, __version__, refresh, testing)
 
 
 def resources(profile=None, *, max_threads=None, max_memory_gb=None,
@@ -349,8 +331,29 @@ def resources(profile=None, *, max_threads=None, max_memory_gb=None,
     ResourceBudget
         The budget.
     """
-    from davinci import _kernel
+    profile, switches = _run_switches(profile, max_threads, max_memory_gb, gpu, gpu_devices, max_gpu_memory_gb)
+    return _kernel._owned_budget(ResourceBudget, _kernel._profile_argument(profile, MachineProfile), **switches)
 
+
+def _run_switches(profile, max_threads, max_memory_gb, gpu, gpu_devices, max_gpu_memory_gb):
+    """The machine and the run's switches, each None taken from ``settings``.
+
+    Parameters
+    ----------
+    profile, max_threads, max_memory_gb, gpu, gpu_devices, max_gpu_memory_gb
+        As :func:`resources` takes them.
+
+    Returns
+    -------
+    tuple
+        ``(profile, switches)``: the profile (probed when None) and the
+        switches as the native planners take them.
+
+    Raises
+    ------
+    ValueError
+        For a gpu switch other than "auto", "on" or "off".
+    """
     if gpu is None:
         gpu = settings.gpu
     gpu = str(gpu).strip().lower()
@@ -370,11 +373,39 @@ def resources(profile=None, *, max_threads=None, max_memory_gb=None,
         devices = tuple(str(p).strip() for p in gpu_devices if str(p).strip())
     if max_gpu_memory_gb is None:
         max_gpu_memory_gb = settings.max_gpu_memory_gb
-    text, lines = _kernel.machine_resources(
-        profile.json, max_threads=max_threads or 0,
-        max_memory_gb=max_memory_gb or 0.0, gpu=gpu,
-        gpu_devices=devices or (), max_gpu_memory_gb=max_gpu_memory_gb or 0.0)
-    return ResourceBudget(text, lines)
+    return profile, {"max_threads": max_threads or 0, "max_memory_gb": max_memory_gb or 0.0, "gpu": gpu,
+                     "gpu_devices": devices or (), "max_gpu_memory_gb": max_gpu_memory_gb or 0.0}
+
+
+def plan_run(tables=0, profile=None, *, max_threads=None, max_memory_gb=None,
+             gpu=None, gpu_devices=None, max_gpu_memory_gb=None):
+    """The plan a deck run takes from this machine: tables at once, threads, memory, the GPU.
+
+    Parameters
+    ----------
+    tables : int, optional
+        The run's rule tables; 0 (the default) plans as many as the
+        threads.
+    profile, max_threads, max_memory_gb, gpu, gpu_devices, max_gpu_memory_gb
+        As :func:`resources` takes them: the plan is read from the run's
+        resource budget (``machine::plan_run``).
+
+    Returns
+    -------
+    dict
+        ``tables`` (rule tables run at once: as many as the usable
+        threads, never more than asked nor than the memory holds at 256
+        MiB each), ``threads`` (the run's usable threads, the ceiling a
+        deck's table scheduler shares out among the running tables),
+        ``threads_per_table`` (an even share), ``memory_bytes`` (the budget the
+        tables' admission keeps their measured peaks under: never an
+        OOM), ``gpu``, ``gpu_route``, ``gpu_bytes``,
+        ``gpu_compute_units``, ``gpu_processes`` (table workers that may
+        hold the GPU at once: every table, its memory shared), ``npus`` (reported; no compute path takes
+        them) and ``line`` (the run log's ``[PLAN]`` line).
+    """
+    profile, switches = _run_switches(profile, max_threads, max_memory_gb, gpu, gpu_devices, max_gpu_memory_gb)
+    return _kernel._owned_run_plan(_kernel._profile_argument(profile, MachineProfile), int(tables), **switches)
 
 
 def log_lines(profile=None, budget=None):
@@ -449,32 +480,17 @@ def math_router(profile=None, *, calibrate=True, scale=1.0):
     davinci._kernel.MathRouter
         The router: ``costs()``, ``forms()`` and every operation.
     """
-    from davinci import _kernel
-
-    import hashlib
-    import os
 
     gpu = settings.gpu
     if profile is None:
         profile = probe(accelerators=gpu != "off")
     budget = resources(profile)
-    # The costs are cached beside the profile, keyed by the machine and by
-    # what changes the backends or their speed: the threads and the devices.
-    cache_path = ""
-    if profile.data["cache_path"] and settings.machine_probe != "skip":
-        key = json.dumps([budget.threads, gpu, [d["key"] for d in budget.usable_devices], scale])
-        cache_path = profile.data["cache_path"].replace(
-            ".json", "-forms-" + hashlib.sha1(key.encode()).hexdigest()[:12] + ".json")
-        if settings.machine_probe == "measure" and os.path.exists(cache_path):
-            os.remove(cache_path)
-    return _kernel.machine_math_router(
-        profile.json, max_threads=settings.max_threads or 0,
-        max_memory_gb=settings.max_memory_gb or 0.0, gpu=gpu,
-        gpu_devices=settings.gpu_devices or (),
-        max_gpu_memory_gb=settings.max_gpu_memory_gb or 0.0,
-        calibrate=calibrate, scale=scale, cache_path=cache_path,
-        blas_libraries=bundled_blas() + ["libopenblas.so.0", "libopenblas.so",
-                                         "libblis.so.4", "libblas.so.3"])
+    cache_path = _kernel._owned_router_cache(profile, MachineProfile, settings, gpu, scale, budget)
+    return _kernel._owned_router(
+        _kernel._profile_argument(profile, MachineProfile), settings.max_threads or 0,
+        settings.max_memory_gb or 0.0, gpu, settings.gpu_devices or (),
+        settings.max_gpu_memory_gb or 0.0, calibrate, scale, cache_path,
+        bundled_blas() + ["libopenblas.so.0", "libopenblas.so", "libblis.so.4", "libblas.so.3"])
 
 
 def file_read_rate(path, nbytes=32 << 20):
@@ -495,7 +511,6 @@ def file_read_rate(path, nbytes=32 << 20):
         was read and the rate is 0), ``bytes_read``, ``mb_per_s``,
         ``seconds``.
     """
-    from davinci import _kernel
 
     return _kernel.machine_file_read(path, nbytes)
 

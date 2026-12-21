@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "port/p5/graph.hpp"
+#include "port/arrays/label_glob.hpp"
 #include <omp.h>
 #include <string_view>
 #include <limits>
@@ -23,118 +24,9 @@
 #include <stdexcept>
 
 namespace davinci::port::p5 {
-namespace {
-// Match the interface's case-sensitive globs by Unicode scalar, independent
-// of the process locale. In particular ^ is literal in a bracket expression,
-// POSIX character classes have no special meaning and NUL does not end a name.
-std::u32string codepoints(std::string_view input) {
-    std::u32string out;
-    for (size_t i = 0; i < input.size();) {
-        const auto first = static_cast<unsigned char>(input[i++]);
-        char32_t cp = first;
-        size_t rest = 0;
-        if (first >= 0xf0) { cp &= 7; rest = 3; }
-        else if (first >= 0xe0) { cp &= 15; rest = 2; }
-        else if (first >= 0xc0) { cp &= 31; rest = 1; }
-        for (size_t k = 0; k < rest; ++k) {
-            if (i == input.size() || (static_cast<unsigned char>(input[i]) & 0xc0) != 0x80)
-                throw std::invalid_argument("names: invalid UTF-8");
-            cp = (cp << 6) | (static_cast<unsigned char>(input[i++]) & 63);
-        }
-        out.push_back(cp);
-    }
-    return out;
-}
-struct Token {
-    enum Kind { literal, any, star, bracket } kind = literal;
-    char32_t value = 0;
-    bool negated = false;
-    std::vector<std::pair<char32_t, char32_t>> ranges;
-    bool matches(char32_t c) const {
-        if (kind == any) return true;
-        if (kind == literal) return c == value;
-        bool found = false;
-        for (auto [lo, hi] : ranges) found |= lo <= c && c <= hi;
-        return found != negated;
-    }
-};
-Token bracket_token(const std::u32string& pat, size_t begin, size_t end) {
-    Token token; token.kind = Token::bracket;
-    std::vector<std::u32string> chunks;
-    size_t scan = begin + (pat[begin] == U'!' ? 2 : 1);
-    while (true) {
-        const auto dash = pat.find(U'-', scan);
-        if (dash == std::u32string::npos || dash >= end) break;
-        chunks.push_back(pat.substr(begin, dash - begin));
-        begin = dash + 1; scan = dash + 3;
-    }
-    if (begin < end) chunks.push_back(pat.substr(begin, end - begin));
-    else chunks.back().push_back(U'-');
-    // The interface removes inverted ranges before interpreting negation.
-    // That order matters: [a--!] becomes [!] and matches any character.
-    for (size_t k = chunks.size() - 1; k > 0; --k) {
-        if (chunks[k - 1].back() > chunks[k].front()) {
-            chunks[k - 1].pop_back();
-            chunks[k - 1] += chunks[k].substr(1);
-            chunks.erase(chunks.begin() + k);
-        }
-    }
-    std::vector<std::pair<char32_t, bool>> chars;
-    for (size_t k = 0; k < chunks.size(); ++k) {
-        if (k) chars.emplace_back(U'-', true);
-        for (auto c : chunks[k]) chars.emplace_back(c, false);
-    }
-    size_t i = 0;
-    if (!chars.empty() && chars[0].first == U'!') { token.negated = true; ++i; }
-    while (i < chars.size()) {
-        if (i + 2 < chars.size() && chars[i + 1].second) {
-            token.ranges.emplace_back(chars[i].first, chars[i + 2].first); i += 3;
-        } else { token.ranges.emplace_back(chars[i].first, chars[i].first); ++i; }
-    }
-    return token;
-}
-class Glob {
-    std::vector<Token> tokens_;
-public:
-    explicit Glob(const std::string& pattern) {
-        const auto pat = codepoints(pattern);
-        for (size_t i = 0; i < pat.size();) {
-            Token token; token.value = pat[i++];
-            if (token.value == U'*') {
-                token.kind = Token::star;
-                if (!tokens_.empty() && tokens_.back().kind == Token::star) continue;
-            } else if (token.value == U'?') token.kind = Token::any;
-            else if (token.value == U'[') {
-                size_t end = i;
-                if (end < pat.size() && pat[end] == U'!') ++end;
-                if (end < pat.size() && pat[end] == U']') ++end;
-                while (end < pat.size() && pat[end] != U']') ++end;
-                if (end < pat.size()) {
-                    token = bracket_token(pat, i, end);
-                    i = end + 1;
-                }
-            }
-            tokens_.push_back(std::move(token));
-        }
-    }
-    bool matches(const std::u32string& name) const {
-        // Whole-name wildcard matching, with backtracking only to the most
-        // recent star; no recursion or locale-dependent regular expressions.
-        size_t at = 0, token = 0, star = tokens_.size(), retry = 0;
-        while (at < name.size()) {
-            if (token < tokens_.size() && tokens_[token].kind == Token::star) {
-                star = token++; retry = at;
-            } else if (token < tokens_.size() && tokens_[token].matches(name[at])) {
-                ++token; ++at;
-            } else if (star != tokens_.size() && retry < name.size()) {
-                token = star + 1; at = ++retry;
-            } else return false;
-        }
-        while (token < tokens_.size() && tokens_[token].kind == Token::star) ++token;
-        return token == tokens_.size();
-    }
-};
-}  // namespace
+using arrays::codepoints;
+using arrays::Glob;
+
 Column name_remap(int64_t nets, const std::vector<NamedColumn>& columns,
     const std::vector<NameRule>& implicit, const std::vector<NameRule>& explicit_rules,
     const std::string& top, int threads) {

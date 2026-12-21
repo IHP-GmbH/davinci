@@ -28,6 +28,12 @@ speed test a production run makes (``_kernel.lane_configure``: "a single
 named device bypasses the speed gate"), so the run's every call the lane
 can take goes to that GPU, and the run tests the lane's answers, not the
 choice of whether to use it. A CPU OpenCL device is never taken.
+
+THE ROUTE. One card is reached by several compute routes (OpenCL, CUDA,
+CUDA with unified memory), so a card's address alone names several
+devices. A device test run therefore names its route as well:
+``DAVINCI_GPU_ROUTE`` when it is set (``cuda`` runs the whole suite on the
+CUDA route), else ``opencl``, the route the suite was written for.
 """
 
 import os
@@ -99,6 +105,8 @@ def set_up():
     calls (the route's own, the tests') return that verdict. The kernels
     are built for the device, or loaded from the binary an earlier process
     cached (``DAVINCI_OPENCL_CACHE``); the first build is a few seconds.
+    The route is named for the process and its children (``opencl`` unless
+    ``DAVINCI_GPU_ROUTE`` names one), so the card's address names one device.
     """
     from davinci import _kernel
     from davinci._runcontext import resolve_threads
@@ -106,6 +114,7 @@ def set_up():
     chosen, reason = selector()
     if chosen is None:
         return None, reason
+    os.environ.setdefault("DAVINCI_GPU_ROUTE", "opencl")
     ready, reason = _kernel.lane_configure(False, selector=chosen, threads=resolve_threads(),
                                            deferred=False)
     if not ready:

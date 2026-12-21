@@ -23,6 +23,7 @@
 #include <cmath>
 #include <string>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -33,12 +34,13 @@ bool passes(i64 v, bool hl, i64 lo, bool hh, i64 hi, bool exact, bool negate) {
     return (( !hl || v >= lo) && (!hh || (exact ? v <= hi : v < hi))) != negate;
 }
 }
-Rows::Rows(const hier::MergeAudit& audit, const i64* cells, i64 n) : audit_(audit) {
-    if (n < 0 || static_cast<std::size_t>(n) != audit.row_kinds().size())
+Rows::Rows(std::shared_ptr<const hier::MergeAudit> audit, const i64* cells, i64 n)
+    : audit_(std::move(audit)) {
+    if (n < 0 || static_cast<std::size_t>(n) != audit_->row_kinds().size())
         throw std::invalid_argument("hier rows: cell count differs from audit");
     if (n) cells_.assign(cells, cells + n);
     for (auto c : cells_)
-        if (c < 0 || static_cast<std::size_t>(c) >= audit.multiplicity().size())
+        if (c < 0 || static_cast<std::size_t>(c) >= audit_->multiplicity().size())
             throw std::invalid_argument("hier rows: cell outside audit");
 }
 void Rows::check(const i64* rows, i64 n) const {
@@ -49,7 +51,7 @@ void Rows::check(const i64* rows, i64 n) const {
 }
 std::vector<i64> Rows::clean(bool dirty) const {
     std::vector<i64> out;
-    const auto& flags = audit_.row_dirty();
+    const auto& flags = audit_->row_dirty();
     for (std::size_t i = 0; i < flags.size(); ++i)
         if (bool(flags[i]) == dirty) out.push_back(i);
     return out;
@@ -57,7 +59,7 @@ std::vector<i64> Rows::clean(bool dirty) const {
 std::vector<i64> Rows::present(const i64* rows, i64 n) const {
     check(rows, n);
     std::vector<i64> out;
-    const auto& kinds = audit_.row_kinds();
+    const auto& kinds = audit_->row_kinds();
     for (i64 i = 0; i < n; ++i)
         if (kinds[rows[i]] == 1 || kinds[rows[i]] == 2) out.push_back(rows[i]);
     return out;
@@ -70,7 +72,7 @@ std::vector<u8> Rows::mask(const i64* rows, i64 n) const {
 }
 std::vector<i64> Rows::measures(const i64* rows, i64 n) const {
     check(rows, n);
-    const auto& boxes = audit_.row_boxes();
+    const auto boxes = audit_->box_span();
     std::vector<i64> out(2 * n);
     #pragma omp parallel for schedule(static)
     for (i64 i = 0; i < n; ++i) {
@@ -83,23 +85,23 @@ std::vector<i64> Rows::measures(const i64* rows, i64 n) const {
 i64 Rows::images(const i64* rows, i64 n) const {
     check(rows, n);
     __int128 sum = 0;
-    for (i64 i = 0; i < n; ++i) sum += audit_.multiplicity()[cells_[rows[i]]];
+    for (i64 i = 0; i < n; ++i) sum += audit_->multiplicity()[cells_[rows[i]]];
     return wrapped(sum);
 }
 bool Rows::has_images(const i64* rows,i64 n) const {
     check(rows,n);
-    for(i64 i=0;i<n;++i) if(audit_.multiplicity()[cells_[rows[i]]]>0) return true;
+    for(i64 i=0;i<n;++i) if(audit_->multiplicity()[cells_[rows[i]]]>0) return true;
     return false;
 }
 bool Rows::rectangles(const i64* rows, i64 n) const {
     check(rows, n);
-    for (i64 i = 0; i < n; ++i) if (audit_.row_kinds()[rows[i]] != 1) return false;
+    for (i64 i = 0; i < n; ++i) if (audit_->row_kinds()[rows[i]] != 1) return false;
     return true;
 }
 bool Rows::lengths_kept(const i64* rows, i64 n, bool hl, i64 lo,
                          bool hh, i64 hi, bool exact, bool negate) const {
     check(rows, n);
-    const auto& boxes = audit_.row_boxes();
+    const auto boxes = audit_->box_span();
     int kept = 0;
     #pragma omp parallel for schedule(static) reduction(|:kept)
     for (i64 i = 0; i < n; ++i) {
@@ -113,7 +115,7 @@ bool Rows::lengths_kept(const i64* rows, i64 n, bool hl, i64 lo,
 }
 std::vector<i64> Rows::shrink_survivors(const i64* rows, i64 n, i64 dx, i64 dy) const {
     check(rows, n);
-    const auto& boxes = audit_.row_boxes();
+    const auto boxes = audit_->box_span();
     const __int128 limit = 2 * std::min(-static_cast<__int128>(dx), -static_cast<__int128>(dy));
     std::vector<u8> survives(n, 1);
     #pragma omp parallel for schedule(static)
@@ -121,14 +123,14 @@ std::vector<i64> Rows::shrink_survivors(const i64* rows, i64 n, i64 dx, i64 dy) 
         const auto& b = boxes[rows[i]];
         const i64 w = wrapped(static_cast<__int128>(b.x1) - b.x0);
         const i64 h = wrapped(static_cast<__int128>(b.y1) - b.y0);
-        survives[i] = !(dx < 0 && dy < 0 && audit_.row_kinds()[rows[i]] == 1 &&
+        survives[i] = !(dx < 0 && dy < 0 && audit_->row_kinds()[rows[i]] == 1 &&
                          std::min(w, h) <= limit);
     }
     return choose(rows, n, survives.data(), false);
 }
 i64 Rows::max_span(const i64* rows, i64 n) const {
     check(rows, n);
-    const auto& boxes = audit_.row_boxes();
+    const auto boxes = audit_->box_span();
     i64 span = 0;
     #pragma omp parallel for schedule(static) reduction(max:span)
     for (i64 i = 0; i < n; ++i) {
@@ -143,7 +145,7 @@ std::vector<u8> Rows::squares(const i64* rows, i64 n, bool negate) const {
     std::vector<u8> out(n);
     #pragma omp parallel for schedule(static)
     for (i64 i = 0; i < n; ++i)
-        out[i] = ((audit_.row_kinds()[rows[i]] == 1) && (dims[i] == dims[n+i])) != negate;
+        out[i] = ((audit_->row_kinds()[rows[i]] == 1) && (dims[i] == dims[n+i])) != negate;
     return out;
 }
 std::vector<u8> Rows::window(const i64* rows, i64 n, int which,
@@ -156,11 +158,11 @@ std::vector<u8> Rows::window(const i64* rows, i64 n, int which,
         i64 w = dims[i], h = dims[n+i];
         if (which == 0) out[i] = passes(std::min(w,h), hl,lo,hh,hi,exact,negate);
         else if (which == 1) out[i] = passes(std::max(w,h), hl,lo,hh,hi,exact,negate);
-        else if (which == 4) out[i] = passes(audit_.row_area2()[rows[i]] >> 1, hl,lo,hh,hi,exact,negate);
+        else if (which == 4) out[i] = passes(audit_->row_area2()[rows[i]] >> 1, hl,lo,hh,hi,exact,negate);
         else {
             bool up = passes(which == 2 ? w : h, hl,lo,hh,hi,exact,negate);
             bool turn = passes(which == 2 ? h : w, hl,lo,hh,hi,exact,negate);
-            auto axes = audit_.axis_classes()[cells_[rows[i]]];
+            auto axes = audit_->axis_classes()[cells_[rows[i]]];
             clash[i] = axes == 3 && up != turn;
             out[i] = axes == 2 ? turn : up;
         }
@@ -170,7 +172,7 @@ std::vector<u8> Rows::window(const i64* rows, i64 n, int which,
 }
 void Rows::close(const i64* rows, i64 n, std::vector<u8>& flags) const {
     std::unordered_set<std::int32_t> groups;
-    const auto& g = audit_.twin_groups();
+    const auto& g = audit_->twin_groups();
     for (i64 i = 0; i < n; ++i) if (flags[i]) groups.insert(g[rows[i]]);
     for (i64 i = 0; i < n; ++i) if (groups.count(g[rows[i]])) flags[i] = 1;
 }
@@ -186,7 +188,7 @@ Split Rows::decide(const i64* rows, i64 n, const u8* bits, i64 nb,
             keep[i] = b != (negate ? 1 : 2);
         } else {  // point/area meeting
             bool cut = b & 4, meets = (b & 1) || cut, apart = b & 2;
-            flat[i] = (meets && apart) || (cut && audit_.row_kinds()[rows[i]] != 1);
+            flat[i] = (meets && apart) || (cut && audit_->row_kinds()[rows[i]] != 1);
             keep[i] = b != 0 && (negate ? apart : meets);
         }
     }
@@ -194,7 +196,7 @@ Split Rows::decide(const i64* rows, i64 n, const u8* bits, i64 nb,
     Split out;
     __int128 all = 0, projected = 0;
     for (i64 i = 0; i < n; ++i) {
-        i64 m = audit_.multiplicity()[cells_[rows[i]]];
+        i64 m = audit_->multiplicity()[cells_[rows[i]]];
         all += m;
         if (flat[i]) { projected += m; out.flat.push_back(rows[i]); }
         else if (keep[i]) out.stored.push_back(rows[i]);
@@ -203,18 +205,36 @@ Split Rows::decide(const i64* rows, i64 n, const u8* bits, i64 nb,
     out.refused = !out.flat.empty() && wrapped(projected) > share * wrapped(all);
     return out;
 }
-std::vector<u8> Rows::join_flags(const i64* rows,i64 n,const u8* bits,i64 pieces) const {
-    check(rows,n);
-    std::vector<u8> stored(n,1),inside(n,0),placed(n,0),flat(n,0),out(2*n);
-    for(i64 p=0;p<pieces;++p) for(i64 i=0;i<n;++i) {
-        u8 b=bits[p*n+i];
-        stored[i]&=b==2; inside[i]|=b==1; placed[i]|=b!=0;
+std::vector<u8> Rows::join_flags(const i64* rows, i64 n, const u8* bits, i64 pieces) const {
+    if (!n) return {};
+    std::vector<const u8*> columns(pieces);
+    for (i64 p = 0; p < pieces; ++p) columns[p] = bits + p * n;
+    return join_flags(rows, n, columns);
+}
+
+std::vector<u8> Rows::join_flags(const i64* rows, i64 n, const std::vector<const u8*>& columns) const {
+    check(rows, n);
+    std::vector<u8> out(2 * n);
+    const int threads = checks::detail::threads_for(n, checks::detail::kTeamGrain, omp_get_max_threads());
+    #pragma omp parallel for schedule(static) num_threads(threads) if(threads > 1)
+    for (i64 i = 0; i < n; ++i) {
+        bool stored = true, inside = false, placed = false;
+        for (const auto* column : columns) {
+            stored &= column[i] == 2;
+            inside |= column[i] == 1;
+            placed |= column[i] != 0;
+        }
+        out[i] = stored;
+        out[n + i] = placed && !inside && !stored;
     }
-    for(i64 i=0;i<n;++i) {stored[i]&=!inside[i];flat[i]=placed[i] && !inside[i] && !stored[i];}
-    auto closure=flat;close(rows,n,closure);
-    for(i64 i=0;i<n;++i) {
-        bool tied=closure[i] && stored[i];
-        out[i]=stored[i] && !tied;out[n+i]=flat[i] || tied;
+    std::vector<u8> closure(out.begin() + n, out.end());
+    close(rows, n, closure);
+    #pragma omp parallel for schedule(static) num_threads(threads) if(threads > 1)
+    for (i64 i = 0; i < n; ++i) {
+        if (closure[i] && out[i]) {
+            out[i] = 0;
+            out[n + i] = 1;
+        }
     }
     return out;
 }
@@ -226,8 +246,11 @@ int64_t narrow_teams() { return narrow_team_count.load(std::memory_order_relaxed
 // so a short column narrows on the calling thread. 42 such narrowings opened a
 // whole team each on GF180 caravel's comp table. Counted by the grain alone.
 std::vector<std::int32_t> narrow(const std::vector<i64>& values) {
-    std::vector<std::int32_t> out(values.size());
-    const i64 n=static_cast<i64>(values.size());
+    return narrow(values.data(), static_cast<i64>(values.size()));
+}
+
+std::vector<std::int32_t> narrow(const i64* values, i64 n) {
+    std::vector<std::int32_t> out(n);
     const int threads=checks::detail::threads_for(n,checks::detail::kTeamGrain,omp_get_max_threads());
     if(n>=2*checks::detail::kTeamGrain) narrow_team_count.fetch_add(1,std::memory_order_relaxed);
     #pragma omp parallel for schedule(static) num_threads(threads) if(threads>1)
@@ -265,16 +288,65 @@ i64 row_count(const i64* mult, i64 nm, const i64* cells, i64 n) {
     }
     return wrapped(out);
 }
-Rings gather(const i64* x,const i64* y,i64 nv,const i64* first,const i64* sizes,
-              const i64* cells,const i64* owners,i64 nr,const i64* rows,i64 n) {
+namespace {
+template<class Element, class Word>
+SpanPair take_halves(std::vector<Word>& packed) {
+    static_assert(sizeof(Element) == sizeof(Word));
+    auto owner = std::make_shared<std::vector<Word>>(std::move(packed));
+    std::span<Element> values(reinterpret_cast<Element*>(owner->data()), owner->size());
+    const auto half = values.size() / 2;
+    using hierarchy::TypedSpan;
+    constexpr auto kind = hierarchy::OwnerType::KernelColumn;
+    return {TypedSpan::from_result<kind>(owner, values.first(half)),
+            TypedSpan::from_result<kind>(owner, values.subspan(half))};
+}
+}  // namespace
+
+SpanPair halves(std::vector<i64>& packed) { return take_halves<i64>(packed); }
+SpanPair halves(std::vector<u8>& packed) { return take_halves<bool>(packed); }
+
+Rings gather(const i64* x, const i64* y, i64 nv, const i64* first, const i64* sizes,
+             const i64* cells, const i64* owners, i64 nr, const i64* rows, i64 n,
+             std::vector<i64>* offsets) {
     Rings out;
-    for(i64 i=0;i<n;++i) {
-        i64 r=rows[i];
-        if(r<0 || r>=nr) throw std::out_of_range("ring outside table");
-        i64 s=first[r], k=sizes[r];
-        if(s<0 || k<0 || s>nv || k>nv-s) throw std::out_of_range("ring outside vertices");
-        if(k) {out.x.insert(out.x.end(),x+s,x+s+k); out.y.insert(out.y.end(),y+s,y+s+k);}
-        out.sizes.push_back(k); out.cell.push_back(cells[r]); out.owner.push_back(owners[r]);
+    out.sizes.resize(n);
+    out.cell.resize(n);
+    out.owner.resize(n);
+    if (offsets) offsets->resize(n);
+    i64 vertices = 0;
+    const auto selected = std::views::iota(i64{0}, n);
+    std::ranges::for_each(selected, [&](i64 i) {
+        const i64 row = rows[i];
+        if (row < 0 || row >= nr) throw std::out_of_range("ring outside table");
+        const i64 start = first[row], size = sizes[row];
+        if (start < 0 || size < 0 || start > nv || size > nv - start)
+            throw std::out_of_range("ring outside vertices");
+        if (size > std::numeric_limits<i64>::max() - vertices)
+            throw std::invalid_argument("ring sizes: negative or overflow");
+        if (offsets) (*offsets)[i] = vertices;
+        vertices += size;
+        out.sizes[i] = size;
+        out.cell[i] = cells[row];
+        out.owner[i] = owners[row];
+    });
+    out.x.resize(vertices);
+    out.y.resize(vertices);
+    const auto copy = [&](i64 i, i64 dest) {
+        if (!out.sizes[i]) return;
+        const i64 source = first[rows[i]];
+        std::copy_n(x + source, out.sizes[i], out.x.data() + dest);
+        std::copy_n(y + source, out.sizes[i], out.y.data() + dest);
+    };
+    if (offsets) {
+        const int threads = checks::detail::threads_for(n, checks::detail::kTeamGrain, omp_get_max_threads());
+        #pragma omp parallel for schedule(static) num_threads(threads) if(threads > 1)
+        for (i64 i = 0; i < n; ++i) copy(i, (*offsets)[i]);
+    } else {
+        i64 dest = 0;
+        std::ranges::for_each(selected, [&](i64 i) {
+            copy(i, dest);
+            dest += out.sizes[i];
+        });
     }
     return out;
 }

@@ -134,11 +134,25 @@ void choose_route(const MachineProfile& profile, const PhysicalDevice& physical,
         }
     }
     if (!device.route.empty()) return;
+    // A CARD REACHED ONLY THROUGH CUDA runs the lane's kernels on the CUDA routes (2 and 3,
+    // port/runtime/cuda_lane.hpp), which the package build compiles for it; the lane itself
+    // measures which route each operation takes
+    for (const std::string& id : physical.views) {
+        const AcceleratorRecord* view = find_view(profile, id);
+        if (view == nullptr || view->api != "cuda" || view->pci_address.empty() ||
+            physical.key != "pci:" + view->pci_address || !view->int64_ok)
+            continue;
+        device.route = id;
+        device.calibration = DeviceCalibration{};
+        device.calibration.view = id;
+        device.calibration.reason = "a CUDA route: measured by the device lane per operation";
+        return;
+    }
     device.reason = !inexact.empty() ? inexact
                     : physical.views.empty()
                         ? "no runtime reaches it"
-                        : "no OpenCL view: the engine's device kernels are OpenCL C, and the APIs that reach it "
-                          "(" + physical.views.front().substr(0, physical.views.front().find(':')) +
+                        : "no OpenCL or CUDA view: the engine's device kernels run on those two, and the APIs that "
+                          "reach it (" + physical.views.front().substr(0, physical.views.front().find(':')) +
                               ") have no engine kernels yet";
 }
 
@@ -357,6 +371,76 @@ std::string resource_log_lines(const MachineProfile& profile, const ResourceBudg
         lines += "\n[RES] warning: " + warning;
     }
     return lines;
+}
+
+RunPlan plan_run(const RunFacts& facts, int tables_wanted) {
+    RunPlan plan;
+    const int threads = std::max(facts.threads, 1);
+    // as many tables at once as threads, never more than wanted, nor than the memory holds at
+    // the floor each; at least one
+    std::int64_t tables = tables_wanted > 0 ? std::min(tables_wanted, threads) : threads;
+    if (facts.plan_bytes > 0) tables = std::min<std::int64_t>(tables, facts.plan_bytes / kTableFloorBytes);
+    plan.tables = static_cast<int>(std::max<std::int64_t>(tables, 1));
+    plan.threads = threads;
+    plan.threads_per_table = std::max(threads / plan.tables, 1);
+    plan.memory_bytes = std::max<std::int64_t>(facts.plan_bytes, 0);
+    plan.gpu = facts.gpu;
+    plan.gpu_route = facts.gpu_route;
+    plan.gpu_bytes = facts.gpu.empty() ? 0 : std::max<std::int64_t>(facts.gpu_bytes, 0);
+    plan.gpu_compute_units = facts.gpu.empty() ? 0 : std::max(facts.gpu_compute_units, 0);
+    // every table worker may hold the card (the lane's slots), its room shared among the holders
+    plan.gpu_processes = facts.gpu.empty() ? 0 : plan.tables;
+    plan.npus = facts.npus;
+    std::string line = "[PLAN] tables=" + std::to_string(plan.tables) + " threads_per_table=" +
+                       std::to_string(plan.threads_per_table) + " (of " + std::to_string(threads) + " threads, " +
+                       std::to_string(std::max(facts.cores, 1)) + " cores) memory=" + gib_text(plan.memory_bytes) +
+                       " GiB gpu=";
+    if (plan.gpu.empty()) {
+        line += "none";
+    } else {
+        line += plan.gpu + " via " + plan.gpu_route + " (" + gib_text(plan.gpu_bytes) + " GiB" +
+                (plan.gpu_compute_units > 0 ? ", " + std::to_string(plan.gpu_compute_units) + " compute units" : "") +
+                "; shared by the table workers)";
+    }
+    line += " npu=";
+    if (plan.npus.empty()) {
+        line += "none";
+    } else {
+        for (std::size_t k = 0; k < plan.npus.size(); ++k) line += (k ? ", " : "") + plan.npus[k];
+        line += " (reported; no compute path)";
+    }
+    plan.line = line;
+    return plan;
+}
+
+RunPlan plan_run(const MachineProfile& profile, const ResourceRequest& request, int tables_wanted) {
+    const ResourceBudget budget = plan_resources(profile, request);
+    RunFacts facts;
+    facts.threads = budget.threads;
+    facts.cores = profile.cpu.usable_cores;
+    facts.plan_bytes = budget.plan_bytes;
+    // the budget's first usable device of a GPU kind, and its compute units as its route reports them
+    for (const DeviceBudget& device : budget.devices) {
+        if (!facts.gpu.empty() || !device.usable) continue;
+        const auto physical = std::find_if(profile.devices.begin(), profile.devices.end(),
+                                           [&](const PhysicalDevice& p) { return p.key == device.key; });
+        if (physical == profile.devices.end() ||
+            (physical->kind != DeviceKind::DiscreteGpu && physical->kind != DeviceKind::IntegratedGpu)) {
+            continue;
+        }
+        facts.gpu = device.name;
+        facts.gpu_route = device.route;
+        facts.gpu_bytes = device.budget_bytes;
+        for (const AcceleratorRecord& record : profile.accelerators) {
+            if (std::find(device.views.begin(), device.views.end(), record.id) != device.views.end()) {
+                facts.gpu_compute_units = std::max(facts.gpu_compute_units, record.compute_units);
+            }
+        }
+    }
+    for (const PhysicalDevice& device : profile.devices) {
+        if (device.kind == DeviceKind::Npu) facts.npus.push_back(device.name);
+    }
+    return plan_run(facts, tables_wanted);
 }
 
 }  // namespace davinci::machine

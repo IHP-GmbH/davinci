@@ -276,9 +276,9 @@ def test_stored_select_validates_in_native_code(tmp_path, monkeypatch, whole):
     monkeypatch.setattr(_hostforms, "host_check_rings", refused)
     calls, binding = [], _kernel.port_p3_checked
 
-    def checked(*args):
+    def checked(*args, **kwargs):
         calls.append(True)
-        return binding(*args)
+        return binding(*args, **kwargs)
 
     monkeypatch.setattr(_kernel, "port_p3_checked", checked)
     answer = native.select(rows)

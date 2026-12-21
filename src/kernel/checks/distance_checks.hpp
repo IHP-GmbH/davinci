@@ -115,6 +115,10 @@ struct CheckOptions {
     bool return_edge_ids = false; // attributed expression subtraction: stable scanner edge rows
     bool drop_lonely = true; // negative two-layer output excludes subjects without a nearby partner
     bool different_properties = false; // two-layer: equal-property intruders are invisible
+    // The receivers are polygon layers (shapes): a two-layer separation leaves a subject's own
+    // boundary drawn on the other layer out of its pool (PipelineParams::twin_edge_owner). An
+    // edge collection has no shapes: its checks set this false and pair every edge.
+    bool polygon_shapes = true;
     // self and two-layer pools: the net constraint (both spans carry polygon_nets)
     NetMatch net_match = NetMatch::Any;
     int threads = 0;              // 0 = omp_get_max_threads()

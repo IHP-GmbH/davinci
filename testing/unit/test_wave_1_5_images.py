@@ -40,6 +40,26 @@ def _forbidden(*_args, **_kwargs):
     raise AssertionError("preserved geometry body executed")
 
 
+def _spy_predicate(monkeypatch, command):
+    """Count the native predicate evaluations a command makes.
+
+    ``split_if`` evaluates once for both halves (``port_p2_expression_partition``) or, on the
+    deep route, per row set (``port_p2_expression_rows``); the selectors use ``port_p3_expression``.
+    """
+    calls = []
+    names = (("port_p2_expression_partition", "port_p2_expression_rows") if command == "split_if"
+             else ("port_p3_expression",))
+    for name in names:  # loop-ok: the bindings
+        original = getattr(_kernel, name)
+
+        def record(*args, _original=original, **kwargs):
+            calls.append(1)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(_kernel, name, record)
+    return calls
+
+
 @pytest.mark.parametrize("family", ["magnified", "oblique", "deep", "empty"])
 @pytest.mark.parametrize("flat", [False, True])
 @pytest.mark.parametrize("command", ["select_if", "selected_if", "split_if"])
@@ -55,14 +75,7 @@ def test_predicate_evaluates_each_integer_image(tmp_path, monkeypatch, family, f
     a = davinci.Layout(str(paths[int(flat)]), top_cell="TOP").read_layer(1, 0)
     monkeypatch.setattr(SelectSplitMixin, command, _forbidden, raising=False)
     monkeypatch.setattr(CppLayer, "_cpp_interface", _forbidden)
-    binding = "port_p2_expression_rows" if command == "split_if" else "port_p3_expression"
-    original, calls = getattr(_kernel, binding), []
-
-    def record(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_kernel, binding, record)
+    calls = _spy_predicate(monkeypatch, command)
     got = getattr(a, command)("shape.area > 0.05")
     assert calls
     if command == "split_if":
@@ -229,14 +242,7 @@ def test_predicates_keep_int64_image_inputs(tmp_path, monkeypatch, family, flat,
     polygons = list(reference.region(1).each())
     want = db.Region([p for p in polygons if p.area() > 50000])
     monkeypatch.setattr(CppLayer, "_cpp_interface", _forbidden)
-    binding = "port_p2_expression_rows" if command == "split_if" else "port_p3_expression"
-    original, calls = getattr(_kernel, binding), []
-
-    def record(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_kernel, binding, record)
+    calls = _spy_predicate(monkeypatch, command)
     result = getattr(layer, command)("shape.area > 0.05")
     assert calls
     yes = result[0] if command == "split_if" else result

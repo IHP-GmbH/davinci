@@ -20,16 +20,52 @@
 #include "bridge/distance.hpp"
 #include "bridge/rings.hpp"
 #include "api/polygon_set.hpp"
+#include "bridge/sizer.hpp"
+#include "port/geom/geometry_columns.hpp"
+#include "port/p3/filters.hpp"
+#include "port/p4/pair_rows.hpp"
+#include "port/stream/result_column.hpp"
 #include <array>
 #include <map>
 #include <set>
 
 namespace davinci::hier {
+namespace check_frames {
+
+// A custom buffer exporter can report a length shorter than its view.
+// The first failed store tests that coordinate's range before its index.
+inline void copy_width(const int64_t* source, size_t count, int32_t* dest, size_t capacity) {
+    const size_t checked = count > capacity ? capacity + 1 : count;
+    if (!port::geom::fits_i32(source, checked))
+        throw std::overflow_error("frame sizing: coordinate exceeds run width");
+    if (count > capacity)
+        throw std::out_of_range("Out of bounds on buffer access (axis 0)");
+    port::geom::copy_i32(source, count, dest);
+}
+
+template<class T>
+inline void export_field(const std::vector<T>& values, T* dest) noexcept {
+    std::copy(values.begin(), values.end(), dest);
+}
+
+inline int size_patch(api::PolygonSet& region,
+                      int64_t dx, int64_t dy, int mode, uint32_t top_variant,
+                      bridge::RingStream& rings, std::vector<uint32_t>& owners) {
+    int32_t refusal = 0;
+    auto sized = bridge::sized_exact(region, dx, dy, mode, &refusal);
+    if (!sized) return refusal;
+    bridge::rings_from_polygon_set(*sized, rings);
+    owners.assign(rings.sizes.size(), top_variant);
+    return 0;
+}
+
+}  // namespace check_frames
+
 // Validated source rows with identity variant attribution. Pointer lifetime is
 // the binding's call; no owning copy of unaffected vertices on entry.
 struct FrameCheckRows {
-    const int64_t *x, *y, *starts, *sizes, *owners;
-    int64_t rows, vertices;
+    const int64_t *x = nullptr, *y = nullptr, *starts = nullptr, *sizes = nullptr, *owners = nullptr;
+    int64_t rows = 0, vertices = 0;
 };
 using FramePair = std::array<int64_t, 8>;
 
@@ -76,14 +112,21 @@ inline __int128 frame_check_bound(const ResolvePlan<int64_t>& p,
     return bytes;
 }
 
-// Insert once, ordering the two edges of a symmetric pair only. O(log pairs),
-// 64 B payload per output pair plus the ordered set's node links/alignment.
-inline void keep_frame_pair(std::set<FramePair>& out, FramePair row, bool symmetric, uint64_t budget, __int128 live) {
-    if (symmetric && std::lexicographical_compare(row.begin() + 4, row.end(), row.begin(), row.begin() + 4))
-        for (int c = 0; c < 4; ++c) std::swap(row[c], row[c + 4]);
-    if (out.find(row) == out.end()) {
-        frame_check_memory(live + (__int128(out.size()) + 1) * 384, budget);
-        out.insert(row);
+// A frame answer's pairs, each once: keyed by the pair with a symmetric pair's two edges in canonical order, the
+// value the pair as it was first met -- its first edge the one the kernel's frame reports first (KLayout deep
+// picks a one-polygon pair's first edge in the cell's frame; checks/pipeline.cpp, one_polygon_order), kept
+// through every placement (decision 349).
+using FramePairs = std::map<FramePair, FramePair>;
+
+// Insert once, a symmetric pair keyed by its two edges in order, kept as met. O(log pairs), 128 B payload per
+// output pair plus the ordered map's node links/alignment.
+inline void keep_frame_pair(FramePairs& out, const FramePair& row, bool symmetric, uint64_t budget, __int128 live) {
+    FramePair key = row;
+    if (symmetric && std::lexicographical_compare(key.begin() + 4, key.end(), key.begin(), key.begin() + 4))
+        for (int c = 0; c < 4; ++c) std::swap(key[c], key[c + 4]);
+    if (out.find(key) == out.end()) {
+        frame_check_memory(live + (__int128(out.size()) + 1) * 448, budget);
+        out.emplace(key, row);
     }
 }
 
@@ -92,7 +135,7 @@ inline void keep_frame_pair(std::set<FramePair>& out, FramePair row, bool symmet
 // transforms are integer isometries, including lattice displacements.
 inline void expand_frame_pair(const ResolvePlan<int64_t>& p, int64_t cell,
     const FramePair& row, bool symmetric, const std::vector<std::vector<int64_t>>& incoming,
-    std::set<FramePair>& out, uint64_t budget, __int128 live, int depth = 0) {
+    FramePairs& out, uint64_t budget, __int128 live, int depth = 0) {
     if (depth > 300) throw std::runtime_error("regular check: placement depth exceeds 300");
     if (cell == p.top) { keep_frame_pair(out, row, symmetric, budget, live); return; }
     for (int64_t ref : incoming[cell]) {
@@ -166,7 +209,7 @@ inline std::vector<int64_t> regular_check_pairs(const ResolvePlan<int64_t>& plan
     std::vector<std::vector<int64_t>> incoming(plan.n_cells);
     for (int64_t k = 0; k < plan.n_single; ++k) incoming[plan.s_ref_cell[k]].push_back(k);
     for (int64_t k = 0; k < plan.n_array; ++k) incoming[plan.a_ref_cell[k]].push_back(plan.n_single + k);
-    std::set<FramePair> unique;
+    FramePairs unique;
     for (auto& [cell, bucket] : buckets) {
         auto& sa = bucket.side[0]; auto& sb = bucket.side[1];
         auto mine = bridge::polygon_set_from_rings(key, sa.x.data(), sa.y.data(), sa.sizes.data(), sa.sizes.size(), true);
@@ -183,7 +226,7 @@ inline std::vector<int64_t> regular_check_pairs(const ResolvePlan<int64_t>& plan
     }
     std::vector<int64_t> out;
     out.reserve(unique.size() * 8);
-    for (const auto& row : unique) out.insert(out.end(), row.begin(), row.end());
+    for (const auto& [key, row] : unique) out.insert(out.end(), row.begin(), row.end());
     return out;
 }
 
@@ -217,21 +260,83 @@ inline void retained_halo_pairs(const ResolvePlan<int64_t>& p, const FrameCheckR
 
 // Join two column-major pair answers as an exact set. Inputs have eight
 // columns of n entries. O((na+nb) log(na+nb)); output payload 64 B/pair.
-inline std::vector<int64_t> join_frame_pairs(const int64_t* a, int64_t na,
-    const int64_t* b, int64_t nb, bool symmetric, uint64_t budget) {
-    const __int128 live = __int128(na + nb) * 128;
+inline std::vector<int64_t> join_frame_pairs(const port::p4::PairView& a,
+    const port::p4::PairView& b, bool symmetric, uint64_t budget) {
+    const __int128 live = (__int128(a.columns[0].size()) + b.columns[0].size()) * 128;
     frame_check_memory(live, budget);
-    std::set<FramePair> unique;
-    for (const auto& side : {std::make_pair(a, na), std::make_pair(b, nb)}) {
-        for (int64_t r = 0; r < side.second; ++r) {
+    FramePairs unique;
+    for (const auto* side : {&a, &b}) {
+        for (size_t r = 0; r < side->columns[0].size(); ++r) {
             FramePair pair;
-            for (int c = 0; c < 8; ++c) pair[c] = side.first[c * side.second + r];
+            for (int c = 0; c < 8; ++c) pair[c] = side->columns[c][r];
             keep_frame_pair(unique, pair, symmetric, budget, live);
         }
     }
     std::vector<int64_t> out;
     out.reserve(unique.size() * 8);
-    for (const auto& row : unique) out.insert(out.end(), row.begin(), row.end());
+    for (const auto& [key, row] : unique) out.insert(out.end(), row.begin(), row.end());
     return out;
 }
+
+inline std::vector<int64_t> join_frame_pairs(const int64_t* a, int64_t na, const int64_t* b,
+                                              int64_t nb, bool symmetric, uint64_t budget) {
+    return join_frame_pairs(port::p4::packed_pair_view(a, na), port::p4::packed_pair_view(b, nb),
+                            symmetric, budget);
+}
+
+namespace check_frames {
+
+inline hierarchy::TypedSpan retained_field(const int64_t* words, size_t count,
+        const std::vector<int64_t>& indices, hierarchy::ColumnKind kind) {
+    // Empty placement columns historically supply one zero word to the gather.
+    const int64_t empty = 0;
+    if (!count) {
+        words = &empty;
+        count = 1;
+    }
+    // Placement indices from the selection are sorted and nonnegative.
+    if (!indices.empty() && static_cast<size_t>(indices.back()) >= count)
+        throw std::out_of_range("column row out of range");
+    using Kind = hierarchy::ColumnKind;
+    if (kind == Kind::Int64) {
+        auto selected = retained_column(words, indices);
+        return port::stream::take_result(selected);
+    }
+    // These three short integer formats are outside gather_as's destination set.
+    const auto gather = [&]<class T>() {
+        std::vector<T> out(indices.size());
+        std::transform(indices.begin(), indices.end(), out.begin(),
+                       [words](int64_t row) { return static_cast<T>(words[row]); });
+        return port::stream::take_result(out);
+    };
+    switch (kind) {
+        case Kind::Int8: return gather.template operator()<int8_t>();
+        case Kind::Int16: return gather.template operator()<int16_t>();
+        case Kind::UInt16: return gather.template operator()<uint16_t>();
+        default: return port::p3::gather_as({words, count}, indices, kind);
+    }
+}
+
+inline FrameCheckRows frame_check_rows(const int64_t* x, const int64_t* y, const int64_t* starts,
+        const int64_t* sizes, const int64_t* owners, int64_t rows, int64_t vertices) {
+    return {x, y, starts, sizes, owners, rows, vertices};
+}
+
+inline void pair_columns(const std::vector<int64_t>& words, bool wide, bridge::PairColumns& result) {
+    const size_t rows = words.size() / 8;
+    if (!wide && !port::geom::fits_i32(words.data(), words.size()))
+        throw std::overflow_error("frame sizing: coordinate exceeds run width");
+    result.allocate(rows, wide);
+    const auto transpose = [&]<class T>(T* out) {
+        #pragma omp simd
+        for (size_t row = 0; row < rows; ++row) {
+            for (size_t column = 0; column < 8; ++column)
+                out[column * rows + row] = static_cast<T>(words[8 * row + column]);
+        }
+    };
+    if (wide) transpose(static_cast<int64_t*>(result.data()));
+    else transpose(static_cast<int32_t*>(result.data()));
+}
+
+}  // namespace check_frames
 }  // namespace davinci::hier

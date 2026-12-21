@@ -182,7 +182,7 @@ class TestTheRefusals:
 
 
 def test_a_net_keeps_its_own_perimeter_through_the_split():
-    """``net_totals`` carries the net through the split's merge. Read
+    """The net measure carries the net through the split's merge. Read
     through the split's SHAPE numbering instead, a net's perimeter
     landed on whichever net that number named -- antenna-1's 92 um
     metal1 net measured 200 dbu of perimeter against 374 um2 of area,
@@ -194,7 +194,7 @@ def test_a_net_keeps_its_own_perimeter_through_the_split():
 
     from klayout import db
 
-    from davinci._port_p5_cmds import net_totals
+    from davinci import _kernel
 
     rnd = random.Random(7)
     rings, nets, want = [], [], []
@@ -223,9 +223,10 @@ def test_a_net_keeps_its_own_perimeter_through_the_split():
     rnd.shuffle(order)
     rings = [rings[i] for i in order]
     nets = [nets[i] for i in order]
-    # the native measure (``_port_p5_cmds.net_totals`` on host columns)
+    # the native measure (``_kernel.port_p5_net_geometry`` on host columns)
     x = np.array([p[0] for r in rings for p in r], dtype=np.int32)
     y = np.array([p[1] for r in rings for p in r], dtype=np.int32)
     sizes = np.array([len(r) for r in rings], dtype=np.int64)
-    _area, perimeter = net_totals(x, y, sizes, np.array(nets, dtype=np.int64), 12, "probe")
+    _area, perimeter = _kernel.port_p5_net_geometry(
+        x, y, sizes, np.array(nets, dtype=np.int64), 12, True, geometry=False)[2:]
     assert np.asarray(perimeter).tolist() == want

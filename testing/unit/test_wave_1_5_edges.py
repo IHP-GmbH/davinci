@@ -63,8 +63,14 @@ def test_sloped_extrusion_rounds_the_combined_offset(tmp_path, monkeypatch, widt
 
 
 @pytest.mark.parametrize("width", [32, 64])
-def test_symmetric_sides_keep_the_report_order_convention(width):
-    """Canonical report order differs from the module's producer-side choice."""
+def test_symmetric_sides_keep_the_pairs_own_order(width):
+    """The split hands a pair out as it holds it, symmetric or not (decision 349).
+
+    The reference's ``first_edges`` does no lesser / greater normalization:
+    a pair its width check made is in its box scanner's order -- the top of
+    a box first, as the engine's check makes it -- and a pair built by hand
+    keeps the order it was built in.
+    """
     values = np.array([[100, 200, 100, 0, 0, 0, 0, 200, 1],
                        [400, 0, 0, 0, 0, 100, 400, 100, 1],
                        [100, 0, 100, 200, 0, 200, 0, 0, 0]], dtype=f"int{width}")
@@ -75,8 +81,8 @@ def test_symmetric_sides_keep_the_report_order_convention(width):
         want = kl_snapshot(pair.first_edges())[1] + kl_snapshot(pair.second_edges())[1]
         got = [tuple(int(c[row]) for c in columns[1:]) for columns in (first, second)]
         assert sorted(got) == sorted(want)
-        assert got == sorted(got, key=lambda e: (e[1], e[0], e[3], e[2]))
-    # Producer-side first is the top edge here; the report's first is bottom.
+        assert got == [tuple(values[row, :4]), tuple(values[row, 4:8])]
+    # The reference's own width pair of the box: its top edge first
     pair = db.Region(db.Box(0, 0, 400, 100)).width_check(150)
     assert kl_snapshot(pair.first_edges())[1] == [(0, 100, 400, 100)]
     assert tuple(int(c[1]) for c in first[1:]) == (400, 0, 0, 0)

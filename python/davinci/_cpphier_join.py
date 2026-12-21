@@ -54,11 +54,15 @@ _DEFER_RELATE = [True]
 _HROWS_SLOT = HierCppLayer.__dict__["_hrows"]
 _HPART_SLOT = HierCppLayer.__dict__["_hpart"]
 
-#: The most cells a :class:`_PaintedZone` grid has along either axis: two
+#: The most cells the near join's zone grid (``P7Zone``) has along either axis: two
 #: int64 tables of at most 4097 x 4097 entries (128 MB each) while a
 #: separation gathers its rows. On a 5 mm design a cell is 1.2 um, about the
 #: reach of the IHP filler spacings.
 ZONE_GRID_SIDE = 4096
+
+#: The share of the process's memory box that one near join's operand
+#: exports may stay pinned in between its two passes (:func:`_pinned_streams`).
+JOIN_PIN_SHARE = 8
 
 
 def set_join_relate_deferred(flag):
@@ -134,75 +138,6 @@ def join_part(view, others, flat_rows, part):
         piece if isinstance(piece, tuple) else _exact_stream(piece) for piece in pieces])  # loop-ok: pieces
 
 
-def _sloped_ring_boxes(x, y, sizes):
-    """The boxes of the rings that have an edge neither horizontal nor vertical.
-
-    Parameters
-    ----------
-    x, y, sizes : numpy.ndarray
-        A ring stream, int64.
-
-    Returns
-    -------
-    numpy.ndarray
-        ``(k, 4)`` int64 closed boxes of those rings, in ring order.
-    """
-    return _kernel.p7_classified_boxes(x, y, sizes, sloped=True)
-
-
-class _PaintedZone:
-    """The cells of a grid that some box grown by a margin meets: a test that never misses a box meeting one.
-
-    Notes
-    -----
-    WHAT IT ANSWERS: for each of many query boxes, "may it meet one of the
-    grown boxes?" -- True whenever it does (and sometimes when it only
-    shares a cell with one). A separation keeps the rows of its operands
-    this says yes to, so a false yes costs a row carried, never a pair.
-
-    HOW: the grown boxes are painted onto a grid over their extent (+1 / -1
-    at the four corners of each box's cell range, then two prefix sums give
-    a cover count per cell), and the painted cells are summed once more into
-    a table that counts the painted cells of any cell range in four reads.
-    A query box is a cell range, so it is answered in O(1) whatever its
-    size or the grown boxes' sizes. The cell side is the margin, widened so
-    the grid has at most :data:`ZONE_GRID_SIDE` cells along either axis.
-
-    Memory: two native int64 tables while painting, one retained for
-    queries. Counts remain exact even when many input boxes overlap.
-    """
-
-    __slots__ = ("_native",)
-
-    def __init__(self, boxes, grow):
-        """Paint ``boxes`` grown by ``grow``.
-
-        Parameters
-        ----------
-        boxes : numpy.ndarray
-            ``(n, 4)`` int64 closed boxes x0, y0, x1, y1.
-        grow : int
-            dbu, >= 0.
-        """
-        self._native = _kernel.P7Zone(boxes, grow, ZONE_GRID_SIDE)
-
-    def meets(self, boxes):
-        """Whether each box may meet a grown box.
-
-        Parameters
-        ----------
-        boxes : numpy.ndarray
-            ``(k, 4)`` int64 closed boxes.
-
-        Returns
-        -------
-        numpy.ndarray
-            ``k`` bools: True for every box that meets a grown box (and for
-            some that only share a painted cell with one).
-        """
-        return self._native.meets(boxes)
-
-
 def _stream_layers(layers):
     """The layers whose rows a carrier streams, a pending route join taken as its operands.
 
@@ -229,38 +164,44 @@ def _stream_layers(layers):
     return out
 
 
-def _rows_near(layers, zone, also=None):
-    """Each layer's rows whose box the zone (or ``also``) may meet, as ring streams.
+def _pinned_streams(native, layers):
+    """Stream every operand into a near join once, keeping the exports that fit the pin budget.
 
     Parameters
     ----------
+    native : davinci._kernel.P7NearJoin
+        The join being assembled; each operand's stream is added to it in
+        operand order, so the first operand that fails to export fails first.
     layers : list of Layer
-        Polygon layers (:func:`_stream_layers`).
-    zone : _PaintedZone
-        Where the partner's reach lies.
-    also : _PaintedZone, optional
-        Another zone: a row either may meet is kept too.
+        Its operands (:func:`_stream_layers`).
 
     Returns
     -------
-    tuple
-        ``(streams, rows)``: one ``(x, y, sizes)`` stream per layer (the
-        vertices at the layer's own width, int64 sizes) holding its kept
-        rings in their order, and the count of every row of every layer.
+    list
+        Per operand, its exported ``(x, y, sizes)`` while the exports kept so
+        far fit ``memory box // JOIN_PIN_SHARE`` bytes, else None: the slope
+        pass takes a kept export as it is and exports the others again.
 
     Notes
     -----
-    Each layer is exported (:func:`davinci._cpphier._exact_stream`), then
-    filtered by one native column pass. Only kept rings are copied; one
-    operand stream is alive at a time. C++ holds 32 B of bounds and one
-    offset and selection byte per ring, without per-vertex masks.
+    MEMORY FOR SPEED WHILE IT CANNOT OOM: keeping every export spares the
+    slope pass a second flat export of each operand, at the cost of holding
+    them together; past the budget an operand is held one at a time, as
+    before. The budget is read from the run's memory box when the join is
+    assembled, so ``settings.max_memory_gb`` and a cgroup limit decide.
     """
-    streams, every = [], 0
-    for layer in layers:  # loop-ok: operand handles
-        x, y, sizes = _exact_stream(CppLayer.adopt(layer))
-        every += len(sizes)
-        streams.append(zone._native.select(x, y, sizes, None if also is None else also._native))
-    return streams, every
+    budget = _kernel._cache_memory_share(JOIN_PIN_SHARE)
+    pinned, held = [], 0
+    for layer in layers:  # loop-ok: operand handles, in order
+        stream = _exact_stream(CppLayer.adopt(layer))
+        native.add(*stream)
+        size = sum(len(column) * column.dtype.itemsize for column in stream)  # loop-ok: three columns
+        if held + size <= budget:
+            held += size
+            pinned.append(stream)
+        else:
+            pinned.append(None)
+    return pinned
 
 
 class _DeferredHierJoin(HierCppLayer):
@@ -403,8 +344,7 @@ class _DeferredHierJoin(HierCppLayer):
             _REFUSED["join: other not related"] += 1
             kept_rows, flat_rows = rows[:0], rows
         else:
-            kept_rows = _kernel.p7_choose(rows, stored)
-            flat_rows = _kernel.p7_choose(rows, flat)
+            flat_rows, kept_rows = _kernel.hier_split_join(rows, flat, stored)
         part = join_part(self, others, flat_rows, _HPART_SLOT.__get__(self, HierCppLayer))
         _HROWS_SLOT.__set__(self, kept_rows)
         _HPART_SLOT.__set__(self, part)
@@ -566,8 +506,8 @@ class _DeferredHierJoin(HierCppLayer):
             dbu: how far the check's merge reaches from a partner edge, and
             from a sloped one along an axis (``Region.rows_in_reach``); a row
             or an image is gathered when its box may meet a partner
-            polygon's box grown by the larger (:class:`_PaintedZone`, and the
-            grid cells of :meth:`_gathered_images`).
+            polygon's box grown by the larger (the native near join's zone
+            grid and the grid cells it gathers by).
 
         Returns
         -------
@@ -594,10 +534,11 @@ class _DeferredHierJoin(HierCppLayer):
         rows in the same order, and handed to the check as the answer's
         merged view.
 
-        Memory: one operand's flat stream at a time (16 B a vertex, 8 B a
-        ring), the zone's table (8 B a cell, at most 4097 x 4097 cells) and
-        the gathered rows; on greyhound_ihp_top every operand was exported
-        flat and held at once, about the rows of the whole join.
+        Memory: the operands' flat streams (16 B a vertex, 8 B a ring) kept
+        for the slope pass while they fit :data:`JOIN_PIN_SHARE` of the
+        memory box, the rest exported one at a time and again for that pass
+        (:func:`_pinned_streams`); the zone's table (8 B a cell, at most
+        4097 x 4097 cells) and the gathered rows.
         """
         from davinci.cpproute import _key, _sync_threads
 
@@ -611,58 +552,15 @@ class _DeferredHierJoin(HierCppLayer):
         if part is not None:
             layers.append(part)
         layers = _stream_layers(layers)
-        for layer in layers:  # loop-ok: operand handles, one exported stream at a time
-            native.add(*_exact_stream(CppLayer.adopt(layer)))
+        pinned = _pinned_streams(native, layers)
         phase = native.prepare()
         if not phase:
             return None
         if phase == 2:
-            for layer in layers:  # loop-ok: operand handles for the native slope pass
-                native.add(*_exact_stream(CppLayer.adopt(layer)))
+            for layer, stream in zip(layers, pinned):  # loop-ok: operand handles for the native slope pass
+                native.add(*(stream if stream is not None else _exact_stream(CppLayer.adopt(layer))))
+        del pinned
         picked, merged, images, operands = native.finish()
         _ANSWERED["join images gathered"] += images
         _ANSWERED["join operand rows gathered"] += operands
         return CppLayer.born("polygon", self, picked, merged)
-
-    def _gathered_images(self, rows, boxes, grow):
-        """The placed boxes of kept images meeting ``boxes`` grown by ``grow``, and some near them.
-
-        Parameters
-        ----------
-        rows : numpy.ndarray
-            int64 kept rows.
-        boxes : numpy.ndarray
-            ``(n, 4)`` int64 closed boxes.
-        grow : int
-            dbu.
-
-        Returns
-        -------
-        numpy.ndarray
-            ``(k, 4)`` int64 distinct image boxes (top frame): every image
-            meeting a grown box, and the others in the same grid cells
-            (:meth:`HierCppLayer._hier_tiles`, one tile at a time).
-        """
-        return self._hier_tiles(rows, grow, boxes, grow=grow).gather()
-
-    def _touching_images(self, rows, boxes):
-        """The placed boxes of kept images whose box meets one of ``boxes``.
-
-        Parameters
-        ----------
-        rows : numpy.ndarray
-            int64 kept rows.
-        boxes : numpy.ndarray
-            ``(n, 4)`` int64 closed boxes (few: the reached sloped rows').
-
-        Returns
-        -------
-        numpy.ndarray
-            ``(k, 4)`` int64 distinct image boxes.
-        """
-        if boxes.shape[0] == 0 or rows.size == 0:
-            return _kernel.p7_concat((), width=4)
-        keep = self._haudit.native.mask(rows)
-        found = self._haudit.impl.placed_rows_touching(np.ascontiguousarray(boxes, dtype=np.int64), keep,
-                                                       cap=np.iinfo(np.int64).max - 1)
-        return _kernel.unique_box_rows(np.asarray(found, dtype=np.int64).reshape(-1, 4))

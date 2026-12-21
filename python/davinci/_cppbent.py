@@ -16,11 +16,12 @@
 """The deep merge under bending placements: the cluster pass (``hier/bent_merge.hpp``), fed whole-column."""
 from __future__ import annotations
 
-import numpy as np
+from davinci import _kernel
 
 #: Deep merges under bending placements answered by the cluster pass (``hier/bent_merge.hpp``), and the pass's
 #: counts summed over them, since load (for the tests; ``stats`` holds ``_kernel.bent_merge``'s keys).
-BENT_MERGES = {"cluster_pass": 0, "stats": {}}
+_resolver = _kernel._FrameResolver()
+BENT_MERGES = _resolver.counts
 
 
 def merges_in_clusters(layer):
@@ -61,7 +62,7 @@ def merges_in_clusters(layer):
     if device_word() != "cpu" or core is None or not can_flatten_natively(core) \
             or not flatness.prefers_deep(source):
         return False
-    return not _cppresolve.operand_plan(source).get("_regular", True)
+    return not _cppresolve.operand_plan(source, owned=True).get("_regular", True)
 
 
 def host_merged_in_clusters(layer):
@@ -94,33 +95,26 @@ def host_merged_in_clusters(layer):
     placements go over as columns (:func:`_bent_placements`). Memory: the
     rows once more, the clusters' polygons at each level, the answer.
     """
-    from davinci import _kernel, flatness
     from davinci._native_builders import host_deep_generated
     from davinci.cpproute import _key
     from davinci.placement import host_plan
 
-    core = layer._layout                             # noqa: SLF001
+    core = layer._layout
     plan = host_plan(core)
-    variants = flatness.host_variant_per_row(layer)
+    variants = _kernel.frame_variants(layer)
     if variants is None:
         return None
-    variants = np.asarray(variants, dtype=np.int64)
-    cells = _kernel.facade_column(plan["cell_of"], "int64", rows=variants)
-    if not _kernel.facade_equal(_kernel.facade_column(plan["ident"], "int64", rows=cells), variants):
+    cells = _kernel.frame_identity_cells(variants, plan)
+    if cells is None:
         return None
-    x, y, sizes, _offsets = layer._host_row_vertices()  # noqa: SLF001
-    columns, instance = _bent_placements(core, plan)
-    stream, ring_cell, stats = _kernel.bent_merge(
-        _key(layer), x, y, np.asarray(sizes, dtype=np.int64), cells, *columns, int(plan["n_cells"]),
-        instance=instance)
-    BENT_MERGES["cluster_pass"] += 1
-    for name, value in stats.items():  # loop-ok: the pass's few counts
-        BENT_MERGES["stats"][name] = BENT_MERGES["stats"].get(name, 0) + value
-    stream = (stream[0].astype(x.dtype), stream[1].astype(x.dtype), stream[2])
+    x, y, sizes, _ = _kernel.frame_vertices(layer)
+    columns, instance = _bent_placements(core, plan, owned=True)
+    stream, ring_cell = _kernel.bent_merge(
+        _key(layer), x, y, sizes, cells, *columns, int(plan["n_cells"]), instance=instance, _frame=_resolver)
     return host_deep_generated(layer, plan, stream, ring_cell)
 
 
-def _bent_placements(core, plan):
+def _bent_placements(core, plan, *, owned=False):
     """The plan's placements as the cluster pass reads them: one row each, in the order they were read.
 
     Parameters
@@ -145,12 +139,16 @@ def _bent_placements(core, plan):
     """
     from davinci import _kernel
 
-    live = plan["_tree"].live_rows()
+    tree = plan["_tree"]
+    live = tree._frame_live_rows() if hasattr(tree, "_frame_live_rows") else tree.live_rows()
     s_live, a_live = (None, None) if live is None else live
-    ins, arr = core.instance_columns(), core.array_instance_columns()
+    if hasattr(core, "_design_column_tokens"):
+        ins, arr = core._design_column_tokens("instances"), core._design_column_tokens("arrays")
+    else:
+        ins, arr = core.instance_columns(), core.array_instance_columns()
     return _kernel.facade_bent_placements(
-        plan, _kernel.p7_take(ins["instance_id"], s_live),
-        _kernel.p7_take(arr["instance_id"], a_live))
+        plan, _kernel.p7_take(ins["instance_id"], s_live, _native=True),
+        _kernel.p7_take(arr["instance_id"], a_live, _native=True), _native=owned)
 
 
 def _array_members(plan):

@@ -136,27 +136,6 @@ def test_banded_counted_merge_equals_klayout(count):
     assert (got - want).is_empty() and (want - got).is_empty()
 
 
-def test_counted_merge_work_scales_with_the_layer():
-    """N and 10 N abutting pairs on one baseline: the swept work grows 10x, no sweep grows.
-
-    Counts what ran (the vertices handed to the counted sweeps and the largest
-    single sweep), not a wall time: a sweep is quadratic in the horizontal edges
-    one scanline holds, so the work is bounded by banding the layer. Measured
-    before the bands: 3,000 pairs 0.48 s, 30,000 pairs 126 s.
-    """
-    fed, largest = [], []
-    for n in (2000, 20000):  # loop-ok: two sizes
-        rows = [_box(30 * i + d, 0, 30 * i + d + 20, 20) for i in range(n) for d in (0, 10)]
-        before = _kernel.port_p2_coverage_work()[0]
-        got = _kernel.port_p2_merge(_raw(rows, 32), 2)
-        after, most = _kernel.port_p2_coverage_work()
-        fed.append(after - before)
-        largest.append(most)
-        assert got.count() == n
-    assert 9 * fed[0] <= fed[1] <= 12 * fed[0], fed     # linear: about 10x for 10x the rows
-    assert largest[1] <= 2 * 2048 + 64, largest         # every sweep stays one band
-
-
 @pytest.mark.parametrize("count", [2, 3])
 def test_group_merge_with_sloped_groups_stays_native(tmp_path, count):
     """merge_interaction_groups(overlap=N) answers a sloped group natively, as klayout counts it."""

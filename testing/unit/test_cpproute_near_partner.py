@@ -29,6 +29,14 @@ far from everything -- with B placed upright, mirrored and turned; the
 part of B merged is exactly the rows A's boxes meet; B keeps no region; the
 path declines for a large A, a small B and a B that holds its region, and
 an empty A answers without reading B.
+
+KLayout's pairs are the oracle, plus the pairs the owner's ruling adds
+(decision 293, 06 Dec 2026: shielding amendment A2, and the twin-edge rule
+of 07 Dec): a shape's own boundary drawn on the other layer is neither a
+partner nor a shield. The pin on the turned copy lies on a metal bar whose
+top and bottom edges are the pin's own, and KLayout hides the pin's corner
+pair with a metal box standing on that bar through the bar's top edge;
+Davinci reports it (``_RULING_ADDS``, each pair asserted by its geometry).
 """
 
 import numpy as np
@@ -172,6 +180,53 @@ def _pairs(answer):
     return sorted((tuple(f), tuple(s)) for f, s in zip(first.tolist(), second.tolist()))  # loop-ok: test oracle
 
 
+# The pin Box(29000,5000,29100,5200) of the turned copy lies on the metal bar y in [5000,5200]
+# (its top and bottom edges drawn identically on both layers), and a metal box stands on
+# that bar from x = 29143 on: the pin's right edge and the box's left edge meet corner to
+# corner at (29100,5200) / (29143,5200), 43 dbu apart. KLayout hides the pair through the
+# bar's top edge, which meets both connectors of the marker (one of them lies on it). Under
+# decision 293 (06 Dec 2026) that edge is the pin's own top edge drawn on the metal: the
+# twin-edge rule (distance_checks_rows.cpp, twin_edge_owners) leaves it out of the pin's pool
+# as partner and as shield -- amendment A2 alone (pair_rules.hpp, runs_behind) left KLayout's
+# answer, the bar's edge being collinear with neither part of the marker -- so Davinci reports
+# the pair, cut to each metric's reach past the corners: sqrt(150^2 - 43^2) = 143.7 -> 144 dbu
+# under euclidean, 150 under square; projection sees no overlap and no pair. The sloped
+# scene's random boxes stand elsewhere: nothing added there.
+_RULING_ADDS = {
+    "euclidean": [((29100, 5200, 29100, 5056), (29143, 5200, 29143, 5344))],
+    "square": [((29100, 5200, 29100, 5050), (29143, 5200, 29143, 5350))],
+}
+
+
+def _rulings_pairs(b_kl, check, metric, sloped):
+    """The pairs decision 293 adds to KLayout's answer, the twin edge that hides them in KLayout proved.
+
+    Parameters
+    ----------
+    b_kl : kdb.Region
+        The metal as KLayout reads it.
+    check, metric : str
+        The check and its metric.
+    sloped : bool
+        Whether the scene is the one with sloped bars.
+
+    Returns
+    -------
+    list
+        Pairs in ``_pairs`` form; empty unless the check is a separation on
+        the rectangle-only scene under a metric that measures corner to corner.
+    """
+    if check != "separation" or sloped or metric not in _RULING_ADDS:
+        return []
+    # the merged metal's top edge piece along y = 5200 covers the pin's top edge (x from
+    # 29000 to 29100) and the marker's connector up to the box at x = 29143, in the pin
+    # edge's own direction (rightwards, material below)
+    twins = [e for p in b_kl.merged().each() for e in p.each_edge()  # loop-ok: test oracle
+             if e.p1.y == 5200 and e.p2.y == 5200 and e.p1.x <= 29000 and e.p2.x >= 29143]
+    assert twins, "the bar's top edge is the pin's top edge drawn on the metal, over the marker"
+    return _RULING_ADDS[metric]
+
+
 class TestAPartnerCutToTheSubjectsReach:
     """``pin.enclosed(drw, d)`` / ``pin.separation(drw, d)`` with only the part of ``drw`` within reach merged."""
 
@@ -194,7 +249,7 @@ class TestAPartnerCutToTheSubjectsReach:
                      "projection": kdb.Region.Projection}[metric]
         want = kl_check(b_kl, 150, False, kl_metric)
         assert want.count(), "the fixture holds violations"
-        assert _pairs(near) == _pairs_kl(want)
+        assert _pairs(near) == sorted(_pairs_kl(want) + _rulings_pairs(b_kl, check, metric, sloped))
         routed.setattr(_cppcmds, "_NEAR_PARTNER", False)
         again = davinci.Layout(str(gds))
         whole = getattr(again.read_layer(8, 2), check)(again.read_layer(8, 0), d, **kw)
@@ -209,7 +264,8 @@ class TestAPartnerCutToTheSubjectsReach:
         # rectangles only, so the bar is a row of its own (not merged into
         # the mesh in its cell's frame)
         a_kl, b_kl = _write_layout(gds, 3, sloped=False)
-        want = _pairs_kl(a_kl.separation_check(b_kl, 150))
+        want = sorted(_pairs_kl(a_kl.separation_check(b_kl, 150))
+                      + _rulings_pairs(b_kl, "separation", "euclidean", False))
         cut = CppLayer._cpp_reached_part
         routed.setattr(CppLayer, "_cpp_reached_part",
                        lambda self, other, reach_of: cut(self, other, self._cpp_region()))

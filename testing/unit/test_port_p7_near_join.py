@@ -93,10 +93,9 @@ def test_native_near_join_matches_old_body(request, tmp_path, monkeypatch, flat,
         return original(*args, **kwargs)
 
     monkeypatch.setattr(_kernel, "P7NearJoin", traced)
-    monkeypatch.setattr(_cpphier_join, "_rows_near", _fail)
-    monkeypatch.setattr(_cpphier_join, "_sloped_ring_boxes", _fail)
-    monkeypatch.setattr(_cpphier_join._DeferredHierJoin, "_gathered_images", _fail)
-    monkeypatch.setattr(_cpphier_join._DeferredHierJoin, "_touching_images", _fail)
+    assert not hasattr(_cpphier_join, "_rows_near") and not hasattr(_cpphier_join, "_sloped_ring_boxes")
+    assert not hasattr(_cpphier_join._DeferredHierJoin, "_gathered_images")
+    assert not hasattr(_cpphier_join._DeferredHierJoin, "_touching_images")
     monkeypatch.setattr(_cpphier_join, "_unmerged_union", _fail)
     before = _cpphier.route_counts()["hier"].get("separation near the partner", 0)
     got = _pairs(joined.separation(partner, 0.35, metric=getattr(davinci, metric)))

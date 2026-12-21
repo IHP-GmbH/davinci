@@ -24,18 +24,12 @@ own tables. The tree views the placement rows rather than copying them,
 and the flatten writes each flat vertex once, straight into the numpy
 column it is returned in, with the ring already clockwise.
 
-WHAT STAYS. The plan dict every deep consumer reads keeps its keys and
-values; it is assembled from the tree (:func:`host_plan`), once per
-LAYOUT instead of once per layer.
-
-THE TREE IS HOST MEMORY, and so is everything handed to it and answered
-by it: numpy columns, read in place through raw pointers.
-
-ONE TREE PER LAYOUT, kept on the core object (``_tree_cache``) and rebuilt
-only when the run's coordinate width or the chosen top changes. The plan is
-rebuilt when the variant registry grows (a layer read adds the identity
-variants of the cells it finds content in), carrying over the layout-level
-caches consumers hang on it.
+The layout caches one tree for its chosen top and coordinate width.
+The native plan takes a snapshot of that tree and the variant registry.
+A layer read can add identity variants, so the next plan request checks
+the registry size. Callers of :func:`host_plan` share the writable plan
+dictionary for that snapshot. Projection reads pinned host columns and
+fills the NumPy result at the run's coordinate width.
 """
 from __future__ import annotations
 
@@ -64,14 +58,9 @@ def _chosen_top(core) -> int:
         If the choice names several cells: duplicate names cannot root
         one flatten.
     """
-    chosen = getattr(core, "chosen_top_cells", None)
-    if not chosen:
-        return -1
-    if len(chosen) != 1:
-        raise RuntimeError(
-            f"flatten: the chosen top names {len(chosen)} cells, "
-            "and duplicate names cannot root one flatten")
-    return int(chosen[0])
+    from davinci._core import _placement_chosen
+
+    return _placement_chosen(core)
 
 
 def _host_column(col):
@@ -110,16 +99,9 @@ def layout_tree(core):
     (``davinci._core.linear_entries``), the same numbers every variant
     matrix of the run is built from, so nothing is computed here.
     """
-    from davinci._core import PlacementTree
+    from davinci._core import _placement_tree
 
-    top = _chosen_top(core)
-    cache = core._tree_cache
-    if cache is not None and cache["top"] == top \
-            and cache["tree"].matches_store:
-        return cache["tree"]
-    tree = PlacementTree(core, top)
-    core._tree_cache = {"tree": tree, "top": top}
-    return tree
+    return _placement_tree(core)
 
 
 def host_cell_counts(core, variants):
@@ -148,18 +130,9 @@ def host_cell_counts(core, variants):
     when a variant id runs past it (the registry grows as layers are read,
     and never renumbers). Memory: 8 B per variant and per cell.
     """
-    layout_tree(core)
-    cache = core._tree_cache
-    cell_of = cache.get("host_cell_of")
-    need = int(core.cell_trans_columns()["cell"].shape[0])
-    if cell_of is None or cell_of.shape[0] < need:
-        cell_of = np.asarray(core.cell_trans_columns()["cell"]).astype(np.int64)
-        cache["host_cell_of"] = cell_of
-    mult = cache.get("host_multiplicity")
-    if mult is None:
-        mult = np.asarray(cache["tree"].multiplicity()).astype(np.int64, copy=False)
-        cache["host_multiplicity"] = mult
-    return cell_of, mult
+    from davinci._core import _placement_counts
+
+    return _placement_counts(core)
 
 
 def can_flatten_natively(core) -> bool:
@@ -193,8 +166,8 @@ def host_plan(core):
     Returns
     -------
     dict
-        The plan's per-variant columns (``cell_of``, ``matrix`` from
-        ``_port_p7_cmds.variant_matrix``, ``ident``, ``ct_*``), its
+        The plan's per-variant columns (``cell_of``, compact transform
+        ``matrix``, ``ident``, ``ct_*``), its
         placement columns (``s_*``, ``a_*``, ``e_*``), ``level``, ``top``,
         ``n_cells`` and ``n_ct`` as numpy arrays (scalars as ints); plus
         ``_flat_multiplicity`` and ``_tree``, the tree itself.
@@ -209,14 +182,27 @@ def host_plan(core):
     layers are read and never renumbers). Memory: a few columns per variant
     and per placement.
     """
+    from davinci._core import _placement_plan
+
+    return _placement_plan(core, True)
+
+
+def _foreign_host_plan(core, tree):
+    """Build the public plan from a caller-supplied tree cache and column providers.
+
+    Returns
+    -------
+    dict
+        The writable plan shared by readers of this tree and variant count.
+    """
+    from davinci._core import _placement_export
     from davinci._port_p7_cmds import variant_matrix
 
-    tree = layout_tree(core)
     cache = core._tree_cache
     ct = core.cell_trans_columns()
     key = int(ct["cell"].shape[0])
     if cache.get("host_plan") is not None and cache.get("host_plan_key") == key:
-        return cache["host_plan"]
+        return _placement_export(cache["host_plan"])
     n_cells = int(core.cell_count)
     info, matrix = variant_matrix(ct, n_cells)
     parent, child = tree.live_edges()
@@ -250,24 +236,7 @@ def _host_placements(core, cell_of, rows):
     """
     from davinci import _kernel
 
-    s_live, a_live = (None, None) if rows is None else rows
-    ins, arr = core.instance_columns(), core.array_instance_columns()
-    ref = _kernel.p7_take(ins["ref_cell_trans_id"], s_live)
-    parent = _kernel.p7_take(ins["parent_cell_trans_id"], s_live)
-    a_ref = _kernel.p7_take(arr["ref_cell_trans_id"], a_live)
-    a_parent = _kernel.p7_take(arr["parent_cell_trans_id"], a_live)
-    out = {"s_ref_ct": ref, "s_ref_cell": _kernel.p7_take(cell_of, ref),
-           "s_parent": _kernel.p7_take(cell_of, parent), "s_parent_ct": parent,
-           "a_ref_ct": a_ref, "a_ref_cell": _kernel.p7_take(cell_of, a_ref),
-           "a_parent": _kernel.p7_take(cell_of, a_parent), "a_parent_ct": a_parent}
-    for key, name in (("s_dx", "x"), ("s_dy", "y")):  # loop-ok: fixed columns
-        out[key] = _kernel.p7_take(ins[name], s_live).astype(ins[name].dtype, copy=False)
-    for key, name in (("a_x", "x"), ("a_y", "y"), ("a_cols", "columns"), ("a_rows", "rows"),
-                      ("a_csx", "col_step_x"), ("a_csy", "col_step_y"),
-                      ("a_rsx", "row_step_x"), ("a_rsy", "row_step_y")):  # loop-ok: fixed columns
-        column = _kernel.p7_take(arr[name], a_live)
-        out[key] = column if key in ("a_cols", "a_rows") else column.astype(arr[name].dtype, copy=False)
-    return out
+    return _kernel.placement_host_tables(core, cell_of, rows)
 
 
 def native_flatten(layer, with_source=False, window=None, host=True):
@@ -307,23 +276,24 @@ def native_flatten(layer, with_source=False, window=None, host=True):
     THE PROJECTION IN THE STORE'S WINDING: every placed ring clockwise,
     a mirrored image included, in the walk's order
     (testing/unit/test_placement_tree.py, and a check over the design
-    corpus). The core is given the layer's own columns as zero-copy views
-    (:func:`_host_column`) and allocates nothing but the answer.
+    corpus). The core reads the layer's pinned coordinates and writes
+    the final vertices directly into the returned arrays.
     """
-    from davinci._runcontext import resolve_threads
+    from davinci import _kernel
+    from davinci._core import PlacementTree
 
-    del host  # every answer is numpy; the keyword stays for its callers
     layer._at_run_width()
     tree = layout_tree(layer._layout)
-    sizes = _host_column(layer._sizes).astype(np.int64, copy=False)
-    starts = _host_column(layer._offsets)[:-1]
-    owner = _host_column(layer._polygon_array.cell_trans_id)
-    # The memory box (_memory_box_bytes): an answer bigger than the process
-    # can ever hold is refused before it is allocated, not killed half way.
-    return tree.expand(_host_column(layer._x), _host_column(layer._y),
-                       starts, sizes, owner, with_source=with_source,
-                       threads=resolve_threads(), window=window,
-                       budget=_memory_box_bytes(), host=True)
+    if type(tree) is not PlacementTree:
+        from davinci._runcontext import resolve_threads
+
+        sizes = _host_column(layer._sizes).astype(np.int64, copy=False)
+        starts = _host_column(layer._offsets)[:-1]
+        owner = _host_column(layer._polygon_array.cell_trans_id)
+        return tree.expand(_host_column(layer._x), _host_column(layer._y), starts, sizes, owner,
+                           with_source=with_source, threads=resolve_threads(), window=window,
+                           budget=_memory_box_bytes(), host=True)
+    return _kernel.placement_project(layer, tree, False, with_source, False, window)
 
 
 def _memory_box_bytes():
@@ -343,24 +313,11 @@ def _memory_box_bytes():
     itself can never fit -- it would end in the kernel's OOM kill (the
     server has no swap) -- and that is the one case refused here.
     """
-    import os
-
-    box = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
-            path = fh.read().rsplit(":", 1)[-1].strip()
-        with open(f"/sys/fs/cgroup{path}/memory.max", encoding="utf-8") as fh:
-            limit = fh.read().strip()
-        if limit != "max":
-            box = min(box, int(limit))
-    except (OSError, ValueError):
-        pass
+    from davinci import _kernel
     from davinci._runcontext import memory_ceiling
 
-    ceiling = memory_ceiling()
-    if ceiling is not None:
-        box = min(box, int(ceiling * (1 << 30)))
-    return int(box)
+    box = _kernel._resource_memory_box()
+    return _kernel._resource_cap_memory(box, memory_ceiling())
 
 
 #: Empty dbu left between two cells' bands in the one merge of
@@ -522,12 +479,14 @@ def _resolved_in_own_frames(tree, layer, x, y, starts, sizes, owner):
     no qualifying nonempty row, the facade returns the original buffers.
     """
     from davinci import _kernel
+    from davinci._core import PlacementTree
 
-    chosen = tree.own_frame_cells(x, y, starts, sizes, owner)
-    got = _kernel.p7_resolve_frames(x, y, starts, sizes, owner, chosen,
-                                    layer._layout.cell_trans_columns()["cell"],
-                                    _BAND_GAP, _BAND_LIMIT)
-    return (x, y, starts, sizes, owner, None) if got is None else got
+    if type(tree) is not PlacementTree:
+        chosen = tree.own_frame_cells(x, y, starts, sizes, owner)
+        got = _kernel.p7_resolve_frames(x, y, starts, sizes, owner, chosen,
+                                        layer._layout.cell_trans_columns()["cell"], _BAND_GAP, _BAND_LIMIT)
+        return (x, y, starts, sizes, owner, None) if got is None else got
+    return _kernel.placement_resolved_export(tree, layer, x, y, starts, sizes, owner, _BAND_GAP, _BAND_LIMIT)
 
 
 def _stored_rings(layer):
@@ -553,24 +512,12 @@ def _stored_rings(layer):
     from its own start, so only the per-ring columns are gathered at the
     reference's index -- 20 bytes per referenced ring, no vertex copied.
     """
-    base = layer._refbase()
-    if base is None:
-        return (_host_column(layer._x), _host_column(layer._y),
-                _host_column(layer._offsets)[:-1],
-                _host_column(layer._sizes).astype(np.int64, copy=False),
-                _host_column(layer._polygon_array.cell_trans_id))
     from davinci import _kernel
 
-    picked = _host_column(layer._index_ref).astype(np.int64, copy=False)
-    starts = _kernel.port_p3_gather(base.offsets, picked)
-    sizes = _kernel.port_p3_gather(base.sizes, picked)
-    return (_host_column(base.x), _host_column(base.y),
-            _host_column(starts).astype(np.int64, copy=False),
-            _host_column(sizes).astype(np.int64, copy=False),
-            _kernel.port_p3_gather(_host_column(base.polygon_array.cell_trans_id), picked))
+    return _kernel.placement_stored_rings(layer)
 
 
-def route_projection(layer, own_frame=False, windows=None):
+def route_projection(layer, own_frame=False, windows=None, *, _native=False):
     """A polygon layer's flat projection as the C++ route reads it.
 
     Parameters
@@ -619,17 +566,25 @@ def route_projection(layer, own_frame=False, windows=None):
     (``_kernel.Region.from_spans``), so between the store and the
     merged region the flat geometry exists once, at its final width.
     """
-    from davinci._runcontext import resolve_threads
+    from davinci import _kernel
+    from davinci._core import PlacementTree
 
     layer._at_run_width()
     tree = layout_tree(layer._layout)
-    x, y, starts, sizes, owner = _stored_rings(layer)
-    hole = None
-    if own_frame:
-        x, y, starts, sizes, owner, hole = _resolved_in_own_frames(
-            tree, layer, x, y, np.asarray(starts, dtype=np.int64), sizes,
-            np.asarray(owner, dtype=np.uint32))
-    got = tree.project(
-        x, y, starts, sizes, owner, threads=resolve_threads(),
-        budget=_memory_box_bytes(), hole=hole, windows=windows)
-    return got[:3] + (hole is not None,) + got[3:]
+    if type(tree) is not PlacementTree:
+        from davinci._runcontext import resolve_threads
+
+        x, y, starts, sizes, owner = _stored_rings(layer)
+        hole = None
+        if own_frame:
+            x, y, starts, sizes, owner, hole = _resolved_in_own_frames(
+                tree, layer, x, y, np.asarray(starts, dtype=np.int64), sizes, np.asarray(owner, dtype=np.uint32))
+        if isinstance(windows, _kernel._PinnedColumn):
+            windows = windows.export().reshape(-1, 4)
+        got = tree.project(x, y, starts, sizes, owner, threads=resolve_threads(),
+                           budget=_memory_box_bytes(), hole=hole, windows=windows)
+        return got[:3] + (hole is not None,) + got[3:]
+    return _kernel.placement_project(layer, tree, True, False, own_frame, windows, _native)
+
+
+_native_route_projection = route_projection

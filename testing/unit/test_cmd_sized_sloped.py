@@ -41,8 +41,8 @@ whose fix was parked) was removed with its bodies.
 
 A TWO-STEP ANSWER (closing, opening) IS JUDGED PER STEP:
 each step within one dbu of the reference's own sizing of the SAME input
--- the cut for step one, this sizer's step-one answer for step two. Five
-of the stored two-step answers (10 ids with both containers) stay strict
+-- the cut for step one, this sizer's step-one answer for step two. The
+cases in TWO_STEP_ON_A_CURVE stay strict
 expected failures: the reference's own second step moves beyond one dbu
 when its first-step answer moves by one dbu, so a stored two-step answer
 asks for the reference's step-one VERTICES, not a step within the gate.
@@ -77,15 +77,21 @@ ANSWERS = {(a["case"], a["op"]): a for a in ORACLE["answers"]}
 # ring_sz2's closing passes since a growth settles its concave loops on the
 # grid before the union (the sizer's pixel noding): its step-one vertices
 # are the reference's own there.
-TWO_STEP_ON_A_CURVE = {
-    ("ring_seg", "closing_minus_input"),
-    ("ring_sz2", "closing_minus_input"), ("ring_sz4", "closing_minus_input"),
-    ("ring_seg", "opening"), ("ring_sz2", "opening")}
+# SINCE THE MERGE SNAPS AS KLAYOUT DOES (decision 309, 07 Dec 2026; geometry/
+# merge_snap.hpp: a vertex within half a dbu of a sloped edge is cut into
+# it before the union): ring_seg's and ring_sz2's openings are KLayout's
+# exactly and left this set. Two of ring_seg's difference pieces now
+# touch at (3915, 20707) and belong to one merged polygon.
+# THE REFERENCE IS KLAYOUT 0.30.9 AGAIN (15 Dec 2026): the stored answers
+# are the live wheel's and the straight band is 0.30.9's (a fixed sine);
+# ring_seg's and ring_sz2's closing minus input are the stored answers
+# again, ring_sz4's stays strict.
+TWO_STEP_ON_A_CURVE = {("ring_sz4", "closing_minus_input")}
 
 _STEP_ONE_VERTICES = pytest.mark.xfail(
     strict=True,
-    reason="two-step on a curve: the reference's own second step is not "
-           "stable under a 1-dbu change of its input")
+    reason="KI-U-01 (docs/KNOWN_DIFFERENCES.md): two-step on a curve: the reference's own "
+           "second step is not stable under a 1-dbu change of its input")
 
 TWO_STEP = sorted(key for key, a in ANSWERS.items()
                   if len(a["steps_dbu"]) == 2)
@@ -237,9 +243,13 @@ def container(request):
 def test_the_reference_answer(key, container, tmp_path):
     """Count exact, geometry within one dbu."""
     answer = ANSWERS[key]
-    rows = _rows(_sized(_layer(key[0], str(tmp_path), container), answer))
+    want = _region(answer["polygons"])
+    # The oracle records the merged region. A boolean difference can store
+    # separate rows for pieces that meet at a single snapped vertex.
+    result = _sized(_layer(key[0], str(tmp_path), container), answer)
+    rows = _rows(result.merged())
     assert len(rows) == answer["count"]
-    xor = _region(rows) ^ _region(answer["polygons"])
+    xor = _region(rows) ^ want
     # THE GATE'S TOLERANCE: on the doubled grid a 1-dbu opening waives
     # exactly the slivers at most one dbu wide.
     assert xor.transformed(kdb.ICplxTrans(2)).sized(-1).is_empty(), \

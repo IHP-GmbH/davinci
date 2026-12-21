@@ -33,8 +33,6 @@ import math
 from fractions import Fraction
 from typing import NamedTuple
 
-import numpy as np
-
 __all__ = ["COORD_BOUND", "FillUnits", "RECT_MODES", "Spec", "angle_limit_cos",
            "area_threshold", "cut_modes", "fill_units", "host_check_rings",
            "length_threshold", "one_signed_offsets", "window_bounds"]
@@ -209,11 +207,6 @@ def length_threshold(um, dbu):
 
 # ---- row selections: the checks the interface and the C++ route apply
 
-#: The integer species a reference array may arrive in.
-_HOST_ROW_SPECIES = frozenset(np.dtype(t) for t in (  # loop-ok: seven types
-    np.uint8, np.int8, np.int16, np.int32, np.int64, np.uint16, np.uint32))
-
-
 def host_check_rings(rows, n_rows, where):
     """Check a row selection against the layer it selects from.
 
@@ -245,24 +238,9 @@ def host_check_rings(rows, n_rows, where):
     sortedness, range. The route's ``select`` asks it of a host run's rows.
     Memory: 8 B per row when the input is narrower than int64.
     """
-    r = np.asarray(rows)
-    if r.ndim != 1:
-        raise ValueError(
-            f"{where}: a reference array is one-dimensional, got shape "
-            f"{tuple(r.shape)}")
-    if r.shape[0] and r.dtype not in _HOST_ROW_SPECIES:
-        raise TypeError(
-            f"{where}: reference indices must use an integer dtype")
-    r = r.astype(np.int64, copy=False)
-    if r.shape[0] > 1 and not bool(np.all(r[1:] > r[:-1])):
-        raise ValueError(
-            f"{where}: a reference array must be sorted ascending with no "
-            f"repeats -- it is a SET of the referenced layer's rows")
-    if r.shape[0] and (int(r[0]) < 0 or int(r[-1]) >= int(n_rows)):
-        raise ValueError(
-            f"{where}: reference names rows {int(r[0])}..{int(r[-1])} of a "
-            f"layer with {int(n_rows)} rows")
-    return r
+    from davinci._kernel import _layer_host_rows
+
+    return _layer_host_rows(rows, n_rows, where)
 
 
 # ---- sizing modes and offsets: read by the interface and the C++ route

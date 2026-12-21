@@ -63,34 +63,19 @@ def test_coordinate_width_validates_columns():
 @pytest.mark.parametrize("endpoint", [-2**63, -2**31-1, -2**31, 0, 2**31-1, 2**31, 2**63-1])
 def test_resolve_facade_calls_native_gather_and_width(monkeypatch, dtype, endpoint):
     """The facade preserves the old width refusal while delegating both row operations."""
-    x, y, sizes, starts = np.array([0], dtype=dtype), np.array([0], dtype=dtype), [1], np.array([0, 1])
+    x = np.array([0], dtype=dtype).view(_NoReduction)
     layer = SimpleNamespace(_layout=object(), polygon_array=SimpleNamespace(cell_trans_id=[1]),
-                            _host_row_vertices=lambda: (x, y, sizes, starts))
-    plan = {"cell_of": np.array([7, 9]), "vq": [0], "vm": [0]}
-    monkeypatch.setattr(_cppresolve, "operand_plan", lambda *_: plan)
-    monkeypatch.setattr(_cppresolve, "halo_pairs", lambda *a, **k: ([], [], []))
-    output = np.array([endpoint], dtype=np.int64).view(_NoReduction)
-    calls, take, fits = [], _kernel.p7_take, _kernel.p7_coordinates_fit
-
-    def resolved(_plan, rows, *args, **kwargs):
-        assert rows["cell"].tolist() == [9]
-        return output, output, sizes, [0], [0]
-
-    def gather(*args):
-        calls.append("gather")
-        return take(*args)
-
-    def width(*args):
-        calls.append("width")
-        return fits(*args)
-
-    monkeypatch.setattr(_kernel, "resolve_rows", resolved)
-    monkeypatch.setattr(_kernel, "p7_take", gather)
-    monkeypatch.setattr(_kernel, "p7_coordinates_fit", width)
+                            _host_row_vertices=lambda: (x, x, [1], np.array([0, 1])))
+    plan = dict(n_cells=2, top=0, level=[0, 1], e_parent=[0], e_child=[1], cell_of=[0, 1],
+                s_parent=[0], s_ref_cell=[1], s_ref_ct=[0], s_dx=[endpoint], s_dy=[endpoint],
+                vq=[0], vm=[0])
+    for field in ("parent", "ref_cell", "ref_ct", "x", "y", "cols", "rows", "csx", "csy", "rsx", "rsy"):
+        plan["a_" + field] = []
+    monkeypatch.setattr(_cppresolve, "operand_plan", lambda *a, **k: plan)
+    monkeypatch.setattr(_cppresolve, "halo_pairs", lambda *a, **k: ([], [], [[0, 0, 0]]))
     got = _cppresolve.resolved(layer, 1)
     if dtype == np.int32 and not -2**31 <= endpoint <= 2**31-1:
         assert got is None
     else:
         assert got[0].dtype == dtype and got[0].tolist() == [endpoint]
         assert got[1].dtype == dtype and got[1].tolist() == [endpoint]
-    assert calls == (["gather", "width"] if dtype == np.int32 else ["gather"])

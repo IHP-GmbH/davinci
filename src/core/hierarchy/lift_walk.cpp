@@ -15,7 +15,8 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
-#include "hierarchy/lift_walk.hpp"
+#include "hierarchy/lift_columns.hpp"
+#include "hierarchy/projection_columns.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -801,5 +802,115 @@ template void descend<int64_t>(const Placements<int64_t>&, const Boxes<int64_t>&
                                const Boxes<int64_t>&, const Boxes<int64_t>&, const int64_t*,
                                std::vector<int64_t>&, std::vector<int64_t>&, std::vector<int64_t>&,
                                std::vector<int64_t>&, std::vector<int64_t>&);
+
+namespace {
+
+template<class T>
+struct HitVectors {
+    std::vector<int64_t> group, row, cls;
+    std::vector<T> dx, dy;
+
+    WalkHits detach() {
+        return {take_tree_column(group), take_tree_column(row), take_tree_column(cls),
+                take_tree_column(dx), take_tree_column(dy)};
+    }
+};
+
+template<class T>
+void fold_into(const WalkPlacements& h, const WalkBoxes& a, const WalkBoxes& b,
+               void* const sides[4], uint8_t* has) {
+    T* columns[4];
+    std::transform(sides, sides + 4, columns, [](void* p) { return static_cast<T*>(p); });
+    fold_both(h.typed<T>(), a.typed<T>(), b.typed<T>(), columns, has);
+}
+
+template<class T>
+WalkHits descend_into(const WalkPlacements& h, const WalkBoxes& rows, const int64_t* selected,
+                      const WalkBoxes& reach, const WalkBoxes& queries, const int64_t* skip) {
+    HitVectors<T> hits;
+    descend(h.typed<T>(), rows.typed<T>(), selected, reach.typed<T>(), queries.typed<T>(),
+            skip, hits.group, hits.row, hits.cls, hits.dx, hits.dy);
+    return hits.detach();
+}
+
+} // namespace
+
+void fold_columns(bool wide, const WalkPlacements& h, const WalkBoxes& a, const WalkBoxes& b,
+                  void* const sides[4], uint8_t* has) {
+    if (wide) fold_into<int64_t>(h, a, b, sides, has);
+    else fold_into<int32_t>(h, a, b, sides, has);
+}
+
+WalkHits descend_columns(bool wide, const WalkPlacements& h, const WalkBoxes& rows,
+                         const int64_t* selected, const WalkBoxes& reach,
+                         const WalkBoxes& queries, const int64_t* skip) {
+    return wide ? descend_into<int64_t>(h, rows, selected, reach, queries, skip)
+                : descend_into<int32_t>(h, rows, selected, reach, queries, skip);
+}
+
+namespace {
+
+template<class T>
+struct RegionVectors {
+    HitVectors<T> hits;
+    WalkBoxStorage<T> boxes;
+
+    WalkRegion detach() {
+        return {hits.detach(), {boxes.take(0), boxes.take(1), boxes.take(2), boxes.take(3)}};
+    }
+};
+
+template<class T>
+WalkRegion outside_into(const int64_t* qe, const WalkHitInput& input, const WalkBoxes& rows) {
+    RegionVectors<T> output;
+    auto& hits = output.hits;
+    outside_hits(qe, input.group, input.row, input.cls, static_cast<const T*>(input.dx),
+                 static_cast<const T*>(input.dy), input.n, rows.typed<T>(),
+                 hits.group, hits.row, hits.cls, hits.dx, hits.dy, output.boxes.sides);
+    return output.detach();
+}
+
+template<class T>
+WalkRegion context_into(const WalkPlacements& h, const int64_t* level, const WalkHitInput& input,
+                        const WalkBoxes& outside, const int64_t* qe, const WalkBoxes& questions,
+                        size_t n_q, int64_t n_rows) {
+    RegionVectors<T> output;
+    auto& hits = output.hits;
+    contexts(h.typed<T>(), level, input.group, input.row, input.cls, static_cast<const T*>(input.dx),
+             static_cast<const T*>(input.dy), outside.typed<T>(), input.n, qe, questions.typed<T>(),
+             n_q, n_rows, hits.group, hits.row, hits.cls, hits.dx, hits.dy, output.boxes.sides);
+    return output.detach();
+}
+
+} // namespace
+
+WalkRegion outside_columns(bool wide, const int64_t* qe, const WalkHitInput& input, const WalkBoxes& rows) {
+    return wide ? outside_into<int64_t>(qe, input, rows) : outside_into<int32_t>(qe, input, rows);
+}
+
+WalkRegion context_columns(bool wide, const WalkPlacements& h, const int64_t* level, const WalkHitInput& input,
+                           const WalkBoxes& outside, const int64_t* qe, const WalkBoxes& questions,
+                           size_t n_q, int64_t n_rows) {
+    return wide ? context_into<int64_t>(h, level, input, outside, qe, questions, n_q, n_rows)
+                : context_into<int32_t>(h, level, input, outside, qe, questions, n_q, n_rows);
+}
+
+void touched_column(bool wide, const void* x, const void* y, const int64_t* sizes, const int64_t* cells,
+                    size_t rings, const WalkBoxes& boxes, int64_t cell_count, uint8_t* result) {
+    if (wide)
+        touched(static_cast<const int64_t*>(x), static_cast<const int64_t*>(y), sizes, cells,
+                rings, boxes.typed<int64_t>(), cell_count, result);
+    else
+        touched(static_cast<const int32_t*>(x), static_cast<const int32_t*>(y), sizes, cells,
+                rings, boxes.typed<int32_t>(), cell_count, result);
+}
+
+WalkMatrix matrix_columns(const double* angle, const double* mag, const uint8_t* mirror, size_t n) {
+    WalkMatrix result;
+    double* values[4];
+    for (size_t k = 0; k < 4; ++k) result.entries[k] = projection::output_column(n, values[k]);
+    linear_entries_columns(angle, mag, mirror, n, values[0], values[1], values[2], values[3]);
+    return result;
+}
 
 }  // namespace davinci::hierarchy::liftwalk

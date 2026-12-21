@@ -232,6 +232,8 @@ def _variant_per_row(layer):
     right-sided search of them names each edge row's polygon
     (``_kernel.p7_edge_variants``). A deep edge owner's column is per EDGE
     already and takes the plain gather. Memory: 8 B per row while it runs.
+    The columns are widened to int64 natively (``port_netstack_int64``:
+    the column itself when it is int64 already, one pass otherwise).
     """
     kind = layer._lay_type.removesuffix("_ref")
     holder, is_stored = _holder(layer)
@@ -241,11 +243,10 @@ def _variant_per_row(layer):
     from davinci import _kernel
 
     rows = layer._index_ref
-    variant = np.asarray(column).astype(np.int64, copy=False)
-    rows = None if rows is None else np.asarray(rows).astype(np.int64, copy=False)
+    variant = _kernel.port_netstack_int64(column, typed=False, name="variant")
+    rows = None if rows is None else _kernel.port_netstack_int64(rows, typed=False, name="rows")
     if kind == "edge" and _edge_own_variants(holder, is_stored) is None:
-        offsets = np.asarray(holder.offsets if is_stored else holder._offsets,
-                             dtype=np.int64)
+        offsets = _kernel.port_netstack_int64(holder.offsets if is_stored else holder._offsets, name="offsets")
         return _kernel.p7_edge_variants(variant, offsets, rows, count=int(layer.size))
     return variant if rows is None else _kernel.p7_take(variant, rows)
 
@@ -995,25 +996,9 @@ def host_flatten_labels(layer, rows):
     it, through every placement image of its cell, in the walk's order
     (held in ``test_texts_host.py``). Memory: the placed points.
     """
-    from davinci import _kernel
-    from davinci.layout import design_is_flat
-    from davinci.placement import _host_column, can_flatten_natively, layout_tree
-    arr = layer.text_array
-    idx = np.asarray(rows, dtype=np.int64)
-    px = _kernel.facade_numpy_take(arr.x, idx)
-    py = _kernel.facade_numpy_take(arr.y, idx)
-    n = int(idx.shape[0])
-    source = _kernel.facade_sequence(n, increment=True)
-    if layer._layout is None or design_is_flat(layer._layout) or not n:
-        return px, py, source
-    if not can_flatten_natively(layer._layout):
-        return None
-    owner = _kernel.facade_numpy_take(_host_column(arr.cell_trans_id), idx, "uint32")
-    sizes = _kernel.facade_sequence(n, value=1)
-    _sizes, qx, qy, src = layout_tree(layer._layout).expand(
-        np.ascontiguousarray(px), np.ascontiguousarray(py), source,
-        sizes, np.ascontiguousarray(owner), with_source=True, host=True)
-    return qx, qy, src
+    from davinci._kernel import _place_label_points
+
+    return _place_label_points(layer, rows)
 
 
 def flatten_labels(layer, rows):
@@ -1057,10 +1042,6 @@ def flatten_labels(layer, rows):
     they move the polygon drawn beside it. A label in a cell the top never
     reaches gets no stamp, so no copy.
     """
-    got = host_flatten_labels(layer, rows)
-    if got is None:
-        raise NotImplementedError(
-            f"texts: placing the labels of layer {layer._layer}/"
-            f"{layer._datatype} in a hierarchical layout that is not an "
-            f"opened core layout has no answer in this engine")
-    return got
+    from davinci._kernel import _require_label_placement
+
+    return _require_label_placement(layer, host_flatten_labels(layer, rows))

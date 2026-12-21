@@ -15,7 +15,6 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Interfaces for native collection operations and split selections."""
 
-import collections
 import functools
 
 from davinci import _kernel
@@ -204,12 +203,8 @@ class Mixin:
             handle = _kernel.port_p2_clip(self._cpp_edges(), region_of(right), op)
         elif kind == partner == "edge":
             mine, theirs = self._cpp_edges(), right._cpp_edges()
-            if op == "xor":
-                left = _kernel.port_p2_edges(mine, theirs, "not")
-                right_part = _kernel.port_p2_edges(theirs, mine, "not")
-                handle = _kernel.port_p2_edges(left, right_part, "or")
-            else:
-                handle = _kernel.port_p2_edges(mine, theirs, op)
+            # xor is one native call: mine - theirs, theirs - mine, then their union
+            handle = _kernel.port_p2_edges(mine, theirs, op)
         else:
             raise TypeError("boolean needs layers of the same type on both sides")
         return self._cpp_answer(name, handle, kind="edge")
@@ -231,8 +226,8 @@ class Mixin:
         source = self._source
         if source is not None and (flatness._deep_edge_owner(source)
                                    or not flatness._is_flat_already(source)):
-            rows, positions = _deep_edge_input(source)
-            object.__setattr__(self, "_handle", _kernel.Edges.from_rows(_key(self), rows))
+            edges, positions = _deep_edge_input(source, key=_key(self))
+            object.__setattr__(self, "_handle", edges)
             object.__setattr__(self, "_rings", positions)
             return self._handle
         return CppCommandsMixin._cpp_edges(self)
@@ -282,7 +277,7 @@ class Mixin:
                                   merged=False if self._raw else merged)
         if self._raw and self.is_ref and not self._cpp_hollow() and not projected_deep(self._source):
             out._ref_base_id = self._ref_base_id
-            out._index_ref = _kernel.port_p2_compose_rows(self._index_ref, rows)
+            out._index_ref = _kernel.port_p2_compose_rows(self._buffer_index_ref, rows, owned=True)
         _reference_net_column(self, rows, out)
         return out
 
@@ -326,7 +321,7 @@ class Mixin:
             return out
         if _kind(self) != "polygon":
             raise TypeError("merged requires polygon or edge layers")
-        if overlap_count == 1 and self._props is None and self._net is None and not self._raw:
+        if overlap_count == 1 and self._props is None and self._buffer_net is None and not self._raw:
             from davinci._cppbent import merges_in_clusters
 
             # UNDER A BENDING PLACEMENT the merge is the cluster pass's, in the cells: no flat view is built for
@@ -347,7 +342,7 @@ class Mixin:
         # tag v1.2.0): at a count of one the merge
         # hands back its own clusters' rows, and no contributor walk runs. A counted merge keeps the walk.
         shared = None
-        if overlap_count == 1 and (props or self._net is not None):
+        if overlap_count == 1 and (props or self._buffer_net is not None):
             handle, shared = _kernel.port_p2_merge_groups(source)
         else:
             handle = _kernel.port_p2_merge(source, overlap_count)
@@ -401,20 +396,36 @@ class Mixin:
         _relation_argument(self, other, name, identity=True)
         right = CppLayer.adopt(other)
         if kind == "polygon":
-            receiver = self.merged() if (self._props or self._net is not None) and not self._raw else self
-            right = right.merged() if (right._props or right._net is not None) and not right._raw else right
+            receiver = self.merged() if (self._props or self._buffer_net is not None) and not self._raw else self
+            right = right.merged() if (right._props or right._buffer_net is not None) and not right._raw else right
             mine, props = receiver._p2_rows_props() if receiver._raw else (receiver._p2_operand(), receiver._props)
             theirs = right._p2_operand()
-            rows = _kernel.port_p2_identity(mine, theirs, negate)
+            rows = _kernel.port_p2_identity(mine, theirs, negate, owned=True)
             result = receiver._p2_reference(name, mine, rows, mine.select(rows))
         else:
+            # MERGED SEMANTICS, as the reference's in / not_in (dbAsIfFlatEdges::in): both
+            # operands are read merged -- collinear pieces that overlap or touch in one direction
+            # joined, opposite overlaps cancelled -- so the pieces of one edge cut apart by a
+            # covered boundary (an edge's inside_part against overlapping polygons) still match the
+            # whole edge. The receiver's rows are kept as references when its merge is itself;
+            # otherwise the answer is its merged edges, as the reference answers. The merged read
+            # is the edge set's own (``Edges.merged``): None when nothing merges, which its first
+            # step finds without a copy; edges merged by construction are read as they are.
             mine = self._cpp_edges()
-            picked = _kernel.port_p2_edges(mine, right._cpp_edges(), name)
+            theirs = right._cpp_edges()
+            if not _merged_by_construction(right):
+                merged = theirs.merged()
+                theirs = theirs if merged is None else merged
+            if _edge_properties(self) is None and not _merged_by_construction(self):
+                merged = mine.merged()
+                if merged is not None:
+                    return self._cpp_answer(name, _kernel.port_p2_edges(merged, theirs, name), kind="edge")
+            picked = _kernel.port_p2_edges(mine, theirs, name)
             rows = mine.rows_of(picked)
             result = self._p2_reference(name, mine, rows, picked)
         props = props if kind == "polygon" else _edge_properties(self)
         if props is not None:
-            result._props = props.select(rows)
+            result._props = _kernel._p2_select_props(props, rows)
         return result
 
     def in_(self, other):
@@ -469,8 +480,8 @@ class Mixin:
             right = CppLayer.adopt(other)
             if _deep_pair(self, right):
                 mine, theirs = self._cpp_rows_region(), right._cpp_rows_region()
-                inside = _kernel.port_p2_source_boolean(mine, theirs, "and", False)
-                outside = _kernel.port_p2_source_boolean(mine, theirs, "not", False)
+                # both halves from one native call: each operand merged once, not once per half
+                inside, outside = _kernel.port_p2_source_andnot(mine, theirs)
                 return (self._cpp_answer("andnot", inside, merged=False),
                         self._cpp_answer("andnot", outside, merged=False))
         return self.and_(other), self.not_(other)
@@ -549,10 +560,11 @@ class Mixin:
             props = _edge_properties(receiver)
         else:
             raise TypeError(f"{name} requires compatible polygon or edge layers")
-        rows = _kernel.port_p2_selected_rows(mine, picked) if kind == "polygon" else mine.rows_of(picked)
+        rows = (_kernel.port_p2_selected_rows(mine, picked, owned=True) if kind == "polygon"
+                else mine.rows_of(picked))
         out = receiver._p2_reference(name, mine, rows, picked)
         if props is not None:
-            out._props = props.select(rows)
+            out._props = _kernel._p2_select_props(props, rows)
         return out
 
     def split_interacting(self, other, *counts):
@@ -798,7 +810,8 @@ class Mixin:
         left = self._p2_reference("split_if", source, kept, source.select(kept), merged)
         right = self._p2_reference("split_if", source, rejected, source.select(rejected), merged)
         if props is not None:
-            left._props, right._props = props.select(kept), props.select(rejected)
+            left._props = _kernel._p2_select_props(props, kept)
+            right._props = _kernel._p2_select_props(props, rejected)
         return left, right
 
     def _p2_properties(self, mapping, name):
@@ -822,14 +835,14 @@ class Mixin:
         elif kind == "edge":
             handle = self._cpp_edges()
             base, size = _edge_properties(self), handle.count()
-        positions = _kernel.port_p2_positions(size)
+        positions = _kernel.port_p2_positions(size, owned=True)
         if kind in ("polygon", "edge"):
             out = self._p2_reference(name, handle, positions, handle,
                                      None if self._clean else False)
         else:
             out = Layer(kind + "_ref", self._layer, self._datatype, layout=self._layout)
             out._ref_base_id = self._ref_base_id if self.is_ref else self._require_registered()
-            out._index_ref = (_kernel.port_p2_compose_rows(self._index_ref, positions)
+            out._index_ref = (_kernel.port_p2_compose_rows(self._buffer_index_ref, positions, owned=True)
                               if self.is_ref else positions)
             out._clean, out._edge_owner_id = self._clean, self._edge_owner_id
             count_route(name)
@@ -924,11 +937,11 @@ def _relation_operands(left, right, kind, partner, name, counts):
     counts : tuple
         Caller count window.
     """
-    if kind == "polygon" and (left._props or left._net is not None) and not left._raw:
+    if kind == "polygon" and (left._props or left._buffer_net is not None) and not left._raw:
         left = left.merged()
     elif kind == "edge" and not left._raw:
         left = left.merged()
-    if partner == "polygon" and (right._props or right._net is not None) and not right._raw:
+    if partner == "polygon" and (right._props or right._buffer_net is not None) and not right._raw:
         right = right.merged()
     elif partner == "edge":
         if name in ("inside", "not_inside", "outside", "not_outside") and not right._raw:
@@ -952,29 +965,26 @@ def _expression_partition(layer, tree, variables):
     """
     from davinci._cppcmds import projected_deep
     from davinci.cpproute import _key
-    from davinci.placement import _stored_rings, layout_tree, _memory_box_bytes
 
     props = layer._props
     if not layer._cpp_hollow() and projected_deep(layer._source):
         local, image_props, images = layer._p3_predicate_operand()
         if images is None:
-            keep = _kernel.port_p2_expression_rows(local, tree, props, variables, layer._dbu())
-            sizes, x, y, original = layout_tree(layer._layout).expand(
-                *_stored_rings(layer._source), with_source=True, host=True, threads=1, budget=_memory_box_bytes())
+            keep = _kernel.port_p2_expression_rows(local, tree, props, variables, layer._dbu(), owned=True)
+            sizes, x, y, original = _kernel._p2_predicate_images(layer._source)
             source = _kernel.Region.from_rings(_key(layer), x, y, sizes, merge=False)
-            selected = _kernel.port_p2_membership_positions(original, keep)
-            rejected = _kernel.port_p2_membership_positions(original, keep, True)
-            props = props.select(original) if props is not None else None
+            selected = _kernel.port_p2_membership_positions(original, keep, owned=True)
+            rejected = _kernel.port_p2_membership_positions(original, keep, True, owned=True)
+            props = _kernel._p2_select_props(props, original) if props is not None else None
         else:
             source, props, original = local, image_props, images
-            selected = _kernel.port_p2_expression_rows(source, tree, props, variables, layer._dbu(),
-                                                       original=original, stored_rows=layer.size)
-            rejected = _kernel.port_p2_expression_rows(source, tree, props, variables, layer._dbu(), True,
-                                                       original=original, stored_rows=layer.size)
+            # one evaluation answers both sides: the rejected rows are every row not kept
+            selected, rejected = _kernel.port_p2_expression_partition(
+                source, tree, props, variables, layer._dbu(), original=original, stored_rows=layer.size, owned=True)
     else:
         source = layer._p2_operand(False)
-        selected = _kernel.port_p2_expression_rows(source, tree, props, variables, layer._dbu())
-        rejected = _kernel.port_p2_expression_rows(source, tree, props, variables, layer._dbu(), True)
+        selected, rejected = _kernel.port_p2_expression_partition(source, tree, props, variables, layer._dbu(),
+                                                                  owned=True)
     return source, selected, rejected, props
 
 
@@ -1151,7 +1161,7 @@ def _single_cell_boolean(left, right, op, name):
     a, b = left._source, right._source
     if (a is None or b is None or a._layout is None or a._layout is not b._layout
             or not can_flatten_natively(a._layout)
-            or left._net is not None or right._net is not None):
+            or left._buffer_net is not None or right._buffer_net is not None):
         return None
     if (a.is_ref or b.is_ref or left._raw or right._raw) and op not in ("and", "not"):
         return None
@@ -1160,14 +1170,14 @@ def _single_cell_boolean(left, right, op, name):
         return None
     plan = host_plan(a._layout)
     cell = _kernel.port_p2_single_cell(plan, acols[4], bcols[4])
-    if cell < 0 or not _kernel.retained_plan(
-            plan, acols[4], bcols[4])["_regular"]:
+    # only the regularity is read: the retained placement columns are not gathered
+    if cell < 0 or not _kernel.retained_plan_regular(plan, acols[4], bcols[4]):
         return None
     # A reference or raw side makes the preserved deep clip answer each
     # source item separately on both sides, including overlapping items.
     per_source = left._raw or right._raw or a.is_ref or b.is_ref
-    arings = _kernel.port_p2_window_rings(*acols[:4])
-    brings = _kernel.port_p2_window_rings(*bcols[:4])
+    arings = _kernel.port_p2_window_rings(*acols[:4], owned=True)
+    brings = _kernel.port_p2_window_rings(*bcols[:4], owned=True)
     first = _kernel.Region.from_rings(_key(left), *arings, merge=False)
     second = _kernel.Region.from_rings(_key(right), *brings, merge=False)
     if per_source:
@@ -1210,7 +1220,7 @@ def _local_read_columns(source):
     if base is None:
         return x, y, starts[:-1], sizes, owners
     rows = _host(source._index_ref)
-    return (x, y, *(_kernel.port_p2_compose_rows(c, rows)
+    return (x, y, *(_kernel.port_p2_compose_rows(c, rows, owned=True)
                     for c in (starts, sizes, owners)))  # loop-ok: three buffers
 
 
@@ -1295,7 +1305,7 @@ def _deep_join(left, right):
     a, b = host_attributed_rows(mine, plan), host_attributed_rows(theirs, plan)
     if a is None or b is None or a[0].dtype != b[0].dtype:
         return None
-    out = _deep_owner_of_columns(mine, *(_kernel.port_p2_join_column(p, q) for p, q in zip(a, b)))  # loop-ok: four
+    out = _deep_owner_of_columns(mine, *(_kernel.port_p2_join_column(p, q, owned=True) for p, q in zip(a, b)))  # loop-ok: four
     out._raw = left._raw
     return CppLayer.adopt(out)
 
@@ -1318,14 +1328,13 @@ def _deep_owner_of_columns(like, x, y, sizes, variants):
         The owner, ``deep_rows`` set, registered as generated; the layout's
         plan kept with it while it still fits.
     """
-    import numpy as np
     from davinci.arrays.polygon import PolygonArray
     from davinci.layer import Layer
 
-    counts = np.asarray(sizes).astype(np.uint32, copy=False)
-    made = Layer.from_vertices(like.layer, like.datatype, np.asarray(x), np.asarray(y), np.asarray(sizes),
-                               polygon_array=PolygonArray(np.asarray(variants).astype(np.uint32, copy=False), counts),
-                               layout=like._layout)
+    counts = _kernel._p2_registry_ids(sizes)
+    owners = _kernel._p2_registry_ids(variants)
+    made = Layer.from_vertices(like.layer, like.datatype, x, y, sizes,
+                               polygon_array=PolygonArray(owners, counts), layout=like._layout)
     made._deep_rows = True
     made._in_cells = False
     try:
@@ -1340,6 +1349,28 @@ def _deep_owner_of_columns(like, x, y, sizes, variants):
     return made
 
 
+def _merged_by_construction(layer):
+    """Whether an edge layer's rows are merged edges by how they were made.
+
+    Parameters
+    ----------
+    layer : Layer
+        An admitted edge layer, hollow or full.
+
+    Returns
+    -------
+    bool
+        True for the edges of a merged polygon set (the outline slot
+        ``to_edges`` sets) and for an edge merge's answer or a selection of
+        one (:func:`davinci.layer.edges_known_merged`); False otherwise,
+        which only costs the merged read's first step.
+    """
+    from davinci.cpproute import _set_slot
+    from davinci.layer import edges_known_merged
+
+    return _set_slot(layer, "_outline") is True or edges_known_merged(layer)
+
+
 def _edge_properties(layer):
     """Project a deep edge layer's property rows with its geometry.
 
@@ -1349,7 +1380,7 @@ def _edge_properties(layer):
         An admitted edge layer.
     """
     if layer._props is not None and layer._source is not None and layer._rings is not None:
-        return layer._props.select(layer._rings)
+        return _kernel._p2_select_props(layer._props, layer._rings)
     return layer._props
 
 
@@ -1407,7 +1438,7 @@ def _concat_properties(left, nl, right, nr):
         right if right is not None else Props(nr))
 
 
-def _deep_edge_input(source):
+def _deep_edge_input(source, *, key=None):
     """Hand edge buffers and native placement tables to the projection kernel.
 
     Parameters
@@ -1415,19 +1446,18 @@ def _deep_edge_input(source):
     source : Layer
         Edge owner or reference in cell frames.
     """
-    from davinci.cpproute import _host
-
     base = source._refbase()
     holder = source if base is None else base
     own = getattr(holder, "edge_variants", None) if base is not None else source._edge_variants
     ea = source.edge_array
     if own is None:
         polygon = holder.polygon_array if base is not None else source._polygon_array
-        own = _kernel.port_p2_compose_rows(polygon.cell_trans_id, ea.poly_id)
+        own = _kernel.port_p2_compose_rows(_kernel._p2_row_slot(polygon, "cell_trans_id"),
+                                           _kernel._p2_row_slot(ea, "poly_id"), owned=True)
     elif source.is_ref:
-        own = _kernel.port_p2_compose_rows(own, source._index_ref)
-    rows = _kernel.port_p2_edge_columns(*(_host(c) for c in (ea.x1, ea.y1, ea.x2, ea.y2)))  # loop-ok: four buffers
-    return _kernel.port_p2_project_edges(source._layout, rows, own)
+        own = _kernel.port_p2_compose_rows(own, _kernel._p2_row_slot(source, "_index_ref"), owned=True)
+    rows = _kernel._p2_array_edge_table(ea, owned=True)
+    return _kernel.port_p2_project_edges(source._layout, rows, own, key=key)
 
 
 def _edge_join_metadata(left, right, out):
@@ -1443,15 +1473,15 @@ def _edge_join_metadata(left, right, out):
     from davinci.layer import Layer
 
     a, b = left.edge_array, right.edge_array
-    aid, bid = a.poly_id, b.poly_id
+    aid, bid = _kernel._p2_row_slot(a, "poly_id"), _kernel._p2_row_slot(b, "poly_id")
     if left._source is not None and left._rings is not None:
-        aid = _kernel.port_p2_compose_rows(aid, left._rings)
+        aid = _kernel.port_p2_compose_rows(aid, left._rings, owned=True)
     if right._source is not None and right._rings is not None:
-        bid = _kernel.port_p2_compose_rows(bid, right._rings)
+        bid = _kernel.port_p2_compose_rows(bid, right._rings, owned=True)
     same = (left._edge_owner_id == right._edge_owner_id
             if left._edge_owner_id is not None or right._edge_owner_id is not None
             else (left._layer, left._datatype) == (right._layer, right._datatype))
-    ids = _kernel.port_p2_join_column(aid, bid, same)
+    ids = _kernel.port_p2_join_column(aid, bid, same, owned=True)
     out._cpp_materialise()
     array = out._edge_array
     full = Layer("edge", out._layer, out._datatype,
@@ -1492,7 +1522,9 @@ def _shared_join(left, right):
         return None
     if left._props is not None or right._props is not None:
         return None
-    rows = _kernel.port_p2_join_indices(left.index_ref, right.index_ref)
+    first = left._reference_index()
+    second = right._reference_index()
+    rows = _kernel.port_p2_join_indices(first, second, owned=True)
     if rows is None:
         return None
     out = Layer(left._lay_type, left._layer, left._datatype, layout=left._layout)
@@ -1513,14 +1545,14 @@ def _native_net_values(layer):
     from davinci._cppcmds import projected_deep
     from davinci.placement import _stored_rings, layout_tree, _memory_box_bytes
 
-    values = layer._net
+    values = layer._buffer_net
     if layer._source is not None and layer._rings is not None and layer._lay_type.startswith("edge"):
-        return _kernel.port_p2_compose_rows(values, layer._rings)
+        return _kernel.port_p2_compose_rows(values, layer._rings, owned=True)
     if not layer._cpp_hollow() and projected_deep(layer._source):
         columns = _stored_rings(layer._source)
         _, _, _, rows = layout_tree(layer._layout).expand(
             *columns, with_source=True, host=True, threads=1, budget=_memory_box_bytes())
-        return _kernel.port_p2_compose_rows(values, rows)
+        return _kernel.port_p2_compose_rows(values, rows, owned=True)
     return values
 
 
@@ -1534,8 +1566,8 @@ def _reference_net_column(layer, rows, out):
     rows : object
         Selected native row positions.
     """
-    if layer._net is not None:
-        out._net = _kernel.port_p2_compose_rows(_native_net_values(layer), rows)
+    if layer._buffer_net is not None:
+        out._net = _kernel.port_p2_compose_rows(_native_net_values(layer), rows, owned=True)
         out._net_frame = layer._net_frame
 
 
@@ -1551,11 +1583,11 @@ def _merged_net_column(layer, source, merged, out, contributors=None):
     contributors : P2Contributors, optional
         The merge's contributor groups when the caller holds them.
     """
-    if layer._net is None:
+    if layer._buffer_net is None:
         return
     values = _native_net_values(layer)
-    rows = _kernel.port_p2_merge_members(source, merged, contributors)
-    out._net = _kernel.port_p2_compose_rows(values, rows)
+    rows = _kernel.port_p2_merge_members(source, merged, contributors, owned=True)
+    out._net = _kernel.port_p2_compose_rows(values, rows, owned=True)
     out._net_frame = layer._net_frame
 
 
@@ -1615,7 +1647,7 @@ def _cutting_rows(argument, edges):
 CUTTER_SHARE = 64
 # id(argument) -> [weakref to it, its ClipCutters (None: cut once so far, or released; False: never
 # kept), their bytes], least recently used first.
-_CUTTERS = collections.OrderedDict()
+_CUTTERS = _kernel._CutterBook()
 #: What each parts call did with its argument's cutters: the argument's first cut (nothing kept),
 #: cutters found and kept, cutters taken as kept, cutters found but larger than the budget alone
 #: (used once, never kept), or no cutters (a stream past int32). Counted for the tests.
@@ -1631,12 +1663,10 @@ def _cutter_budget():
         ``placement._memory_box_bytes() // CUTTER_SHARE``, read when cutters
         are kept, so the run's own ceiling decides.
     """
-    from davinci.placement import _memory_box_bytes
-
-    return _memory_box_bytes() // CUTTER_SHARE
+    return _kernel._cache_memory_share(CUTTER_SHARE)
 
 
-def _argument_cutters(argument, material):
+def _argument_cutters(argument, material):  # kept: weak references, callbacks, counters and records are Python state
     """The argument's cutters for the parts, kept from its second cut on; or None.
 
     Parameters
@@ -1696,7 +1726,7 @@ def _argument_cutters(argument, material):
     return cutters
 
 
-def _forget_cutters(key, ref):
+def _forget_cutters(key, ref):  # kept: the weak-reference callback of a Python record, read from this module
     """Drop the record of an argument that is gone (only while it is still this one's).
 
     Parameters
@@ -1721,22 +1751,13 @@ def _keep_cutters(key, entry, cutters):
         ``[weakref, cutters, bytes]``.
     cutters : ClipCutters
         Its cutters, just found: never kept when larger than the budget alone.
+
+    Notes
+    -----
+    The walk is ``_kernel._cache_keep_cutters``, given this module's namespace: the budget, the
+    counts and the registry are read from it where the walk uses them.
     """
-    size, budget = int(cutters.nbytes()), _cutter_budget()
-    if size > budget:
-        CUTTER_COUNTS["too_large"] += 1
-        entry[1] = False
-        return
-    CUTTER_COUNTS["built"] += 1
-    entry[1], entry[2] = cutters, size
-    total = sum(e[2] for e in _CUTTERS.values())
-    for other in list(_CUTTERS):  # loop-ok: kept records, least recently used first
-        if total <= budget:
-            break
-        if other == key or not _CUTTERS[other][2]:
-            continue
-        total -= _CUTTERS[other][2]
-        _CUTTERS[other][1:] = [None, 0]
+    _kernel._cache_keep_cutters(globals(), key, entry, cutters)
 
 
 def _all_rows(argument):
@@ -1794,7 +1815,6 @@ def _rows_near_subject(source, edges):
     few gate edges (+200 MiB, 1.6 s, where 1.2.0 projected nothing).
     Memory: 32 B per subject edge for the windows, then the kept rows.
     """
-    import numpy as np
     from davinci._cppcmds import _flat_row_count, projected_deep
     from davinci.placement import route_projection
 
@@ -1803,8 +1823,8 @@ def _rows_near_subject(source, edges):
     count, placed = int(edges.count()), _flat_row_count(source)
     if placed is None or count * _NEAR_BREAK_EVEN > placed:
         return None
-    rows = np.asarray(edges.rows(), dtype=np.int64).reshape(-1, 4)
-    windows = _kernel.facade_edge_windows(rows)
+    # each subject edge's box, read from the edge set itself (no int64 copy of its rows)
+    windows = _kernel.port_p2_edge_windows(edges)
     try:
         sizes, x, y = route_projection(source, own_frame=False, windows=windows)[:3]
     except (OverflowError, MemoryError, TypeError, ValueError) as exc:
@@ -1933,7 +1953,7 @@ def native_merge_rows(layer):
         from davinci.layer import Layer
 
         width = layer._source.coord_dtype if layer._source is not None else "int64"
-        stream = _kernel.frame_run_width(handle.rings(), width)
+        stream = _kernel.frame_run_width(handle, width, _from_region=True)
         out = Layer.from_vertices(layer.layer, layer.datatype, *stream)
         out._clean = True
     return out
@@ -2005,9 +2025,9 @@ def _native_merge_in_cells(layer, counted=True, projected=True):
         # are resolved in the top frame and retain that explicit attribution.
         handle = layer._cpp_region()
         plan = host_plan(source._layout)
-        frames = _kernel.port_p2_constant(handle.count(), int(plan["top"]))
-        stream = _kernel.frame_run_width(handle.rings(), source.coord_dtype)
-        answer = host_deep_generated(source, plan, stream, frames)
+        frames = _kernel.port_p2_constant(handle.count(), int(plan["top"]), owned=True)
+        stream = _kernel._p2_region_pins(handle)
+        answer = host_deep_generated(source, plan, stream, frames, coordinate_dtype=source.coord_dtype)
     answer._clean = True
     if counted:
         count_route("merged")
@@ -2046,16 +2066,15 @@ def _native_labelled_merge_in_cells(layer):
     if held is None:
         return None
     source, plan, combined, labels = held
-    got = _cppresolve.resolved(combined, 0)
+    got = _cppresolve.resolved(combined, 0, owned=True)
     if got is None:
         return None
     rx, ry, rs, frame, pid = got
     stream, out_frame, out_label, _why = _kernel.port_p2_labelled_merge(
-        _key(source), rx, ry, rs, frame, pid, labels, resolve_threads())
+        _key(source), rx, ry, rs, frame, pid, labels, resolve_threads(), owned=True)
     if stream is None:
         return None
-    answer = host_deep_generated(source, plan, (stream[0].astype(rx.dtype, copy=False),
-                                                stream[1].astype(rx.dtype, copy=False), stream[2]), out_frame)
+    answer = host_deep_generated(source, plan, stream, out_frame, coordinate_dtype=plan["s_dx"].dtype)
     answer._net = out_label
     answer._net_frame = layer._net_frame
     answer._clean = True
@@ -2079,8 +2098,6 @@ def _labelled_deep_rows(layer):
         of each row; None when the receiver is not deep on a CPU run, its plan
         bends, or its rows or labels cannot be attributed.
     """
-    import numpy as np
-
     from davinci import _cppresolve, flatness
     from davinci.arrays.polygon import PolygonArray
     from davinci._native_builders import host_attributed_rows
@@ -2089,7 +2106,7 @@ def _labelled_deep_rows(layer):
     from davinci.placement import can_flatten_natively
 
     source = layer._source
-    if (source is None or layer._net is None or layer._cpp_hollow() or device_word() != "cpu"
+    if (source is None or layer._buffer_net is None or layer._cpp_hollow() or device_word() != "cpu"
             or source._layout is None or not can_flatten_natively(source._layout)
             or not flatness.prefers_deep(source)):
         return None
@@ -2098,12 +2115,12 @@ def _labelled_deep_rows(layer):
     if rows is None or rows[0].dtype != plan["s_dx"].dtype:
         return None
     x, y, sizes, owners = rows
-    labels = np.asarray(layer._net)
-    if labels.ndim != 1 or labels.shape[0] != sizes.shape[0]:
+    labels = _kernel._p2_label_ids(layer._buffer_net, sizes.shape[0])
+    if labels is None:
         return None
+    variants, counts = _kernel.generate_owner_columns(sizes, owners)
     combined = Layer.from_vertices(source.layer, source.datatype, x, y, sizes, layout=source._layout,
-                                   polygon_array=PolygonArray(owners.astype(np.uint32),
-                                                              sizes.astype(np.uint32)))
+                                   polygon_array=PolygonArray(variants, counts))
     return source, plan, combined, labels
 
 
@@ -2152,8 +2169,6 @@ def _native_sized_in_cells(layer, parsed):
     parsed : tuple
         Integer offsets and corner mode.
     """
-    import numpy as np
-
     from davinci import _cppresolve, flatness
     from davinci._cppfilters import _shrunk_from_held
     from davinci.cpproute import _key, count_route
@@ -2172,15 +2187,14 @@ def _native_sized_in_cells(layer, parsed):
     dx, dy, mode = parsed
     if not _kernel.port_p2_regular_sizing(plan, dx, dy):
         return None
-    got = _cppresolve.resolved(source, 2 * max(dx, dy, 0))
+    got = _cppresolve.resolved(source, 2 * max(dx, dy, 0), owned=True)
     if got is None:
         return None
     x, y, sizes, frame, _ = got
-    answer, out_frame, _ = _kernel.sized_per_frame(_key(layer), x, y, sizes, frame, dx, dy, mode)
+    answer, out_frame, _ = _kernel.sized_per_frame(_key(layer), x, y, sizes, frame, dx, dy, mode, owned=True)
     if answer is None:
         return None
-    stream = (np.asarray(answer[0], dtype=x.dtype), np.asarray(answer[1], dtype=y.dtype), answer[2])
-    result = host_deep_generated(source, plan, stream, out_frame)
+    result = host_deep_generated(source, plan, answer, out_frame)
     count_route("sized")
     return result
 

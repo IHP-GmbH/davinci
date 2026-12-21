@@ -33,10 +33,12 @@ answer that gets believed.
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import (_StorageTable, _array_box_at, _array_reduce, _bind_array,
+                             _box_columns, _storage_length)
 
 
-class BBoxArray:
+@_box_columns
+class BBoxArray(_StorageTable):
     """Per-variant bounding boxes, as columns.
 
         box = layer.deep_bbox_array
@@ -63,9 +65,7 @@ class BBoxArray:
             Per variant: is there anything in this box. False leaves
             the four coordinates undefined rather than zero.
         """
-        (self.x_ll, self.y_ll) = native_column(x_ll), native_column(y_ll)
-        (self.x_ur, self.y_ur) = native_column(x_ur), native_column(y_ur)
-        self.has = native_column(has)
+        _bind_array(self, BBoxArray, (x_ll, y_ll, x_ur, y_ur, has), (2, 2, 1))
 
     @property
     def size(self) -> int:
@@ -76,7 +76,7 @@ class BBoxArray:
         int
             Rows.
         """
-        return int(self.has.shape[0])
+        return _storage_length(self, "has")
 
     def __len__(self) -> int:
         """Row count.
@@ -107,10 +107,7 @@ class BBoxArray:
         exists: a caller that forgot to check would otherwise get four
         numbers that look like an answer.
         """
-        if not bool(self.has[cell_trans_id]):
-            return None
-        return (int(self.x_ll[cell_trans_id]), int(self.y_ll[cell_trans_id]),
-                int(self.x_ur[cell_trans_id]), int(self.y_ur[cell_trans_id]))
+        return _array_box_at(self, cell_trans_id)
 
     def __repr__(self) -> str:
         """Row count and how many rows hold anything.
@@ -131,6 +128,4 @@ class BBoxArray:
         int
             Occupied variants.
         """
-        from davinci._kernel import facade_reduce
-
-        return facade_reduce(self.has)
+        return _array_reduce(self, "has")

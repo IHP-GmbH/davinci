@@ -18,6 +18,14 @@
 
 #include "hier/resolve.hpp"
 
+#include "bridge/corner_marks.hpp"
+#include "bridge/edge_extend.hpp"
+#include "bridge/ring_tidy.hpp"
+#include "hier/command_columns.hpp"
+#include "port/geom/geometry_columns.hpp"
+
+#include <cstring>
+
 #include <omp.h>
 
 #include <algorithm>
@@ -316,3 +324,149 @@ template void resolve_rows<std::int64_t>(const ResolvePlan<std::int64_t>&, const
                                          ResolveAnswer<std::int64_t>&);
 
 }  // namespace davinci::hier
+
+namespace davinci::hier::command {
+
+void Column::integers(StreamColumn source, size_t width, bool snapshot) {
+    if (snapshot && source.count) {
+        port::stream::fill64(snapshot_, source);
+        data = snapshot_.data();
+    } else {
+        buffer_.assign(source, width);
+        data = buffer_.data();
+    }
+}
+
+void Column::snapshot_words(int64_t count) {
+    if (count) {
+        snapshot_.assign(words(), words() + count);
+        data = snapshot_.data();
+    }
+}
+
+void Column::boolean_numbers(StreamColumn source, bool real) {
+    static constexpr int64_t zero = 0;
+    const auto convert = [&](auto& out) {
+        out.resize(source.count);
+        #pragma omp simd
+        for (int64_t i = 0; i < source.count; ++i) out[i] = source.data[i * source.stride] != 0;
+        data = source.count ? static_cast<const void*>(out.data()) : &zero;
+    };
+    if (real) convert(reals_);
+    else convert(snapshot_);
+}
+
+void Column::bytes(StreamColumn source, bool mask, bool floating, bool borrow) {
+    static constexpr uint8_t zero = 0;
+    if (borrow && (source.count < 2 || source.stride == 1)) {
+        data = source.count ? static_cast<const void*>(source.data) : &zero;
+        return;
+    }
+    bytes_.resize(source.count);
+    if (mask) {
+        port::stream::mirror_flags({source.data, source.stride, source.count},
+            source.width, floating, source.swapped, bytes_.data());
+    } else {
+        const size_t low = source.swapped ? source.width - 1 : 0;
+        #pragma omp simd
+        for (int64_t i = 0; i < source.count; ++i) {
+            bytes_[i] = source.data[i * source.stride + low];
+        }
+    }
+    data = source.count ? bytes_.data() : &zero;
+}
+
+void Column::reals(StreamColumn source, bool floating) {
+    static constexpr double zero = 0;
+    if (floating && source.width == sizeof(double) &&
+        (source.count < 2 || source.stride == sizeof(double)) &&
+        reinterpret_cast<uintptr_t>(source.data) % alignof(double) == 0) {
+        data = source.count ? static_cast<const void*>(source.data) : &zero;
+        return;
+    }
+    const auto convert = [&]<typename T>() {
+        port::geom::copy_strided(reinterpret_cast<const T*>(source.data), source.stride, source.count, reals_);
+    };
+    if (floating) {
+        if (source.width == sizeof(float)) convert.operator()<float>();
+        else convert.operator()<double>();
+    } else {
+        const auto integer = [&]<typename T>() {
+            if (source.is_unsigned) convert.operator()<std::make_unsigned_t<T>>();
+            else convert.operator()<T>();
+        };
+        switch (source.width) {
+        case 1: integer.operator()<int8_t>(); break;
+        case 2: integer.operator()<int16_t>(); break;
+        case 4: integer.operator()<int32_t>(); break;
+        case 8: integer.operator()<int64_t>(); break;
+        }
+    }
+    data = source.count ? reals_.data() : &zero;
+}
+
+// Native floating columns carry binary64. Invalid signed conversions use the
+// int64 sentinel of a NumPy integer cast, including before byte truncation.
+bool Column::float_integers(StreamColumn source, bool byte) {
+    static constexpr int64_t zero = 0;
+    if (byte) bytes_.resize(source.count);
+    else snapshot_.resize(source.count);
+    bool exceptional = false;
+    #pragma omp simd reduction(||:exceptional)
+    for (int64_t i = 0; i < source.count; ++i) {
+        double value;
+        std::memcpy(&value, source.data + i * source.stride, sizeof(value));
+        const bool fits = value >= -0x1p63 && value < 0x1p63;
+        const auto word = fits ? static_cast<int64_t>(value) : INT64_MIN;
+        exceptional |= !fits || (byte && !(value >= -0x1p31 && value < 0x1p31));
+        if (byte) bytes_[i] = static_cast<uint8_t>(word);
+        else snapshot_[i] = word;
+    }
+    data = !source.count ? static_cast<const void*>(&zero) :
+        (byte ? static_cast<const void*>(bytes_.data()) : snapshot_.data());
+    return exceptional;
+}
+
+bool Column::tiles(int64_t count, int64_t nx, int64_t ny) const noexcept {
+    return port::stream::tiles({words(), count}, nx, ny);
+}
+
+void corners(uint32_t key, const Column& x, const Column& y, bool narrow,
+             const Column& sizes, size_t rings, size_t vertices,
+             const Column& frames, uint32_t wanted, int64_t half,
+             std::vector<bridge::RingStream>& answers, std::vector<int64_t>& ids) {
+    if (narrow) {
+        bridge::corner_marks_per_frame(key, static_cast<const int32_t*>(x.data),
+            static_cast<const int32_t*>(y.data), sizes.words(), rings, vertices,
+            frames.words(), wanted, half, answers, ids);
+    } else {
+        bridge::corner_marks_per_frame(key, x.words(), y.words(), sizes.words(),
+            rings, vertices, frames.words(), wanted, half, answers, ids);
+    }
+}
+
+bool extend(const Column& x1, const Column& y1, const Column& x2, const Column& y2,
+            bool narrow, int64_t count, int64_t before, int64_t after,
+            int64_t outside, int64_t inside, int threads, Coordinates& out) {
+    if (!count) return true;
+    if (narrow) {
+        return bridge::extend_edges(static_cast<const int32_t*>(x1.data), static_cast<const int32_t*>(y1.data),
+            static_cast<const int32_t*>(x2.data), static_cast<const int32_t*>(y2.data),
+            count, before, after, outside, inside, threads, out.x32, out.y32);
+    }
+    return bridge::extend_edges(x1.words(), y1.words(), x2.words(), y2.words(),
+        count, before, after, outside, inside, threads, out.x64, out.y64);
+}
+
+void tidy(const Column& x, const Column& y, bool narrow, const Column& sizes,
+          int64_t rings, bool compress, bool orient, int threads, Coordinates& out) {
+    if (narrow) {
+        bridge::tidy_rings(static_cast<const int32_t*>(x.data), static_cast<const int32_t*>(y.data),
+            sizes.words(), rings, compress, orient, threads, out.x32, out.y32, out.sizes);
+    } else {
+        bridge::tidy_rings(x.words(), y.words(), sizes.words(), rings, compress, orient,
+            threads, out.x64, out.y64, out.sizes);
+    }
+}
+
+}  // namespace davinci::hier::command

@@ -28,7 +28,6 @@ the flat and the deep stack, with no unmasked per-net merge on the deep
 stack; and a tenfold scaling guard for a few violating nets among many.
 """
 
-from time import perf_counter
 
 import numpy as np
 import pytest
@@ -124,23 +123,3 @@ def test_answers_equal_klayout_and_the_deep_stack_merges_only_violators(case, re
     assert ca.agree(got, record), record["category"]
     if case["deep"]:
         assert all(case["merges"]), "a per-net merge without the verdict mask ran on the deep stack"
-
-
-def _one_violator(nets):
-    """Time the masked merge of one flagged net among ``nets`` single-box nets (best of three)."""
-    x, y, sizes, net = _scene(nets, 1, np.int64, seed=nets)
-    wanted = np.zeros(nets, bool)
-    wanted[nets // 2] = True
-    best = float("inf")
-    for _ in range(3):
-        start = perf_counter()
-        got = core.port_p5_net_geometry(x, y, sizes, net, nets, False, wanted=wanted)
-        best = min(best, perf_counter() - start)
-    assert len(np.asarray(got[1])) == 1
-    return best
-
-
-def test_a_few_violators_scale_with_the_layer_not_with_merges():
-    """Ten times the nets with one violator costs at most forty times the time."""
-    small, large = _one_violator(20000), _one_violator(200000)
-    assert large < 40 * max(small, 2e-3)

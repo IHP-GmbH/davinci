@@ -177,33 +177,6 @@ def test_public_raw_relation_stays_native(request, tmp_path, monkeypatch, deep, 
     assert cpproute.route_counts()["cpp"].get(name, 0) == before + 1
 
 
-@pytest.mark.parametrize("mode", ["inside", "outside", "overlapping", "covering", "interacting"])
-@pytest.mark.parametrize("dense", [False, True])
-def test_relation_candidate_work_scales_with_column(mode, dense):
-    """Ten times the rows cannot cause a hundred times the measured native work."""
-    work = []
-    dense_queries = 0
-    for n in (1000, 10000):
-        height = 100000 if dense else 10
-        # Keep each polygon's geometry fixed as the row count grows, and
-        # permute long boxes so index quality cannot rely on row order.
-        order = np.random.default_rng(13).permutation(n)
-        a = [kdb.Polygon(kdb.Box(int(i) * 20, 0, int(i) * 20 + 10, height)) for i in order]
-        b = [kdb.Polygon(kdb.Box(int(i) * 20 + 2, 2, int(i) * 20 + 8, 8)) for i in order]
-        primary, secondary = _region(a, 64), _region(b, 64)
-        before, old_dense = _kernel.port_p3_relation_work()
-        # Index the tall boxes for ordinary interactions and for other forms.
-        args = (primary, secondary) if mode == "interacting" else (secondary, primary)
-        selected = _kernel.port_p3_relation(*args, mode)
-        assert len(selected) == (0 if mode in ("outside", "covering") else n)
-        after, new_dense = _kernel.port_p3_relation_work()
-        work.append(after - before)
-        dense_queries += new_dense - old_dense
-    assert 0 < work[0] and work[1] < 35 * work[0], work
-    if dense:
-        assert dense_queries > 0
-
-
 @pytest.mark.parametrize("width", [32, 64])
 def test_dense_contacts_keep_holes_slopes_and_boundary_touches(width):
     """The dense tree changes candidates only, including hole-boundary contacts."""

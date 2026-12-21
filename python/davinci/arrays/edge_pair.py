@@ -36,10 +36,15 @@ pair is asymmetric unless it says otherwise.
 
 from __future__ import annotations
 
-from davinci.arrays.edge import native_column
+from davinci._kernel import _array_dtype, _bind_array, _storage_columns, _storage_length
+from davinci.arrays.edge import _NativeEdgeArray
 
 
-class EdgePairArray:
+_COLUMNS = ("a_x1", "a_y1", "a_x2", "a_y2", "b_x1", "b_y1", "b_x2", "b_y2", "symmetric")
+
+
+@_storage_columns("edge_pair", *_COLUMNS)
+class EdgePairArray(_NativeEdgeArray):
     """Edge pairs, as columns. One row per pair.
 
     Produced by two-edge checks -- a width or space violation is a pair of
@@ -51,8 +56,10 @@ class EdgePairArray:
     against.
     """
 
-    __slots__ = ("a_x1", "a_y1", "a_x2", "a_y2",
-                 "b_x1", "b_y1", "b_x2", "b_y2", "symmetric")
+    _column_names = _COLUMNS
+    _native_pairs = _NativeEdgeArray._packed
+    _owner_slot = "_native_pairs"
+    __slots__ = _COLUMNS
 
     def __init__(self, a_x1, a_y1, a_x2, a_y2, b_x1, b_y1, b_x2, b_y2,
                  symmetric=None):
@@ -69,9 +76,22 @@ class EdgePairArray:
             One bool per pair: the two edges are commutable. None means
             no pair is.
         """
-        (self.a_x1, self.a_y1, self.a_x2, self.a_y2) = native_column(a_x1), native_column(a_y1), native_column(a_x2), native_column(a_y2)
-        (self.b_x1, self.b_y1, self.b_x2, self.b_y2) = native_column(b_x1), native_column(b_y1), native_column(b_x2), native_column(b_y2)
-        self.symmetric = native_column(symmetric)
+        self._native_pairs = None
+        _bind_array(self, EdgePairArray, (a_x1, a_y1, a_x2, a_y2, b_x1, b_y1, b_x2, b_y2,
+                                          symmetric), (4, 4, 1))
+
+    @staticmethod
+    def _column_views(owner):
+        """Expose the packed coordinates and symmetry bytes.
+
+        Parameters
+        ----------
+        owner : PairRows
+            The distance pair allocation.
+        """
+        from davinci import _kernel
+
+        return _kernel._p4_export_pair_array(owner)
 
     @property
     def size(self) -> int:
@@ -82,7 +102,9 @@ class EdgePairArray:
         int
             Rows in the array.
         """
-        return int(self.a_x1.shape[0])
+        if self._native_pairs is not None:
+            return self._native_pairs.size
+        return _storage_length(self, "a_x1")
 
     @property
     def dtype(self):
@@ -93,7 +115,9 @@ class EdgePairArray:
         numpy.dtype
             int32 or int64 -- one width for the whole run.
         """
-        return self.a_x1.dtype
+        if self._native_pairs is not None:
+            return self._native_pairs.dtype
+        return _array_dtype(self, "a_x1")
 
     def __len__(self) -> int:
         """Row count.

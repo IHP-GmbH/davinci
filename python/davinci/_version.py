@@ -21,4 +21,4 @@ Pre-releases are ``X.Y.ZrcN``; development builds between releases are
 This module must stay a single literal assignment: setuptools reads it without
 importing the package (which would need the compiled extensions).
 """
-__version__ = "1.3.1"
+__version__ = "1.4.0"

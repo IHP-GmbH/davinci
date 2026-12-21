@@ -29,10 +29,14 @@ cell, addressed by cell id.
 """
 from __future__ import annotations
 
+from davinci._core import _ReadCells, _deferred_cells
+
 __all__ = ["Cells"]
 
+_DEFERRED = _deferred_cells
 
-class Cells:
+
+class Cells(_ReadCells):
     """The design's cell table.
 
         cells = layout.cells
@@ -48,7 +52,7 @@ class Cells:
     flattened extent.
     """
 
-    __slots__ = ("_layout", "_names", "_local_polygons", "_local_vertices")
+    __slots__ = ()
 
     def __init__(self, layout, names, local_polygons, local_vertices):
         """Bind the per-cell columns a layout read produced.
@@ -63,10 +67,19 @@ class Cells:
         local_polygons, local_vertices : array
             Per-cell counts of what the cell holds ITSELF.
         """
-        self._layout = layout
-        self._names = names
-        self._local_polygons = local_polygons
-        self._local_vertices = local_vertices
+        self._bind_cells(layout, names, local_polygons, local_vertices)
+
+    def __reduce_ex__(self, protocol):
+        """Preserve the layout and writable public columns when copied.
+
+        Returns
+        -------
+        tuple
+            Constructor and slot state for the requested export.
+        """
+        from davinci._kernel import _cell_export_state
+
+        return _cell_export_state(self)
 
     def __len__(self) -> int:
         """Cell count.
@@ -76,7 +89,7 @@ class Cells:
         int
             How many cells the layout has.
         """
-        return len(self._names)
+        return self._cell_count()
 
     @property
     def size(self) -> int:
@@ -88,7 +101,7 @@ class Cells:
             The same number ``len()`` gives, for callers that read
             sizes off every object the same way.
         """
-        return len(self._names)
+        return self._cell_count()
 
     def name(self, cell_id: int) -> str:
         """The name of one cell.
@@ -103,7 +116,7 @@ class Cells:
         str
             Its name.
         """
-        return self._names[cell_id]
+        return self._export_name(cell_id)
 
     @property
     def names(self) -> list[str]:
@@ -114,7 +127,7 @@ class Cells:
         list of str
             The live list, not a copy -- do not mutate it.
         """
-        return self._names
+        return self._export_names()
 
     @property
     def local_polygons(self):
@@ -132,7 +145,7 @@ class Cells:
         subtree is not the flat count, because a placed cell
         contributes once per placement.
         """
-        return self._local_polygons
+        return self._export_counts(False)
 
     @property
     def local_vertices(self):
@@ -144,7 +157,7 @@ class Cells:
             Per-cell count, on the same local basis as
             :attr:`local_polygons`.
         """
-        return self._local_vertices
+        return self._export_counts(True)
 
     def with_geometry(self, layer: int, datatype: int = 0) -> int:
         """How many cells carry geometry on that layer.

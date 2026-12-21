@@ -1,0 +1,257 @@
+{
+ "class": "DENSITY",
+ "command": "extent",
+ "davinci": {
+  "commit": "wip/k09/extent",
+  "count": 1,
+  "device": "cpu",
+  "items": [
+   [
+    [
+     -5000,
+     -5000
+    ],
+    [
+     -5000,
+     5000
+    ],
+    [
+     20000,
+     5000
+    ],
+    [
+     20000,
+     -5000
+    ]
+   ]
+  ],
+  "outputs": {
+   "M1.j": [
+    [
+     -5000,
+     -5000,
+     20000,
+     5000
+    ]
+   ],
+   "M1.k": [],
+   "ratio_percent": 1.6
+  }
+ },
+ "dbu": 0.001,
+ "deck": "ihp",
+ "doc": {
+  "expectation": "The top cell's bounding box, a text on an unread layer counted as its point (KLayout's cell box counts texts) -- both engines since decision 349.",
+  "quote": "_drc_source.rb:318 (extent): \"Without an argument, the extent method returns a layer with the bounding box of the top cell.\"",
+  "verdict": "AGREE"
+ },
+ "expression_davinci": "(the deck's reads); chip = layout.extent.to_polygon_set().sized(0.0); metal1 = (read(8, 0) | read(8, 22)) - read(8, 24); ratio = metal1.area().microns / chip.area().microns; the marker chip.bbox",
+ "expression_klayout": "CHIP = extent.sized(0.0); activ = input(1, 0); metal1 = input(8, 0).join(input(8, 22)).not(input(8, 24)); ratio = metal1.area / CHIP.area; CHIP.output(\"M1.j\", \"min\") if ratio < 0.35; CHIP.output(\"M1.k\", \"max\") if ratio > 0.6",
+ "id": "e3_density_text",
+ "klayout": {
+  "count": 1,
+  "deep": {
+   "count": 1,
+   "items": [
+    [
+     [
+      -5000,
+      -5000
+     ],
+     [
+      -5000,
+      5000
+     ],
+     [
+      20000,
+      5000
+     ],
+     [
+      20000,
+      -5000
+     ]
+    ]
+   ]
+  },
+  "flat": {
+   "count": 1,
+   "items": [
+    [
+     [
+      -5000,
+      -5000
+     ],
+     [
+      -5000,
+      5000
+     ],
+     [
+      20000,
+      5000
+     ],
+     [
+      20000,
+      -5000
+     ]
+    ]
+   ]
+  },
+  "items": [
+   [
+    [
+     -5000,
+     -5000
+    ],
+    [
+     -5000,
+     5000
+    ],
+    [
+     20000,
+     5000
+    ],
+    [
+     20000,
+     -5000
+    ]
+   ]
+  ],
+  "mode": "deep",
+  "modes": {
+   "deep": {
+    "M1.j": [
+     [
+      -5000,
+      -5000,
+      20000,
+      5000
+     ]
+    ],
+    "M1.k": [],
+    "ratio_percent": 1.6
+   },
+   "flat": {
+    "M1.j": [
+     [
+      -5000,
+      -5000,
+      20000,
+      5000
+     ]
+    ],
+    "M1.k": [],
+    "ratio_percent": 1.6
+   }
+  },
+  "version": "KLayout 0.30.9"
+ },
+ "layers": {
+  "1/0": [
+   [
+    [
+     -5000,
+     -5000
+    ],
+    [
+     -5000,
+     5000
+    ],
+    [
+     5000,
+     5000
+    ],
+    [
+     5000,
+     -5000
+    ]
+   ]
+  ],
+  "8/0": [
+   [
+    [
+     -1000,
+     -1000
+    ],
+    [
+     -1000,
+     1000
+    ],
+    [
+     1000,
+     1000
+    ],
+    [
+     1000,
+     -1000
+    ]
+   ]
+  ]
+ },
+ "provenance": {
+  "date": "2026-12-15",
+  "generator": "side_projects/kl_diff_tests_2026-12-07/gen_records.py",
+  "note": "deep results flattened before output; klayout.mode = the IHP reference deck's default; klayout.modes / davinci.outputs: every output, edge pairs as 8-lists (the test's form)"
+ },
+ "rule": "M1.j",
+ "scene": {
+  "cells": {
+   "TOP": {
+    "insts": [],
+    "shapes": {
+     "1/0": [
+      [
+       [
+        -5000,
+        -5000
+       ],
+       [
+        -5000,
+        5000
+       ],
+       [
+        5000,
+        5000
+       ],
+       [
+        5000,
+        -5000
+       ]
+      ]
+     ],
+     "8/0": [
+      [
+       [
+        -1000,
+        -1000
+       ],
+       [
+        -1000,
+        1000
+       ],
+       [
+        1000,
+        1000
+       ],
+       [
+        1000,
+        -1000
+       ]
+      ]
+     ]
+    },
+    "texts": {
+     "300/0": [
+      [
+       "FAR",
+       20000,
+       0
+      ]
+     ]
+    }
+   }
+  },
+  "top": "TOP"
+ },
+ "source": "hand-made",
+ "status": "REVIEW"
+}

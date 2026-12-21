@@ -1,6 +1,6 @@
 # Using Davinci
 
-This guide describes the 1.3.1 API. What a command accepts depends on the receiver
+This guide describes the Davinci 1.4.0 API. What a command accepts depends on the receiver
 and the options, and the restrictions stated beside each command are part of its
 contract; where a capability is not yet built, the guide says so.
 
@@ -73,7 +73,7 @@ covers without ever materialising it — and when you genuinely want it flat,
 
 C++ reads the layout and holds the hierarchy, and does the geometry work on the CPU —
 the geometry core in the second extension, `davinci._kernel`. Every command runs when
-it is called and returns a finished result. On a GPU run (`settings.device = "gpu"`)
+it is called and returns a finished result. On a run that may use a GPU (`settings.device` `"auto"`, the default, or `"gpu"`)
 the eligible large one-layer `space` / `isolated` checks and net extractions are
 offered to an optional OpenCL device, where its measurements predict a saving;
 everything else runs on the CPU as on a CPU run.
@@ -985,13 +985,18 @@ edges can round a unit apart. The recorded point-touch cases (two pieces touchin
 at a single vertex) now merge exactly as the reference does; the active entries in
 `testing/unit/_flatdivergence.py` list what still differs.
 
-**Which edge is first** is the producer's convention. A two-layer check puts
-the receiver's edge first on both engines (`a.separation(b, d).first_edges()`
-are `a`'s). A symmetric check -- `width`, `space`, `isolated` on polygons -- has
-no first edge in the reference beyond the order its scanner happened to visit,
-which its own report does not keep; davinci answers the **lesser** edge, the one
-both engines report the pair with first, and `second_edges` the greater. Either
-way each pair contributes exactly one edge to each, and the two together are
+**Which edge is first** is the pair's own order, as the reference hands it out
+(KLayout 0.30.9). A two-layer check puts the receiver's edge first on both engines
+(`a.separation(b, d).first_edges()` are `a`'s). A one-layer check puts first the
+edge the reference's box scanner reports first. For two edges of one polygon
+(`width`, `notch`, a `space` notch) that is the edge earlier in the polygon's
+stored order -- the outer contour, then the holes by edge count and then by their
+points, each contour from its lowest, then leftmost, vertex -- when the polygon
+has at most 100 edges, and the scanner's sweep order above that; a hierarchical
+run picks it in the frame the polygon is held in, as the reference's deep mode
+does in the cell's frame. For two polygons (`space`, `isolated`) the polygon met
+first gives the first edge, a fixed pick the reference's own may differ from.
+Either way each pair contributes exactly one edge to each, and the two together are
 every edge of the pairs. An edge taken from a pair carries the **pair's row** as
 its `poly_id` and the pair layer as its owner, and the report attributes it to
 the top cell as it attributes the pair.
@@ -1568,7 +1573,7 @@ values) put them there, and `selected_if` / `select_if` / `split_if`,
 `select_props`, `remove_props` and `merged_props` read, filter or join them. On a
 deep layer, `select_props`, `map_props`, `remove_props`, `merged_props` and a `join`
 of property-carrying rows answer on the flattened rows (one per placement, so
-`.size` can grow), and in 1.3.1 that flattening writes no `[FLAT]` log line. The three
+`.size` can grow). The three
 below are the core; [SYNTAX.md §12](SYNTAX.md#12-properties) has the rest.
 
 The work is written as a **program**, in KLayout's expression notation, because
@@ -1631,17 +1636,17 @@ rows. The `copy(...)` output spellings are **not** implemented.
 
 ## 15. Settings
 
-Configuration is `davinci.settings`. Five defaults may come from the environment —
-`DAVINCI_DEVICE`, `DAVINCI_GPU_DISTANCE_MIN_EDGES`, `DAVINCI_GPU`,
-`DAVINCI_GPU_DEVICES` and `DAVINCI_MACHINE_PROBE` — and assigning the setting still
+Configuration is `davinci.settings`. Six defaults may come from the environment —
+`DAVINCI_DEVICE`, `DAVINCI_GPU_DISTANCE_MIN_EDGES`, `DAVINCI_GPU`, `DAVINCI_GPU_DEVICES`,
+`DAVINCI_MAX_GPU_MEMORY_GB` and `DAVINCI_MACHINE_PROBE` — and assigning the setting still
 wins. [The settings guide](guide/settings.rst) is the full page: every
-setting with its default and effect, and every environment variable the engine
+setting with its default and effect, and the environment variables the engine
 reads.
 
 ```python
 import davinci
 
-davinci.settings.device = "cpu"             # the default
+davinci.settings.device = "cpu"             # the host only; "auto" is the default
 davinci.settings.max_threads = 2            # a ceiling, not a request
 davinci.settings.max_memory_gb = 2          # a run-wide ceiling
 davinci.settings.temp_dir = "/fast/scratch"  # on a fast local disk; created if missing, must be writable
@@ -1649,13 +1654,13 @@ davinci.settings.temp_dir = "/fast/scratch"  # on a fast local disk; created if 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `device` | `"cpu"` | `"cpu"`, `"gpu"` or `"auto"` (resolves to the CPU for now, and logs it) |
-| `gpu_distance_min_edges` | `0` | An optional lower bound, in edges of the merged operand, below which a GPU run keeps a one-layer distance check (`space`, `isolated`) off the C++ kernels' OpenCL device lane; `0` sets no fixed cutoff (the lane's own measured policy decides), `None` keeps every check on the host |
+| `device` | `"auto"` | `"auto"` (the OpenCL GPU where it is measured faster, the CPU everywhere else, the same answers; a CPU run on a machine without a usable GPU), `"cpu"` (every command on the host) or `"gpu"` (asks for the device: every eligible distance check and net join goes to it, whatever the measured costs predict; a warning once when none is usable) |
+| `gpu_distance_min_edges` | `0` | An optional lower bound, in edges of the merged operand, below which a run keeps a one-layer distance check (`space`, `isolated`) off the C++ kernels' OpenCL device lane; `0` sets no fixed cutoff (the lane's own measured policy decides), `None` keeps every check on the host |
 | `threads` | `None` | Explicit size of the run's thread pool, still capped by `max_threads` |
 | `max_threads` | `None` | Hard ceiling on that pool |
 | `max_memory_gb` | `None` | Memory budget for the run in GiB, which participating projections, batches and caches are planned under (not a hard limit); `None` uses machine headroom |
 | `memory_headroom()` | (a query) | Bytes still available under `max_memory_gb`; `None` with no ceiling |
-| `gpu`, `gpu_devices`, `max_gpu_memory_gb`, `machine_probe` | `"auto"`, `None`, `None`, `"cached"` | Inputs of the resource planner `davinci.machine.resources()`: the GPU policy (`"auto"`, `"on"`, `"off"`), device selectors, a per-device GiB ceiling, and how the machine is probed (`"cached"`, `"measure"`, `"skip"`). They do not turn on GPU execution: that is `device`. `gpu_devices` also restricts the OpenCL lane's candidate devices when `DAVINCI_OPENCL_DEVICE` is unset |
+| `gpu`, `gpu_devices`, `max_gpu_memory_gb`, `machine_probe` | `"auto"`, `None`, `None`, `"cached"` | Inputs of the resource planner `davinci.machine.resources()`: the GPU policy (`"auto"`, `"on"`, `"off"`), device selectors, a per-device GiB ceiling, and how the machine is probed (`"cached"`, `"measure"`, `"skip"`). The switch `gpu` also gates GPU execution: `"off"` opens no device library and keeps every command on the host whatever `device` says, `"on"` asks for the GPU. `gpu_devices` also restricts the OpenCL lane's candidate devices when `DAVINCI_OPENCL_DEVICE` is unset |
 | `mode` | `"deep"` | Compatibility hierarchy-semantics setting. `"deep"` is the only accepted value: `"flat"` raises `NotImplementedError`, anything else `ValueError` |
 | `flat_ratio_force_flattening` | `0.9` | The materialisation threshold of [§11](#the-flatness-ratio-and-how-a-command-routes-on-it), used by the command bodies that route on it (not by every C++ command): flatness strictly above it flattens, at or below it runs on the stored rows; band `[0.0, 1.0)` |
 | `temp_dir` / `resolve_temp_dir()` | `None` | Where spill files go; `None` is the platform temp directory |
@@ -1686,7 +1691,7 @@ a slow share, and the program pays for it once per operation. That is why the
 engine's thread rule takes two thirds of the cores it plans for rather than all
 of them. The pool size is meant to change only the time, not the answer. (The
 two-thirds rule was chosen from a thread sweep of one merge on an earlier version;
-it was not re-measured for 1.3.1.)
+it has not been re-measured since.)
 
 The C++ context chooses the same default before an API command and a deck
 run. `davinci.run_setup()` reports that decision. `usable_cores` is the number

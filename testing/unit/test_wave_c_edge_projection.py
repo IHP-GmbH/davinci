@@ -23,7 +23,6 @@ quarter-turn plans as for bent ones. Checked against KLayout 0.30.9 deep
 (directed edges, flattened), at int32 and int64.
 """
 
-import time
 
 import klayout.db as db
 import numpy as np
@@ -132,21 +131,6 @@ def test_projection_is_one_expansion_call(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(placement, "layout_tree", lambda core: Counted(real(core)))
     _native(layout)
     assert calls == [2 * len(EDGES)]
-
-
-def test_projection_scales_with_the_placed_edges(tmp_path):
-    """N vs 10N lattice columns: the cost follows the placed edges, not a walk per image (generous factor)."""
-    _, small = _layout(tmp_path, "quarter", columns=200)
-    _, large = _layout(tmp_path, "quarter", columns=2000)
-    _native(small)
-    start = time.perf_counter()
-    got_small, _ = _native(small)
-    t_small = time.perf_counter() - start
-    start = time.perf_counter()
-    got_large, _ = _native(large)
-    t_large = time.perf_counter() - start
-    assert len(got_large) > 9 * len(got_small)
-    assert t_large < 30 * t_small + 0.5, (t_small, t_large)
 
 
 def test_an_owner_outside_the_registry_is_refused(tmp_path):

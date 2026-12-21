@@ -2635,7 +2635,7 @@ class RowSelectsMixin:
 
         self._require_kind("text")
         want, glob, mode = _text_args(args, "texts")
-        labels.label_rows(self, want, glob)
+        labels._label_rows(self, want, glob, discard=True)
         raise unanswered("texts")
 
     def texts_not(self, *args):
@@ -2674,5 +2674,5 @@ class RowSelectsMixin:
 
         self._require_kind("text")
         want, glob, mode = _text_args(args, "texts_not")
-        labels.label_rows(self, want, glob)
+        labels._label_rows(self, want, glob, discard=True)
         raise unanswered("texts_not")

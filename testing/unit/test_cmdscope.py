@@ -24,6 +24,7 @@ the very next call; and two threads in commands at once each keep their
 own scope.
 """
 
+import os
 import threading
 
 import pytest
@@ -169,10 +170,14 @@ def test_a_changed_thread_setting_is_seen(keep_settings):
 def test_thread_policy_does_not_read_python_core_counts(
         monkeypatch, keep_settings):
     """Core observations belong to C++ for both initial and repeated calls."""
-    settings.threads = 2
-    settings.max_threads = None
-    C.resolve_threads()
     counted = []
-    monkeypatch.setattr(C.os, "cpu_count", lambda: counted.append(1) or 8)
+    monkeypatch.setattr(os, "cpu_count", lambda: counted.append("cpu_count") or 8)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: counted.append("process_cpu_count") or 8,
+                        raising=False)
+    settings.max_threads = None
+    settings.threads = None
+    assert C.resolve_threads() >= 1
+    settings.threads = 2
+    assert C.resolve_threads() == 2
     assert C.resolve_threads() == 2
     assert not counted

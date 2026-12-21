@@ -92,6 +92,57 @@ ResourceBudget plan_resources(const MachineProfile& profile, const ResourceReque
 // The budget as JSON (what the Python binding returns).
 std::string to_json(const ResourceBudget& budget);
 
+// THE RUN'S PLAN: a deck run plans itself from the machine. From what the run may use -- its
+// usable threads (affinity, lowered to a cgroup cpu quota), the physical cores among them, the
+// host memory its budget allows (measured free memory or the cgroup limit, the reserve kept), the
+// GPU the budget places device work on, and any NPU -- the tables to run at once, the threads of
+// each, the memory the tables' admission keeps their measured peaks under, and the GPU's share.
+struct RunFacts {
+    int threads = 1;                  // usable threads
+    int cores = 1;                    // physical cores among them
+    std::int64_t plan_bytes = 0;      // host memory the run's live peak must stay under
+    std::string gpu;                  // the usable GPU ("" when none)
+    std::string gpu_route;            // the API view the device lane reaches it through
+    std::int64_t gpu_bytes = 0;       // device memory the plan may hold on it
+    int gpu_compute_units = 0;        // its compute units (0 when its API reports none)
+    std::vector<std::string> npus;    // NPUs found: reported; no compute path takes them
+};
+
+struct RunPlan {
+    int tables = 1;                   // rule tables run at once
+    int threads = 1;                  // the run's threads, which a table scheduler shares among the tables
+    int threads_per_table = 1;        // threads each table worker runs on an even share
+    std::int64_t memory_bytes = 0;    // the admission budget: a table starts while the measured peaks fit
+    std::string gpu, gpu_route;
+    std::int64_t gpu_bytes = 0;
+    int gpu_compute_units = 0;
+    int gpu_processes = 0;            // table workers that may hold the GPU at once (the lane's slots: every table)
+    std::vector<std::string> npus;
+    std::string line;                 // the run log's line naming the plan
+};
+
+// The fewest host bytes the plan gives each table run at once (a worker's interpreter and engine
+// before any layer is read): more tables than the memory holds at that are never planned.
+constexpr std::int64_t kTableFloorBytes = std::int64_t{256} << 20;
+
+// The plan for `tables_wanted` rule tables (0: as many as the threads): as many tables at once
+// as there are usable threads -- never more than wanted, nor than the memory holds at
+// kTableFloorBytes each, at least one -- the threads shared evenly among them (at least one
+// each), the whole plan memory for the admission (which starts a table only while the measured
+// peaks fit: never an OOM), and the GPU shared by the table workers (the lane's slots). Pure. O(npus).
+RunPlan plan_run(const RunFacts& facts, int tables_wanted);
+
+// The plan of the machine `profile` describes under `request`: plan_resources read into
+// RunFacts (the first usable GPU-kind device of the budget, the profile's NPUs). Pure.
+RunPlan plan_run(const MachineProfile& profile, const ResourceRequest& request, int tables_wanted);
+
+// The plan as JSON (what the Python binding returns).
+std::string to_json(const RunPlan& plan);
+
+// Export a single diagnostic collection using the full record's field formatting.
+std::string profile_section_json(const MachineProfile& profile, const std::string& field);
+std::string budget_section_json(const ResourceBudget& budget, const std::string& field);
+
 // The run log's two lines:
 //   [RES] discovered cpus=<usable>/<online> mem=<usable> GiB (cgroup <limit|none>) devices=[...]
 //   [RES] used mode=<auto|impose> threads=<T> mem_ceiling=<C> GiB reserve=<R> GiB gpu=<on|off> (<reason>)

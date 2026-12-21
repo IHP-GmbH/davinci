@@ -174,9 +174,10 @@ Everything the script does, as the commands it runs:
 .. warning::
 
    ``rm -rf build davinci/_core.cpp davinci/_kernel.cpp`` **before every
-   build**, without exception. setuptools does not track headers and Cython
-   regenerates ``_core.cpp`` and ``_kernel.cpp`` on timestamp rather than on
-   content, so a stale tree is reused silently and an edit appears to do
+   build**, without exception (since 1.4.0 the generated C++ is under
+   ``build/cython/``; the two file names clear a tree an earlier version
+   built). setuptools does not track headers and Cython regenerates its C++
+   on timestamp rather than on content, so a stale tree is reused silently and an edit appears to do
    nothing. :ref:`building-3-always-clean-first` has the three ways this has
    bitten.
 
@@ -212,8 +213,8 @@ own CPU count minus one, never below 1, read from the process's affinity mask
 before that) so a container or a ``taskset`` builds on the CPUs it was actually
 given. The one left over keeps the machine answering while the build runs.
 
-**Many CPUs and little memory:** per-compiler memory was not measured for
-1.3.1. If a compiler is killed for memory (``Killed signal terminated program
+**Many CPUs and little memory:** per-compiler memory is not
+measured. If a compiler is killed for memory (``Killed signal terminated program
 cc1plus``, or a build stops without a compiler error), reduce concurrent
 compilation with ``DAVINCI_BUILD_JOBS``:
 
@@ -224,10 +225,17 @@ compilation with ``DAVINCI_BUILD_JOBS``:
 setuptools' own ``--parallel`` option could not do this: it fans out across
 *extensions*, one thread per ``Extension``, so with two extensions it would
 compile at most two sources at once, each extension's sources still one after
-another. ``build_ext.build_extension`` in ``setup.py`` instead replaces the
-compiler's per-object step with a thread pool for the duration of each
-extension's build, written in terms of the same three distutils internals the
-serial ``compile`` uses, so nothing about *what* is compiled changes.
+another. ``build_ext.build_extensions`` in ``setup.py`` instead records every
+translation unit of both extensions and of the tool, runs them in **one**
+thread pool (the largest source first), and links once every compile is done.
+The jobs are written in terms of the same three distutils internals the serial
+``compile`` uses, so nothing about *what* is compiled changes. Cython runs on
+every ``.pyx`` at once (one forked process per module) and writes the
+generated C++ under ``python/build/cython/``. Since 1.4.0 ``davinci._kernel``
+is compiled from ``_kernel.pyx`` and every ``_kernel_<part>.pyx`` beside it:
+each part is its own Cython module and generated C++ unit, and all are linked
+into ``_kernel``'s one shared object (``davinci/_kernelparts.py`` imports them;
+``davinci._kernel`` re-exports every name).
 
 .. _building-target-cpu:
 
@@ -249,6 +257,43 @@ the machine -- a wheel, a container image, a shared install:
 every source compiles with ``-ffp-contract=off``, so no multiply-add is fused
 on a CPU that has the instruction. A build tree left by a build with other
 flags is rebuilt whole.
+
+The tuned build
+^^^^^^^^^^^^^^^
+
+``DAVINCI_TUNE=1`` (``./install.sh --tune``) asks for a **tuned** build. It is
+off by default -- the default build is the one the published results measured -- and
+becomes the default only once measured faster with the same answers. It reads
+the machine and adds:
+
+- **this CPU, by name**: ``-march=NAME -mtune=NAME`` in place of
+  ``-march=native``, from the compiler's own report for ``native`` (GCC). On a
+  hybrid CPU "native" also carries the core the compiler happens to run on, so
+  two compiles of one unit could differ.
+- **direct calls inside an extension**: ``-fno-semantic-interposition
+  -fno-plt``; links ``-Wl,-O1 -Wl,-Bsymbolic-functions``.
+- **libm without errno**: ``-fno-math-errno`` (the engine reads ``errno`` only
+  after ``strtod`` and system calls).
+- **link-time optimisation** (GCC only): ``-flto``; links ``-flto=N
+  -fuse-linker-plugin``, N per link MEASURED on this machine: ``install.sh
+  --tune`` reads its record of an earlier tuned build's LTO memory
+  (``installer/ltomem.py``, ``~/.cache/davinci/machine/lto-memory.json``) -- the
+  whole-program steps' peak and one job's peak -- and runs as many jobs as the
+  memory available now carries, at most every usable CPU. The machine's first
+  tuned build runs every usable CPU and is measured; without the installer,
+  every usable CPU. No size or limit is assumed.
+  ``DAVINCI_LTO_JOBS=N`` decides, ``0`` switches LTO off.
+
+.. code-block:: bash
+
+   DAVINCI_TUNE=1 pip install . --no-build-isolation      # tuned, for this machine
+   DAVINCI_TUNE=1 DAVINCI_LTO_JOBS=0 pip install . ...     # tuned without LTO
+
+What stays: ``-O3 -g0``, ``-ffp-contract=off`` on every unit, ``-fwrapv`` on
+the distance kernels; never ``-ffast-math`` or ``-Ofast``.
+``DAVINCI_MARCH=generic`` (or a name) is kept as given. The build log names what
+was detected (``davinci: tuned build: ...``), and the installer prints the LTO
+measurement (``lto  measured ...``).
 
 The three requirement files
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -279,9 +324,9 @@ are listed there rather than left to ``pyproject.toml``'s build-system table.
 
 .. note::
 
-   Neither extension compiles against the NumPy C API: ``_core.pyx`` and
-   ``_kernel.pyx`` only ``import`` numpy at the Python level, never
-   ``cimport`` it, and ``include_dirs`` names the engine's headers (and
+   Neither extension compiles against the NumPy C API: no Cython module
+   (``_core.pyx``, ``_kernel.pyx`` and its ``_kernel_<part>.pyx`` parts)
+   ``cimport``\ s numpy; they only ``import`` it at the Python level, and ``include_dirs`` names the engine's headers (and
    Clipper2's) alone. So the extensions have no direct NumPy C-ABI version
    dependency; diagnose an import failure from its traceback and the installed
    package versions (:ref:`building-9-troubleshooting`).
@@ -325,7 +370,7 @@ location. The version the module reports is the one the installer recorded:
    - **setuptools does not track headers.** Change a ``.hpp`` and it sees
      nothing to do, so the old object files are reused and your fix appears to
      have no effect.
-   - **Cython regenerates ``_core.cpp`` and ``_kernel.cpp`` on timestamp,
+   - **Cython regenerates its C++ (under ``build/cython/``) on timestamp,
      not on content or directives.** A ``.pyx`` edit that does not move the
      clock forward is silently ignored.
    - **Two environments can share ``python/build/``.** A tree left by a
@@ -372,23 +417,39 @@ See :doc:`guide/hardware` for the whole-deck measurements.
 .. code-block:: python
 
    import davinci
-   davinci.settings.device = "gpu"        # "cpu" (the default), "gpu" or "auto"
+   davinci.settings.device = "auto"       # the default; or "cpu", or "gpu"
+   davinci.settings.gpu = "auto"          # the default; "off" keeps every command on the host
 
-A GPU run answers every command on the host, as a CPU run does, except that
-the one-layer distance checks (``space``, ``isolated``) run on the C++ kernels'
-OpenCL device lane, and a net extraction joins its rings there, each only where
-the machine's cached measurements predict a saving (measure a machine once with
-``DAVINCI_OPENCL_RECALIBRATE=1``; :attr:`davinci.Settings.gpu_distance_min_edges`
-is an optional restriction). Setting ``device = "gpu"`` checks only the word:
-where the OpenCL lane is unavailable the run computes on the CPU and says so
-once in the log -- install or repair the OpenCL loader and the GPU driver.
+By default (``device = "auto"``, ``gpu = "auto"``) a run uses the machine's
+OpenCL GPU wherever it is measured faster and the CPU everywhere else, with the
+same answers either way. Every command answers on the host, as on a CPU run,
+except that the one-layer distance checks (``space``, ``isolated``) run on the
+C++ kernels' OpenCL device lane, and a net extraction joins its rings there,
+each only where the machine's cached measurements predict a saving
+(:attr:`davinci.Settings.gpu_distance_min_edges` is an optional restriction). The
+measurements are per engine build: the first run of a new build on a machine
+with an OpenCL GPU measures it once, in a child process of its own (a few
+seconds; the run's own processes never open the driver to measure), and every
+later run reads them; ``DAVINCI_OPENCL_RECALIBRATE=1`` measures again. On a
+machine without a usable OpenCL GPU an ``"auto"`` run is a CPU run.
+``device = "gpu"`` (or ``gpu = "on"``) asks for the device: every eligible
+distance check and net join goes to it, whatever the measured costs predict (the
+run's report still shows the measured device and CPU seconds of the last call);
+where the OpenCL lane is unavailable the run computes on the CPU and says so once
+in the log -- install or repair the OpenCL loader and the GPU driver. The
+processes of a run share a card (a slot each in the lane's cache folder, as many
+as the machine has threads), and the card's memory is divided among the live
+holders. ``device = "cpu"`` or
+``gpu = "off"`` (``DAVINCI_GPU=off``) keeps every command on the host and opens
+no device library; the tests and CI name their path that way (``off`` for the
+CPU path, ``on`` for the GPU path).
 
-The default is the CPU (unless ``DAVINCI_DEVICE`` names another device):
+The default is ``"auto"`` (unless ``DAVINCI_DEVICE`` names another device):
 
 .. doctest::
 
    >>> davinci.settings.device
-   'cpu'
+   'auto'
 
 .. note::
 
@@ -543,7 +604,7 @@ scripts are on :doc:`tools`.
    * - A compiler is killed (``Killed signal terminated program cc1plus``) or
        the build stops with no compiler error
      - Concurrent compiles can exceed available memory; per-compiler memory
-       was not measured for 1.3.1
+       is not measured
      - ``DAVINCI_BUILD_JOBS=4 pip install .`` (any count that fits the memory)
    * - ``error: externally-managed-environment`` from ``pip install .``
      - The system Python refuses installs (PEP 668: Debian, Ubuntu 23.04+)

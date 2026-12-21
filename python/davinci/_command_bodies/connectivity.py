@@ -51,24 +51,18 @@ WHEN THE EXTRACTION RUNS. Lazily, on the first ``nets`` or
 it. ``extract()`` runs it now; the ported decks spell that, the
 reference does not have it.
 
-WHAT LIVES HERE. Only what every connectivity carries: the slots of
-:class:`Connectivity` and :class:`AreaAndPerimeter`, and the per-layout
-registry of the most recent connectivity (``_DEFAULT``). Every command is
+Each netter holds a native session. Its current extraction pins the stack's
+labels and geometry. A layout resolves its most recently registered netter
+through a weak reference. Every command is
 answered by :mod:`davinci.connectivity` through the compiled net kernels
 (:mod:`davinci.cppnets`, :mod:`davinci._port_p5_cmds`).
 """
 
 from __future__ import annotations
 
-import weakref
+from davinci._kernel import _ConnectivitySession, _ExtractionField
 
 __all__ = ["Connectivity", "AreaAndPerimeter"]
-
-# The most recently created connectivity of each layout, weakly held
-# and keyed by the core layout's id. It is what a bare `layer.nets()`
-# resolves, as the reference's bare `layer.nets` resolves the engine's
-# default netter; the Layout wrapper keeps the strong reference.
-_DEFAULT = weakref.WeakValueDictionary()
 
 
 class AreaAndPerimeter:
@@ -83,7 +77,7 @@ class AreaAndPerimeter:
     __slots__ = ("layer", "area_factor", "perimeter_factor")
 
 
-class Connectivity:
+class Connectivity(_ConnectivitySession):
     """One netter's slots: the declared pairs, and the nets they imply.
 
     See the module docstring for what connects and where a net id
@@ -91,9 +85,14 @@ class Connectivity:
     :class:`davinci.connectivity.Connectivity`'s.
     """
 
-    __slots__ = ("_layout", "_layers", "_index", "_pairs", "_flat",
-                 "_labels", "_n_nets", "_merged", "_globals",
-                 "_soft_pairs", "_top_level", "_name_prefix", "_texts",
-                 "_implicit", "_explicit", "_deep", "_copies", "_torn",
-                 "_net_frame", "_cpp", "_net_remap", "_extraction", "_spare",
-                 "_extracted", "_previous", "__weakref__")
+    __slots__ = ()
+    _flat = _ExtractionField("_flat")
+    _spare = _ExtractionField("_spare")
+    _copies = _ExtractionField("_copies")
+    _net_frame = _ExtractionField("_net_frame")
+    _cpp = _ExtractionField("_cpp")
+    _net_remap = _ExtractionField("_net_remap")
+    _extracted = _ExtractionField("_extracted")
+    _previous = _ExtractionField("_previous")
+    _extraction = _ExtractionField("_extraction")
+    _deep = _ExtractionField("_deep")

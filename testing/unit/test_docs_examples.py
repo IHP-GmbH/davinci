@@ -189,6 +189,7 @@ BLOCKS = {
     ("docs/guide/hardware.rst", 3): (RUN, "log_summary on demo.gds"),
     ("docs/guide/hardware.rst", 4): (GPU, "the GPU device choice"),
     ("docs/guide/hardware.rst", 5): (RUN, "the machine probe"),
+    ("docs/guide/hardware.rst", 6): (RUN, "the run plan"),
     ("docs/guide/hierarchical_merge.rst", 1): (INPUTS, "group merge", (), ("layer",)),
     ("docs/guide/hierarchical_merge.rst", 2): (COMPILE, "group numbers of a larger layout"),
     ("docs/guide/interaction_groups.rst", 1): (INPUTS, "groups", (), ("layer",)),

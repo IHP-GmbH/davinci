@@ -167,6 +167,7 @@ exclude_patterns = [
     # The Markdown guides live beside the site and are not site sources.
     "BUILDING.md",
     "INSTALLING.md",
+    "KNOWN_DIFFERENCES.md",
     "RESULTS.md",
     "SYNTAX.md",
     "TOOLS.md",

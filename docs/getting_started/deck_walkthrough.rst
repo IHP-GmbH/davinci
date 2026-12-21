@@ -31,15 +31,16 @@ The shape of a deck
 A rule module exposes one ``run`` function that receives the layer table and
 the logger, runs its rules and calls :meth:`~davinci.Layer.output` for each.
 The runner decides which tables run (``--table=metal1``, repeatable), how many
-run at once, and declares the report the outputs land in. In the IHP SG13G2
-runner that is ``--table_jobs N``: tables run in worker processes forked after
-the layout is read and the shared layers are derived, under the
-``--max_threads`` and ``--max_memory_gb`` ceilings. A small design -- at most
-``--small_run_points`` placed points, by default the deck's measured
-``SMALL_RUN_PLACED_POINTS`` -- runs its tables one after another in one process
-instead, with the same report. The GF180MCU runner splits the work with
-``--mp``. Nothing below needs that
-machinery, but everything below is what a rule module does inside it.
+run at once, and declares the report the outputs land in. How many run at
+once is the runner's **auto setup**: it asks ``davinci.machine.plan_run``
+for the run's plan before the layout is read, and the tables run in worker
+processes forked after the layout is read and the shared layers are derived,
+sharing the plan's threads and memory (:doc:`../tuning/index`). In the IHP
+SG13G2 runner a small design -- at most ``--small_run_points`` placed points,
+by default the deck's measured ``SMALL_RUN_PLACED_POINTS`` -- runs its tables
+one after another in one process instead, with the same report. Nothing below
+needs that machinery, but everything below is what a rule module does inside
+it.
 
 Open and name the inputs
 ------------------------

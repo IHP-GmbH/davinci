@@ -100,6 +100,13 @@ int clGetDeviceInfo(void* d, uint32_t what, size_t cap, void* out, size_t* ret) 
     case 0x4008: u32 = 1; return cl_put(&u32, 4, cap, out, ret);
     case 0x4009: u32 = 0; return cl_put(&u32, 4, cap, out, ret);
     case 0x400A: u32 = 0; return cl_put(&u32, 4, cap, out, ret);
+    /* the launch facts: work-group, local memory, vector widths, compute capability, warp */
+    case 0x1004: u64 = 1024; return cl_put(&u64, 8, cap, out, ret);
+    case 0x1023: u64 = 48ull << 10; return cl_put(&u64, 8, cap, out, ret);
+    case 0x1008: case 0x1009: case 0x1038: case 0x1039: u32 = 1; return cl_put(&u32, 4, cap, out, ret);
+    case 0x4000: u32 = 9; return cl_put(&u32, 4, cap, out, ret);
+    case 0x4001: u32 = 0; return cl_put(&u32, 4, cap, out, ret);
+    case 0x4003: u32 = 32; return cl_put(&u32, 4, cap, out, ret);
     }
     return -30;
 }
@@ -169,7 +176,8 @@ int cuDeviceGetName(char* n, int len, int d) { (void)d; strncpy(n, "Fake RTX", (
 int cuDeviceTotalMem_v2(size_t* b, int d) { (void)d; *b = 8ull << 30; return 0; }
 int cuDeviceGetAttribute(int* v, int a, int d) {
     (void)d;
-    *v = a == 16 ? 36 : a == 13 ? 2000000 : a == 75 ? 12 : 0;
+    *v = a == 16 ? 36 : a == 13 ? 2000000 : a == 75 ? 12 : a == 1 ? 1024 : a == 8 ? 49152 : a == 10 ? 32
+       : a == 83 || a == 88 || a == 89 ? 1 : 0;
     return 0;
 }
 int cuDeviceGetPCIBusId(char* s, int len, int d) { (void)d; strncpy(s, "00000000:01:00.0", (size_t)len); return 0; }
@@ -340,7 +348,9 @@ def test_this_machine_profile_is_whole(tmp_path):
     data = _probe(cache_mode="measure", cache_dir=str(tmp_path), calibration_bytes=4 << 20)
     cpu, memory = data["cpu"], data["memory"]
     assert 1 <= cpu["usable_threads"] <= cpu["online_cpus"]
-    assert 1 <= cpu["usable_cores"] <= cpu["usable_threads"]
+    # The cores are the physical cores of the CPUs this process may run on; a cgroup cpu quota lowers only the
+    # threads (test_fabricated_cgroups_topology_and_memory), so under a quota the cores can exceed the threads.
+    assert 1 <= cpu["usable_cores"] <= cpu["affinity_cpus"]
     assert cpu["usable_threads"] <= len(os.sched_getaffinity(0))
     assert 0 < memory["usable_bytes"] <= memory["total_bytes"]
     assert [a["api"] for a in data["apis"]] == list(_APIS)
@@ -458,9 +468,23 @@ def test_fake_apis_group_into_physical_devices(laptop_tree, fake_apis):
     igpu, npu = by_api["level_zero"]
     vulkan, = by_api["vulkan"]
     assert opencl["pci_address"] == cuda["pci_address"] == "0000:01:00.0"
+    # the launch facts the lane shapes its work-groups by
+    assert (opencl["max_work_group"], opencl["local_memory_bytes"], opencl["warp_size"]) == (1024, 48 << 10, 32)
+    assert opencl["compute_capability"] == "9.0"
+    assert [opencl[k] for k in ("preferred_int_width", "native_int_width",
+                                "preferred_long_width", "native_long_width")] == [1, 1, 1, 1]
+    # a view that reports none of them (Level Zero here) has zeros, not guesses
+    assert (igpu["max_work_group"], igpu["compute_capability"], igpu["warp_size"]) == (0, "", 0)
     assert opencl["id"].startswith("opencl:Fake%20Platform:")
     assert opencl["id"].endswith(":0000%3a01%3a00%2e0")
     assert cuda["id"] == "cuda:pci:0000:01:00.0" and cuda["api_version"] == "cc 12.0"
+    # the CUDA view's launch facts, and its unified memory: pageable host memory read by the
+    # kernels (HMM), which picks the CUDA route with UVM over the one without
+    assert (cuda["max_work_group"], cuda["local_memory_bytes"], cuda["warp_size"]) == (1024, 48 << 10, 32)
+    assert cuda["compute_capability"] == "12.0"
+    assert [cuda[k] for k in ("pageable_memory_access", "managed_memory", "concurrent_managed_access")] == [1, 1, 1]
+    # views that report no unified memory (OpenCL, Level Zero here) have zeros
+    assert (opencl["pageable_memory_access"], igpu["managed_memory"]) == (0, 0)
     assert igpu["id"] == npu["id"] == "level_zero:unresolved"
     assert igpu["kind"] == "igpu" and igpu["memory_bytes"] == 15 * GIB
     assert igpu["compute_units"] == 64
@@ -493,6 +517,7 @@ def test_fake_apis_group_into_physical_devices(laptop_tree, fake_apis):
                                     library_overrides=_overrides(fake_apis))
     again, _ = _kernel.machine_refresh(text, fs_root=laptop_tree, affinity_override=8)
     assert json.loads(again)["devices"] == json.loads(text)["devices"]
+    assert json.loads(again)["accelerators"] == json.loads(text)["accelerators"]
 
 
 def test_an_npu_of_another_pci_class(tmp_path):
@@ -571,6 +596,19 @@ def test_budget_auto(laptop_profile):
     assert sum(d["budget_bytes"] for d in devices) == gpu["budget_bytes"]
     assert "[RES] used mode=auto threads=3" in budget["_lines"]
     assert "via opencl:Fake%20Platform:Fake%20RTX%20OpenCL:0000%3a01%3a00%2e0" in budget["_lines"]
+
+
+def test_budget_takes_a_card_cuda_alone_reaches(laptop_tree, fake_apis):
+    """Without its OpenCL view the discrete GPU is still usable, through its
+    CUDA view (the CUDA routes run the lane's kernels; the lane measures which
+    route each operation takes)."""
+    text, _ = _kernel.machine_probe(fs_root=laptop_tree, affinity_override=8, cache_mode="skip",
+                                    library_overrides=_overrides(fake_apis), disabled_apis=["opencl"])
+    budget = _budget(text)
+    gpu = {d["key"]: d for d in budget["devices"]}["pci:0000:01:00.0"]
+    assert gpu["usable"] and gpu["route"] == "cuda:pci:0000:01:00.0", gpu
+    assert gpu["budget_bytes"] == 6 * GIB and budget["gpu_on"]
+    assert "via cuda:pci:0000:01:00.0" in budget["_lines"]
 
 
 def test_budget_impose_never_passes_the_machine(laptop_profile):

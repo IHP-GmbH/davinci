@@ -99,7 +99,7 @@ def variant_codes(core):
     return columns["cell"], columns["code"], columns["ortho"], columns["identity"]
 
 
-def placement_columns(core, codes):
+def placement_columns(core, codes, *, owned=False):
     """The placement columns the indexes take, or None when they cannot.
 
     Parameters
@@ -122,23 +122,40 @@ def placement_columns(core, codes):
     -----
     40 B a placement record, held once for the layout's life.
     """
+    from davinci import _kernel
+    from davinci._core import Layout as CoreLayout
+
     tops = getattr(core, "chosen_top_cells", None)
     if not tops:
         return None
-    inst = core.instance_columns()
-    arr = core.array_instance_columns()
+    native = type(core) is CoreLayout
+    inst = core._design_column_tokens("instances") if native else core.instance_columns()
+    arr = core._design_column_tokens("arrays") if native else core.array_instance_columns()
     sizes = (len(inst["x"]), len(arr["x"]), tuple(tops))
     try:
         cached = _HIERARCHIES.get(core)
     except TypeError:  # a stand-in layout that takes no weak reference
         return _build_placement_columns(core, codes, tops, inst, arr)
     if cached is None or cached[0] != sizes:
-        cached = (sizes, _build_placement_columns(core, codes, tops, inst, arr))
+        columns = _build_placement_columns(core, codes, tops, inst, arr, owned=native)
+        cached = (sizes, _kernel.frame_index_handle(columns) if native and columns is not None else columns)
         _HIERARCHIES[core] = cached
-    return cached[1]
+    columns = cached[1]
+    return columns.fields(owned) if native and columns is not None else columns
 
 
-def _build_placement_columns(core, codes, tops, inst, arr):
+def _host_word(column):
+    """Admit a hierarchy field from an external table.
+
+    Returns
+    -------
+    numpy.ndarray
+        The contiguous int64 field.
+    """
+    return np.ascontiguousarray(column, dtype=np.int64)
+
+
+def _build_placement_columns(core, codes, tops, inst, arr, *, owned=False):
     """:func:`placement_columns`'s answer, built.
 
     Parameters
@@ -161,22 +178,22 @@ def _build_placement_columns(core, codes, tops, inst, arr):
     from davinci import _kernel
 
     cell, code, ortho, ident = codes
-    out = {"cell_count": int(core.cell_count), "tops": np.asarray(list(tops), dtype=np.int64)}
+    word = _kernel.frame_index_word if owned else _host_word
+    out = {"cell_count": int(core.cell_count), "tops": word(list(tops))}
     for prefix, table in (("s", inst), ("a", arr)):  # loop-ok: two placement tables
-        ref = np.ascontiguousarray(table["ref_cell_trans_id"], dtype=np.int64)
-        parent = np.ascontiguousarray(table["parent_cell_trans_id"], dtype=np.int64)
-        if not (_kernel.p7_all_equal(_kernel.p7_take(ortho, ref), 1)
-                and _kernel.p7_all_equal(_kernel.p7_take(ident, parent), 1)):
+        ref = word(table["ref_cell_trans_id"])
+        parent = word(table["parent_cell_trans_id"])
+        if not (_kernel.hier_all_through(ortho, ref, 1) and _kernel.hier_all_through(ident, parent, 1)):
             return None
-        out[prefix + "_parent"] = _kernel.p7_take(cell, parent)
-        out[prefix + "_child"] = _kernel.p7_take(cell, ref)
-        out[prefix + "_code"] = _kernel.p7_take(code, ref)
-        out[prefix + "_x"] = np.ascontiguousarray(table["x"], dtype=np.int64)
-        out[prefix + "_y"] = np.ascontiguousarray(table["y"], dtype=np.int64)
+        out[prefix + "_parent"] = _kernel.p7_take(cell, parent, _native=owned)
+        out[prefix + "_child"] = _kernel.p7_take(cell, ref, _native=owned)
+        out[prefix + "_code"] = _kernel.p7_take(code, ref, _native=owned)
+        out[prefix + "_x"] = word(table["x"])
+        out[prefix + "_y"] = word(table["y"])
     for key, name in (("a_cols", "columns"), ("a_rows", "rows"),
                       ("a_cx", "col_step_x"), ("a_cy", "col_step_y"),
                       ("a_rx", "row_step_x"), ("a_ry", "row_step_y")):  # loop-ok: fixed columns
-        out[key] = np.ascontiguousarray(arr[name], dtype=np.int64)
+        out[key] = word(arr[name])
     return out
 
 
@@ -255,7 +272,7 @@ def driver_rows(layer, kind, codes, top):
         owner = _kernel.p7_constant(sizes.shape[0], top)
     else:
         variant = np.ascontiguousarray(layer.polygon_array.cell_trans_id, dtype=np.int64)
-        if not _kernel.p7_all_equal(_kernel.p7_take(ident, variant), 1):
+        if not _kernel.hier_all_through(ident, variant, 1):
             return None
         owner = _kernel.p7_take(cell, variant)
     return {"x": np.asarray(layer.x), "y": np.asarray(layer.y), "sizes": sizes, "cell": owner}
@@ -287,5 +304,9 @@ def level_check(core):
     from davinci import _kernel
 
     chosen = getattr(core, "chosen_top_cells", None)
-    _kernel.p7_level_check(core.cell_trans_columns(), int(core.cell_count),
-                           core.variant_edges(), 0 if not chosen else len(chosen))
+    if hasattr(core, "_design_column_tokens"):
+        _kernel.p7_level_check({"cell": core._variant_cells(_native=True)}, int(core.cell_count),
+                               core._design_column_tokens("edges"), 0 if not chosen else len(chosen))
+    else:
+        _kernel.p7_level_check(core.cell_trans_columns(), int(core.cell_count),
+                               core.variant_edges(), 0 if not chosen else len(chosen))
