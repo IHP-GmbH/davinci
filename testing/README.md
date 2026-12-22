@@ -41,7 +41,7 @@ regression checks and what passing proves. On whole tapeouts the decks' reports 
 |---|---|
 | **a property, not a snapshot** | a golden file nobody can explain is a liability the first time it changes |
 | **independent oracles** | the hierarchical interaction walk is checked against a flat expansion in plain Python that shares no code with it |
-| **equality, not containment** | wherever it can be had, including against two real photonics designs |
+| **equality, not containment** | wherever it can be had, including against two photonics designs |
 | **a passing suite is not coverage** | two functions once passed the whole suite while replaced by `raise`; reaching code is verified by mutating it |
 | **a vacuous pass is a failure** | an equality between two empty sets measures nothing, so counts are pinned beside the properties |
 | **malformed input is tested** | refusing is a feature |

@@ -18,9 +18,8 @@
 NO SYNTHETIC LAYOUT IS COMMITTED. Layouts do not belong inside
 ``davinci/`` and a unit suite may not reach for the corpus, so the files
 are BUILT into the run's temporary directory. What the repository
-carries is this module, the two writers beside it, and five real
-photonics designs in ``data/photonics`` -- kept because no generator
-produces geometry like theirs.
+carries is this module, the two writers beside it, and two small
+layouts in ``data/photonics`` that other projects published.
 
 Where each fixture comes from, and why
 --------------------------------------
@@ -39,9 +38,11 @@ decoder has to survive the whole format. Reaching the CBLOCK
 continuation path, or point-list type 5, or repetition type 11, means
 writing them.
 
-PHOTONICS supplies what neither can: real curved geometry, hundreds of
-vertices to a polygon, from four different generators. Stored gzipped,
-which also puts the compressed-container path on real files.
+PHOTONICS is long rings, about two hundred vertices to a polygon and
+most of them curved, in hierarchies whose components abut end to end. Three designs are drawn
+here (``_build_phot_*``); the two tracked ones were written by other
+tools, and are stored gzipped, which also puts the compressed-container
+path on files we did not write. Their origin and licence are in NOTICE.
 
 The mangled variants -- renamed, gzipped, truncated, overwritten magic
 -- are byte operations and need no format knowledge, so they apply to
@@ -49,6 +50,7 @@ whatever they are given.
 """
 
 import gzip
+import math
 import os
 import shutil
 
@@ -1354,6 +1356,298 @@ def _clip_shapes(top, s1, s2):
     top.shapes(s2).insert(db.Box(37100, 0, 37200, 100))
 
 
+def _ribbon(centre, half_width):
+    """The outline of a constant-width strip along a sampled curve.
+
+    Parameters
+    ----------
+    centre : list of tuple
+        ``(x, y, angle)`` along the centre line, in dbu and radians.
+    half_width : float
+        Half the strip's width, in dbu.
+
+    Returns
+    -------
+    klayout.db.Polygon
+        One side out, the other side back, rounded to the grid.
+    """
+    from klayout import db
+
+    left = [(x - half_width * math.sin(a), y + half_width * math.cos(a))
+            for x, y, a in centre]
+    right = [(x + half_width * math.sin(a), y - half_width * math.cos(a))
+             for x, y, a in centre]
+    return db.Polygon([db.Point(round(x), round(y))
+                       for x, y in left + right[::-1]])
+
+
+def _quarter_turn(radius, steps):
+    """The centre line of a 90-degree turn whose curvature is a triangle.
+
+    Parameters
+    ----------
+    radius : int
+        Where it ends: from (0, 0) heading +x to (radius, radius)
+        heading +y.
+    steps : int
+        Number of segments, even.
+
+    Returns
+    -------
+    list of tuple
+        ``(x, y, angle)``, ``steps + 1`` of them.
+
+    Notes
+    -----
+    The curvature grows linearly to the middle of the turn and falls
+    back the same way, so the angle is quadratic in the arc length on
+    each half. The position is its integral (Simpson's rule on every
+    segment), scaled so that the end lands on (radius, radius).
+    """
+    def angle(u):
+        half = 2.0 * u * u if u <= 0.5 else 1.0 - 2.0 * (1.0 - u) ** 2
+        return half * math.pi / 2.0
+
+    x, y, line = 0.0, 0.0, [(0.0, 0.0, 0.0)]
+    for i in range(steps):
+        a, b, c = (angle((i + part) / steps) for part in (0.0, 0.5, 1.0))
+        x += math.cos(a) + 4.0 * math.cos(b) + math.cos(c)
+        y += math.sin(a) + 4.0 * math.sin(b) + math.sin(c)
+        line.append((x, y, c))
+    return [(px * radius / x, py * radius / y, a) for px, py, a in line]
+
+
+def _build_phot_mzi(path):
+    """An interferometer: two splitters joined by two curved arms.
+
+    Parameters
+    ----------
+    path : str
+        Destination ``.gds``.
+
+    Notes
+    -----
+    HIERARCHY AND CURVES IN ONE SMALL FILE: 9 cells, 20 placements, and a
+    turn of 254 points. The guide is 1/0, its cladding marker 2/0 and a
+    heater strip over one arm 11/0.
+
+    Every component ABUTS the next one end to end, and they are all
+    children of the top cell, so what joins the guide into one connected
+    shape is contact between siblings. The placements use every quarter
+    turn and three of the four mirrored orientations.
+
+    The arms climb by different amounts (6000 and 14000 dbu), which is
+    what makes it an interferometer and keeps the two halves from being
+    mirror images.
+    """
+    from klayout import db
+
+    half, radius, span = 225, 9000, 16000
+    lay = db.Layout()
+    lay.dbu = 0.001
+    guide, clad, metal = lay.layer(1, 0), lay.layer(2, 0), lay.layer(11, 0)
+    top = lay.create_cell("INTERFEROMETER")
+
+    def straight(name, length):
+        cell = lay.create_cell(name)
+        cell.shapes(guide).insert(db.Box(0, -half, length, half))
+        cell.shapes(clad).insert(db.Box(0, half, length, half + 2000))
+        cell.shapes(clad).insert(db.Box(0, -half - 2000, length, -half))
+        return cell
+
+    # Ports: one at (-2000, 0), two at (8000, +-750).
+    splitter = lay.create_cell("SPLITTER")
+    splitter.shapes(guide).insert(db.Box(0, -1500, 6000, 1500))
+    splitter.shapes(guide).insert(db.Polygon([
+        db.Point(-2000, -half), db.Point(-2000, half),
+        db.Point(0, 600), db.Point(0, -600)]))
+    for y in (750, -750):
+        splitter.shapes(guide).insert(db.Polygon([
+            db.Point(6000, y - 500), db.Point(6000, y + 500),
+            db.Point(8000, y + half), db.Point(8000, y - half)]))
+    turn = lay.create_cell("TURN")
+    turn.shapes(guide).insert(_ribbon(_quarter_turn(radius, 136), half))
+    low, high = straight("RISE_LOW", 6000), straight("RISE_HIGH", 14000)
+    plain, heated = straight("SPAN", span), straight("SPAN_HEATED", span)
+    heated.shapes(metal).insert(db.Box(1000, -1000, span - 1000, 1000))
+    lead = straight("LEAD", 5000)
+    edge = lay.create_cell("EDGE_TAPER")
+    edge.shapes(guide).insert(db.Polygon([
+        db.Point(0, -60), db.Point(0, 60),
+        db.Point(12000, half), db.Point(12000, -half)]))
+
+    def put(cell, trans, x, y):
+        top.insert(db.CellInstArray(cell.cell_index(),
+                                    db.Trans(trans, x, y)))
+
+    t = db.Trans
+    left, right = 8000, 8000 + 4 * radius + span
+    put(splitter, t.R0, 0, 0)
+    put(splitter, t.M90, right + 8000, 0)
+    # Left to right: turn off the axis, climb, turn back, cross, and the
+    # same again on the way down.
+    for side, rise, cross, names in (
+            (1, high, heated, (t.R0, t.R90, t.M45, t.M0, t.R270, t.R270)),
+            (-1, low, plain, (t.M0, t.R270, t.R270, t.R0, t.R90, t.M45))):
+        climb = 14000 if side > 0 else 6000
+        y0, y1 = side * (750 + radius), side * (750 + radius + climb)
+        y2 = side * (750 + 2 * radius + climb)
+        put(turn, names[0], left, side * 750)
+        put(rise, names[1], left + radius, y0)
+        put(turn, names[2], left + radius, y1)
+        put(cross, t.R0, left + 2 * radius, y2)
+        put(turn, names[3], left + 2 * radius + span, y2)
+        put(rise, names[4], left + 3 * radius + span, y1)
+        put(turn, names[5], left + 3 * radius + span, y0)
+    put(lead, t.R0, -7000, 0)
+    put(lead, t.R180, right + 15000, 0)
+    put(edge, t.R0, -19000, 0)
+    put(edge, t.R180, right + 27000, 0)
+    lay.write(path)
+
+
+def _build_phot_mmi(path):
+    """A splitter drawn flat: curved taper, body, two S-shaped outputs.
+
+    Parameters
+    ----------
+    path : str
+        Destination ``.gds``.
+
+    Notes
+    -----
+    THE DENSEST NON-MANHATTAN FIXTURE, and flat: one cell, six shapes on
+    1/0, three of them curves of 204 to 210 points. The taper's half
+    width follows a parabola; each output is a constant-width strip
+    whose centre line is the smooth step 10u^3 - 15u^4 + 6u^5, flat at
+    both ends, so it meets the body and its stub squarely. All six join
+    into one shape.
+    """
+    from klayout import db
+
+    lay = db.Layout()
+    lay.dbu = 0.001
+    guide = lay.layer(1, 0)
+    top = lay.create_cell("SPLITTER_FLAT")
+    shapes = top.shapes(guide)
+    steps = 128
+    rim = [(-9000 + 9000 * i / steps, 225 + 575 * (i / steps) ** 2)
+           for i in range(steps + 1)]
+    shapes.insert(db.Polygon(
+        [db.Point(round(x), round(y)) for x, y in rim]
+        + [db.Point(round(x), -round(y)) for x, y in rim[::-1]]))
+    shapes.insert(db.Box(0, -1800, 11000, 1800))
+    length, shift = 14000, 2600
+    for side in (1, -1):
+        line = []
+        for i in range(steps + 1):
+            u = i / steps
+            step = u ** 3 * (10.0 - 15.0 * u + 6.0 * u * u)
+            slope = 30.0 * u * u * (1.0 - u) ** 2 * shift / length
+            line.append((11000 + length * u, side * (900 + shift * step),
+                         side * math.atan(slope)))
+        shapes.insert(_ribbon(line, 225))
+        shapes.insert(db.Box(25000, side * 3500 - 225,
+                             27000, side * 3500 + 225))
+    lay.write(path)
+
+
+def _build_phot_heater(path):
+    """A heated guide: contact stacks, via lattices, metal buses.
+
+    Parameters
+    ----------
+    path : str
+        Destination ``.gds``.
+
+    Notes
+    -----
+    A DEEP HIERARCHY WITH NO SLOPED EDGE: 17 cells on three levels, 35
+    placements, 5 of them lattices, 9 layers.
+
+    ON 1/0 EVERY CONTACT IS BETWEEN SIBLINGS. GUIDE holds a rib and two
+    side strips that do not touch each other; TOP abuts a PORT to each
+    end of the rib and lays a row of contact stacks along each strip,
+    overlapping it by half its width, from one level further down. The
+    stacks of a row abut, so the pad inside them touches ITSELF
+    in the next placement.
+
+    PORT is a rectangle stored with 200 vertices, all but four of them
+    in the middle of a straight side: an orthogonal ring that is not
+    four points long.
+    """
+    from klayout import db
+
+    length = 240000
+    lay = db.Layout()
+    lay.dbu = 0.001
+    layer = {name: lay.layer(number, 0) for name, number in (
+        ("guide", 1), ("clad", 2), ("dope", 20), ("contact", 30),
+        ("m1", 31), ("via1", 32), ("m2", 33), ("via2", 34), ("m3", 35))}
+    top = lay.create_cell("HEATED_GUIDE")
+
+    def cell(name, on=None, *boxes):
+        made = lay.create_cell(name)
+        for box in boxes:
+            made.shapes(layer[on]).insert(db.Box(*box))
+        return made
+
+    def put(parent, child, x=0, y=0, trans=db.Trans.R0):
+        parent.insert(db.CellInstArray(child.cell_index(),
+                                       db.Trans(trans, x, y)))
+
+    def lattice(parent, child, x, y, pitch, columns, rows):
+        parent.insert(db.CellInstArray(
+            child.cell_index(), db.Trans(x, y),
+            db.Vector(pitch, 0), db.Vector(0, pitch), columns, rows))
+
+    guide = cell("GUIDE", "guide", (0, -250, length, 250),
+                 (0, 2250, length, 3250), (0, -3250, length, -2250))
+    for name, inner, outer in (("dope", 2250, 9250), ("clad", 250, 2250)):
+        guide.shapes(layer[name]).insert(db.Box(0, inner, length, outer))
+        guide.shapes(layer[name]).insert(db.Box(0, -outer, length, -inner))
+    port = lay.create_cell("PORT")
+    rim = [round(8000 * i / 99) for i in range(100)]
+    port.shapes(layer["guide"]).insert(db.Polygon(
+        [db.Point(x, 250) for x in rim]
+        + [db.Point(x, -250) for x in rim[::-1]], True))
+
+    contact = cell("CONTACT", "contact", (0, 0, 600, 600))
+    via1 = cell("VIA_1", "via1", (0, 0, 500, 500))
+    via2 = cell("VIA_2", "via2", (0, 0, 700, 700))
+    pad = (0, 0, 8000, 6000)
+    side = cell("SIDE_STACK")
+    put(side, cell("SIDE_GUIDE", "guide", pad))
+    put(side, cell("SIDE_DOPE", "dope", pad))
+    pad_m1 = cell("PAD_M1", "m1", pad)
+    put(side, pad_m1)
+    lattice(side, contact, 1500, 900, 1400, 4, 3)
+    pads = [pad_m1, cell("PAD_M2", "m2", pad), cell("PAD_M3", "m3", pad)]
+    end = cell("END_STACK")
+    strip = (0, 0, length, 6000)
+    buses = [cell(f"BUS_M{i}", f"m{i}", strip) for i in (1, 2, 3)]
+    bus = cell("BUS_STACK")
+    for stack, metals, columns in ((end, pads, 5), (bus, buses, 170)):
+        for metal in metals:
+            put(stack, metal)
+        lattice(stack, via1, 700, 700, 1400, columns, 4)
+        lattice(stack, via2, 600, 600, 1400, columns, 4)
+
+    put(top, guide)
+    put(top, port, length, 0)
+    put(top, port, 0, 0, db.Trans.M90)
+    for column in range(6):
+        x = 96000 + 8000 * column
+        put(top, side, x, 2750)
+        put(top, side, x, -8750)
+    for x in (0, length - 8000):
+        put(top, end, x, 9250)
+        put(top, end, x, -15250)
+    put(top, bus, 0, 15250)
+    put(top, bus, 0, -21250)
+    lay.write(path)
+
+
 KLAYOUT_BUILDERS = {
     "hier": _build_hier,
     "flat": _build_flat,
@@ -1383,6 +1677,9 @@ KLAYOUT_BUILDERS = {
     "lifted": _build_lifted,
     "deepnets": _build_deepnets,
     "clip": _build_clip,
+    "phot_mzi": _build_phot_mzi,
+    "phot_mmi": _build_phot_mmi,
+    "phot_heater": _build_phot_heater,
 }
 
 # Names the reference implementation writes.
@@ -1450,16 +1747,8 @@ OASIS_BUILDERS = {
     "oas_cblock_bad_compression": _oasisgen.cblock_bad_compression,
 }
 
-# Real designs, tracked. Curved geometry no generator here produces.
+# Tracked, because another tool wrote them. See NOTICE for their origin.
 PHOTONICS_FIXTURES = {
-    # 9 cells, 20 placements, polygons of up to 242 points, 230 sloped
-    # edges: hierarchy AND curves in one small file.
-    "phot_mzi": "mzi.gds.gz",
-    # Flat, and the densest non-Manhattan of the set: 572 sloped edges.
-    "phot_mmi": "mmi1x2_sbend.gds.gz",
-    # 17 cells, 5 arrays, 9 layers, and entirely orthogonal -- the deep
-    # hierarchy case with no curves to confuse it.
-    "phot_heater": "heater_array.gds.gz",
     # One polygon, 198 points, 196 of its edges sloped. Small enough to
     # assert exact numbers against.
     "phot_bend": "bend_s.gds.gz",
@@ -1580,7 +1869,7 @@ def run_klayout(root):
 
 
 def photonics(root):
-    """Unpack the tracked photonics designs.
+    """Unpack the tracked photonics layouts.
 
     Parameters
     ----------
@@ -1622,7 +1911,7 @@ def build_all(root):
     -------
     dict
         Fixture name to path. EVERY name, always: the reference
-        implementation arrives as a wheel and the photonics designs are
+        implementation arrives as a wheel and the photonics layouts are
         tracked, so nothing here is conditional on the environment and
         no test built on it can skip.
     """
@@ -1650,6 +1939,11 @@ def build_all(root):
         os.path.join(root, "really_oasis.gds"),
         open(oas, "rb").read())
     out.update(photonics(root))
+    # The generated photonics designs are offered gzipped too, like the
+    # tracked ones.
+    for name in ("phot_mzi", "phot_mmi", "phot_heater"):
+        out[f"{name}_gz"] = gzipped(out[name],
+                                    os.path.join(root, f"{name}.gds.gz"))
     out.update(_mangled(root, out))
     return out
 

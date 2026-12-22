@@ -775,31 +775,34 @@ class TestOasisCblock:
 
 
 class TestPhotonicsGeometry:
-    """Real designs, for the geometry no generator here produces.
+    """Photonics designs: rings of about 200 vertices, most of them curved.
 
-    Four subjects from four different tools, chosen by measurement --
-    hundreds of vertices to a polygon, and sloped edges everywhere.
-    Tracked in ``data/photonics``, gzipped, 8.5 KiB for all five, which
-    also puts the compressed-container path on real files.
+    Three are drawn by ``_layoutgen`` (``_build_phot_*``). The bend and
+    the OASIS file were written by other tools and are tracked in
+    ``data/photonics``, gzipped, which also puts the compressed-container
+    path on files we did not write.
     """
 
     def test_a_hierarchical_curved_design(self, opened):
-        """9 cells, 20 placements, polygons of up to 242 points."""
+        """9 cells, 20 placements, polygons of up to 254 points."""
         lay = opened("phot_mzi")
         assert lay.cell_count == 9
         assert lay.top_cell is not None
 
     def test_its_curves_survive_the_read(self, opened):
-        """230 of its edges are sloped. A reader that normalised them
+        """252 of its edges are sloped. A reader that normalised them
         to the axes would still produce polygons, and the wrong ones."""
         layer = opened("phot_mzi").read_layer(1, 0)
         biggest = (max(int(v) for v in np.asarray(layer.sizes))
                    if layer.size else 0)
-        assert biggest >= 100
+        assert biggest == 254
 
     def test_a_flat_dense_curved_design(self, opened):
-        """572 sloped edges, the densest of the set."""
-        assert opened("phot_mmi").cell_count == 1
+        """594 sloped edges, the densest of the set."""
+        lay = opened("phot_mmi")
+        assert lay.cell_count == 1
+        sizes = np.asarray(lay.read_layer(1, 0).sizes).tolist()
+        assert sorted(sizes) == [4, 4, 4, 204, 210, 210]
 
     def test_a_deep_orthogonal_hierarchy(self, opened):
         """17 cells, 5 arrays, 9 layers, and not one sloped edge.
@@ -825,8 +828,8 @@ class TestPhotonicsGeometry:
     def test_gzipped_reads_the_same_as_plain(self, opened, name):
         """The container is not part of the content.
 
-        These are the only fixtures where both forms are the SAME
-        bytes, so any difference is the gzip path's alone.
+        Both forms hold the SAME bytes, so any difference is the gzip
+        path's alone.
         """
         plain, packed = opened(name), opened(f"{name}_gz")
         assert plain.cell_count == packed.cell_count
@@ -836,9 +839,8 @@ class TestPhotonicsGeometry:
     def test_the_ortho_flag_distinguishes_them(self, opened):
         """The heater is entirely orthogonal; the bend is not.
 
-        This is the per-polygon ``ortho`` column earning its place: two
-        real designs where the answer differs, rather than a synthetic
-        pair built to make it differ.
+        This is the per-polygon ``ortho`` column earning its place on a
+        bend another tool wrote.
         """
         bend = opened("phot_bend")
         # ONE read per layer: a second read of the same one refuses, so

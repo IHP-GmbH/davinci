@@ -31,11 +31,12 @@ overlap or contact), on a FLAT set with no groups and no hierarchy --
 nothing the walk uses. (It used to be the engine's own flat interaction
 kernel; KLayout's answer was checked equal to it on every fixture here.)
 
-THE ORACLE IS AN EQUALITY, on every fixture here including the two real
+THE ORACLE IS AN EQUALITY, on every fixture here including the two
 photonics designs. It was not always: a walk that only pushes a cell's
 geometry into its own CHILDREN cannot see two subtrees of one parent
 whose geometry abuts, and until sibling promotion landed the oracle was
-an upper bound -- ``phot_mzi`` 3 of 14, ``phot_heater`` 0 of 3. Both are
+an upper bound. Without promotion it can reach only 3 of the 11 pairs
+of ``phot_mzi`` and none of the 3 of ``phot_heater``. Both are
 now exact, and they are asserted that way, because an equality against
 an independently built answer is the strongest statement available and a
 containment is what you assert when you cannot make it.
@@ -656,42 +657,37 @@ class TestTheShapeOfTheAnswer:
         finally:
             _kernel.set_threads(before)
 
-    def test_a_real_design_matches_the_flat_oracle_exactly(self, opened):
-        """A tracked photonics design, against the flat oracle.
+    def test_a_photonics_design_matches_the_flat_oracle_exactly(self, opened):
+        """An interferometer, against the flat oracle.
 
         EQUALITY, in both directions. Every pair the walk reports is one
         the flat projection agrees with -- a false pair merges two things
         that never touch -- and every pair the flat projection has, the
-        walk finds. No fixture written for a test is as good at producing
-        an awkward hierarchy as a design somebody shipped.
+        walk finds.
 
         THE COUNT IS PINNED so this cannot quietly become vacuous: an
         equality between two empty sets passes and measures nothing.
 
-        IT USED TO BE 3 OF 14. The eleven missing were all sibling
-        interactions; photonics abuts components end to end, so the
+        ONLY 3 OF THE 11 ARE INSIDE ONE CELL, the splitter. The other
+        eight are sibling interactions: photonics abuts components end to end, so the
         geometry that meets is usually in two subtrees of one parent
         rather than in an ancestor and a descendant.
         """
         layout = opened("phot_mzi")
         layer = layout.read_layer(1, 0)
         got, flat = _pairs(layer), _flat_pairs(layout, layer)
-        assert len(flat) == 14
+        assert len(flat) == 11
         assert got == flat
 
     def test_a_design_of_nothing_but_siblings(self, opened):
         """``phot_heater``: 17 cells, 5 AREFs, entirely orthogonal.
 
-        EVERY ONE of its interactions is a sibling one, so before
-        promotion this design returned an EMPTY table against a flat
-        projection with three pairs -- not a shortfall, the whole answer
-        missing. It is kept for exactly that: a design where the walk
-        alone scores zero is the one that proves promotion is carrying
-        the result rather than decorating it.
-
-        THE AREFs MATTER HERE. Five of them, so this is also the fixture
-        that exercises promotion across LATTICE placements, where the
-        touching pairs are two positions of one array.
+        EVERY ONE of its interactions on 1/0 is a sibling one: a port
+        abutting the end of the rib, and the pad of the contact stacks
+        overlapping each side strip from one level further down. A walk that only pushes a cell's
+        geometry into its own children finds none of the three, so this
+        is the design that proves promotion is carrying the result
+        rather than decorating it.
         """
         layout = opened("phot_heater")
         layer = layout.read_layer(1, 0)

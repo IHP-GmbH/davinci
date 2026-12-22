@@ -209,7 +209,7 @@ verdict and not a legal state. Nothing in it is self-resolved.
 
 `_layoutgen.py` returns **111 named fixtures backed by 110 paths** at
 session start, in `DAVINCI_TEST_TMP` (default: a directory under the system
-temp): 105 files generated or unpacked there, and five committed compressed
+temp): 108 files generated or unpacked there, and two committed compressed
 photonics inputs. The generated ones total a few kilobytes and cost
 milliseconds, which is why they are generated rather than committed.
 Individual tests also write their own fixtures, and `examples/example.gds` is a
@@ -217,8 +217,8 @@ committed input.
 
 | built by | why |
 |---|---|
-| KLayout (`_layoutgen.py`) | Ordinary hierarchies — nesting, siblings, skipped levels, fractional magnification, rotation, mirrors, multiple tops, labels |
-| committed (`PHOTONICS_FIXTURES`) | Five small real photonics designs, `.gz`, unpacked at session start — curved geometry no generator here produces |
+| KLayout (`_layoutgen.py`) | Ordinary hierarchies — nesting, siblings, skipped levels, fractional magnification, rotation, mirrors, multiple tops, labels — and three photonics designs, two of them curved |
+| committed (`PHOTONICS_FIXTURES`) | Two small photonics layouts written by other tools, `.gz`, unpacked at session start; origin and licence in `NOTICE` |
 | `_gdsgen.py` | What KLayout will not emit: the malformed GDSII cases |
 | `_oasisgen.py` | Every OASIS record and repetition type, and the malformed OASIS cases |
 

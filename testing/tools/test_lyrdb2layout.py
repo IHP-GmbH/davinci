@@ -278,8 +278,8 @@ class TestJobsDoesNotChangeTheBytesWithTheClockPinned:
                                                   tmp_path, fmt):
         """``phot_mzi``, not one of the toy fixtures.
 
-        A real design -- nine cells, eleven markers, polygons of up to
-        242 points -- so the per-cell grouping and the point handling
+        A photonics design -- nine cells, eleven markers, polygons of up to
+        254 points -- so the per-cell grouping and the point handling
         are exercised. It is NOT large enough to leave the serial branch:
         the tool takes that for any cell with at most ``kChunkSpans``
         markers whatever `--jobs` says, so this case holds the format
@@ -425,7 +425,7 @@ class TestSourceDateEpochPinsTheGdsStamp:
 
     def test_the_curves_survive_a_round_trip(self, tool_layouts, run_tool,
                                              report_of, tmp_path):
-        """A 242-point polygon through the report and back.
+        """A 254-point polygon through the report and back.
 
         Everything else here is four-vertex boxes, which say nothing
         about a writer's point handling. OASIS out, because a GDS
