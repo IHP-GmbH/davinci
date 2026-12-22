@@ -245,6 +245,12 @@ jobs:
           python -m pip install --quiet -r requirements-test.txt
           python -c "import klayout; print('klayout', klayout.__version__)"
 
+      # The OpenCL loader only, no driver: test_cppdevicechoice.py checks what
+      # the engine reports when a selector names no device, which it can only
+      # tell with a loader present. The suite still tests the CPU path.
+      - name: Install the OpenCL loader
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1
+
       # The build job's wheel, sha256 checked against its manifest and its
       # source id against this checkout, into a venv of this job's own (on
       # top of the interpreter's packages); the venv's bin/ goes first on
