@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The same rules for KLayout, used by compare_klayout.py. If the PDK already has a KLayout deck, use that.
+source($input)
+report("My PDK reference", $output)
+
+metal1 = input(8, 0)
+via1 = input(19, 0)
+
+metal1.width(0.23.um, euclidian).output("M1.a", "Min. metal1 width")
+metal1.space(0.23.um, euclidian).output("M1.b", "Min. metal1 space or notch")
+via1.space(0.20.um, euclidian).output("V1.a", "Min. via1 space")
+via1.enclosed(metal1, 0.06.um, euclidian).output("V1.b", "Min. metal1 enclosure of via1")
+(via1 - metal1).output("V1.b", "Min. metal1 enclosure of via1")

@@ -168,6 +168,7 @@ exclude_patterns = [
     "BUILDING.md",
     "INSTALLING.md",
     "KNOWN_DIFFERENCES.md",
+    "NEW_DECK.md",
     "RESULTS.md",
     "SYNTAX.md",
     "TOOLS.md",

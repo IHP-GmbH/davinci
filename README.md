@@ -276,7 +276,8 @@ rep.save()
 
 Lengths in **µm**, areas in **µm²**. Each layer is read once per `Layout`. Open `drc.lyrdb` in
 KLayout's marker browser. Next: the **[usage guide](docs/USAGE.md)** and the
-**[command reference](docs/SYNTAX.md)**.
+**[command reference](docs/SYNTAX.md)**. To write a deck for another PDK, start from the
+**[template and its guide](docs/NEW_DECK.md)**.
 
 ## More
 
@@ -448,6 +449,7 @@ install.sh  install_pdk.sh  build.sh   install Davinci, add a rule deck, build f
 | **[Sphinx site](docs/index.rst)** | Getting started, the user guide with runnable examples, one page per command family, internals, API ([build it](docs/BUILDING.md#10-building-the-documentation)) |
 | **[docs/SYNTAX.md](docs/SYNTAX.md)** | The command reference — the commands, what each answers, and its options |
 | **[docs/USAGE.md](docs/USAGE.md)** | The guide — layouts, layers, reports, settings, the memory lifecycle |
+| **[docs/NEW_DECK.md](docs/NEW_DECK.md)** | Writing a rule deck for a new PDK, step by step, from a template |
 | **[docs/INSTALLING.md](docs/INSTALLING.md)** | `install.sh` and `install_pdk.sh`: the three ways to install, saved answers, rule decks |
 | **[docs/BUILDING.md](docs/BUILDING.md)** | Building from source, GPU builds, the docs build, troubleshooting |
 | **[docs/TOOLS.md](docs/TOOLS.md)** | Command-line tools: `davinci-lyrdb2layout` and the corpus fetchers |

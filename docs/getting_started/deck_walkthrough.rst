@@ -162,6 +162,9 @@ complete -- header, categories, cells and markers -- only after
 
    os.remove("walkthrough.lyrdb")
 
+To start a deck of your own, copy the template in ``examples/deck_template``
+and follow :repo:`docs/NEW_DECK.md`.
+
 Where the real decks are
 ------------------------
 

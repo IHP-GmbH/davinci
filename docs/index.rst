@@ -84,7 +84,8 @@ Where to start
        layout, then :doc:`getting_started/deck_walkthrough` for how a
        production deck is organised.
    * - porting or writing a deck
-     - :doc:`commands/index` -- one page per command family, its options,
+     - :repo:`docs/NEW_DECK.md` -- a deck for a new PDK, step by step, from a
+       template; :doc:`commands/index` -- one page per command family, its options,
        the KLayout counterpart named; :doc:`commands/deep_and_flat` for
        where a command runs on a hierarchical design.
    * - trying to understand an answer
@@ -104,7 +105,8 @@ Where to start
 
    The repository also carries Markdown guides beside this site
    (``docs/USAGE.md``, ``docs/SYNTAX.md``, ``docs/BUILDING.md``,
-   ``docs/TOOLS.md``, ``docs/INSTALLING.md``). They are the short form of the
+   ``docs/TOOLS.md``, ``docs/INSTALLING.md``) and :repo:`docs/NEW_DECK.md`, which
+   exists only there. The others are the short form of the
    same material; this site is the fuller text, with runnable examples and the
    generated API reference, and where the two differ in detail the site is the
    one kept current. ``docs/RESULTS.md`` holds the measured results against

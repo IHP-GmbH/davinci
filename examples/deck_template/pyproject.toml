@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Makes the deck installable: `./install_pdk.sh <this folder>` or `pip install <this folder>`.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "my-pdk-drc"
+dynamic = ["version"]
+description = "Design-rule deck for My PDK, for the Davinci DRC engine"
+requires-python = ">=3.10"
+dependencies = ["davinci>=1.4.0,<2.0.0"]
+
+[project.scripts]
+my-pdk-drc = "my_pdk_drc.cli:main"
+
+[tool.setuptools]
+packages = ["my_pdk_drc", "my_pdk_drc.rule_decks"]
+
+[tool.setuptools.dynamic]
+version = { attr = "my_pdk_drc.__version__" }
+
+[tool.setuptools.package-data]
+my_pdk_drc = ["rules.json"]

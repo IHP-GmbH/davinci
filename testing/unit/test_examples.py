@@ -19,11 +19,13 @@ The script is run as a user runs it -- from a folder holding example.gds, by
 path, in this process so the session's settings apply -- and its report
 is read back: exactly one marker under each of the five rules, as
 examples/README.md lists them. A clean shape flagged, or a violation missed,
-changes a count.
+changes a count. The deck template of docs/NEW_DECK.md passes its own tests.
 """
 import pathlib
 import runpy
 import shutil
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 
@@ -90,3 +92,18 @@ def test_quick_start_reports_one_marker_per_rule(tmp_path, monkeypatch):
     assert report.is_file()
     assert _declared_rules(report) == set(EXPECTED)
     assert _markers_per_rule(report) == Counter(EXPECTED)
+
+
+def test_deck_template_passes_its_own_tests(tmp_path):
+    """The template a new deck is copied from works as copied.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Holds the copy, so the working tree is left as it was.
+    """
+    deck = tmp_path / "deck"
+    shutil.copytree(EXAMPLES / "deck_template", deck)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                          cwd=deck, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]

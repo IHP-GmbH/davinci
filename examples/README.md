@@ -4,6 +4,7 @@
 |---|---|
 | `quick_start.py` | the README's first rule deck: five rules, written as a script |
 | `example.gds` | a tiny layout for it: metal1 on 8/0, via1 on 19/0, one top cell `EXAMPLE` |
+| `deck_template/` | a small, complete rule deck to copy for a new PDK, with its tests; the guide is [docs/NEW_DECK.md](../docs/NEW_DECK.md) |
 | `photonics/phot_deck.py`, `photonics/phot.drc` | a 40-rule curved-shape deck for photonic layouts, for Davinci and for KLayout (the same rules and values), used by the README's photonics speed check |
 
 ```bash
