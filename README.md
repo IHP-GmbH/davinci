@@ -69,7 +69,7 @@ KLayout 0.30.9, marker by marker, on full chips and on the decks' test layouts; 
 **[docs/KNOWN_DIFFERENCES.md](docs/KNOWN_DIFFERENCES.md)**.
 
 **[docs/RESULTS.md](docs/RESULTS.md)** has the designs KLayout did not finish, the four largest designs on 12 cores
-and on 48 CPUs, the photonics and GPU tables, the slower or heavier cases, the report comparisons, and
+and on 48 CPUs, the photonics table, the slower or heavier cases, the report comparisons, and
 the whole-deck KLayout 0.30.9 comparison as CSV.
 
 ## Install
@@ -94,13 +94,20 @@ python quick_start.py     # writes drc.lyrdb: one marker under each rule
 **2. Run a foundry rule deck** (optional):
 
 ```bash
-source ~/davinci/activate                          # the environment install.sh made
+source ~/davinci/activate                          # the path install.sh printed; ~/davinci-env/activate if you cloned into ~/davinci
 python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"
 git clone -b v1.4.0 https://github.com/IHP-GmbH/davinci_IHP_PDK.git ../davinci_IHP_PDK   # its test layouts
 davinci-drc-ihp --path=../davinci_IHP_PDK/testing/testcases/unit/metal1.gds --run_dir=drc_ihp
 ```
 
-It exits with 1: the test layout has violations, and the report lists them. GF180MCU works the
+It exits with 1: the test layout has violations, and the report lists them.
+
+> [!NOTE]
+> The separate `davinci_IHP_PDK` repository is temporary. The Davinci deck will soon be part of
+> [IHP-Open-PDK](https://github.com/IHP-GmbH/IHP-Open-PDK), next to the KLayout and Magic decks, and these
+> install commands will change then.
+
+GF180MCU works the
 same way (`davinci_gf180`, `davinci-drc-gf180`; the deck is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new)). A deck checkout installs with `./install_pdk.sh`;
 other modes and locations: **[docs/INSTALLING.md](docs/INSTALLING.md)**.
 
@@ -332,34 +339,15 @@ C++ engine sends the work the GPU is measured to do faster to its OpenCL lane an
 without one, it is a CPU run. `"cpu"` (`DAVINCI_DEVICE=cpu` for a script, `--device=cpu` for a deck run, or `DAVINCI_GPU=off`) keeps everything on the CPU. On a small design the
 GPU's start-up can cost more than it saves.
 
-On two IHP SG13G2 designs on one laptop, a CPU + GPU run of the whole deck was 1.19× and 1.14× as fast as a
-CPU-only run (medians of 3), with identical reports:
-
-| design (IHP SG13G2, whole deck) | CPU only | CPU + RTX 5070 | CPU only, control | speed-up vs CPU | control vs CPU | peak memory, CPU / CPU + GPU |
-|---|---:|---:|---:|---:|---:|---:|
-| `psoc-soc__FMD_QNC_final_layout` | 123.9 s (122.3–128.4) | 104.1 s (100.4–105.1) | 121.6 s (120.1–121.6) | **1.19×** | 1.02× | 7.66 / 8.02 GiB |
-| `FMD_QNC_ocdcpro_poc` | 93.4 s (92.6–94.8) | 82.0 s (80.9–86.1) | 93.7 s (92.5–94.0) | **1.14×** | 1.00× | 6.04 / 6.11 GiB |
-
-<sub>**Measurement machine:** Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce RTX 5070 Laptop GPU (8 GB),
-used through OpenCL; each of the 9 runs per design pinned to 12 of its efficiency cores, with other work running on the laptop; 12 GiB
-memory cap per run. Davinci 1.3.1's product code (`b9e163bc`; the release's later commits add the version, the docs
-and a fix for a check that stopped on development builds, which neither design reaches), IHP SG13G2 deck `835c7f2`, deep mode,
-the whole deck with antenna (`--run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna`). CPU only:
-`DAVINCI_DEVICE=cpu`; CPU + GPU: `DAVINCI_DEVICE=gpu`, after one untimed calibration run
-(`DAVINCI_OPENCL_RECALIBRATE=1`); a second CPU-only leg as a control. Each configuration ran three times in rotating order. The table gives the median time and range. Peak memory is the largest process-tree peak of the three runs. The reports are
-byte-identical across the 9 runs of each design.</sub>
-
-These measurements cover two IHP designs. Other devices have no published whole-deck measurements for this release.
-On one more GPU run of each design the GPU answered 4 one-layer `space` checks and 52 and 76 net joins; no GPU
-answer was rejected. The method and the limits: [docs/guide/hardware.rst](docs/guide/hardware.rst).
+There are no published GPU timings for this release. How the GPU path works, and its limits:
+[docs/guide/hardware.rst](docs/guide/hardware.rst).
 
 - **CPU: every command.** The C++ engine answers on the CPU with NumPy;
   `davinci.cpproute.log_summary()` logs how many calls it answered.
 - **GPU: optional, through OpenCL.** With `settings.device` `"auto"` or `"gpu"`, the commands run in C++ on the
   host as on a CPU run; eligible work goes to the C++ kernels' **OpenCL** device lane:
   one-layer `space` / `isolated` checks and net extractions, where the machine's cached measurements
-  predict a saving. The measured RTX 5070 run produced the same reports as the
-  CPU run on both designs above. Space and nets choose among devices with exact
+  predict a saving. Space and nets choose among devices with exact
   answers using measured costs, including start-up. The first automatic run of a new engine
   build on a machine with an OpenCL GPU measures it once, in a child process, under a lock in
   the lane's cache folder. `DAVINCI_OPENCL_DEVICE` accepts comma-separated platform:device indices,

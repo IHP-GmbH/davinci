@@ -11,7 +11,7 @@ that write exact geometry the merged markers must agree within one database unit
 
 | id | what differs | rules |
 |---|---|---|
-| KI-A2-01, KI-A2-02, KI-A2-03, KI-A2-04 | **Davinci reports, KLayout does not.** A two-layer spacing check between a layer and the wide part of the same layer (`metal.separation(wide, d, ...)`), or against a layer whose edge runs collinear with the receiver's own: KLayout lets the other layer's copy of the receiver's own edge shield the pair across the gap, so a real gap goes unreported (KLayout's `transparent` mode reports it). Davinci never lets a shape's own outline shield its pairs. | IHP SG13G2 M1–M5.e, M1–M5.f, TM2.bR, NBL.c, NBL.d; GF180MCU MDN.5b |
+| KI-A2-01, KI-A2-02, KI-A2-03, KI-A2-04 | **Davinci reports, KLayout does not.** A two-layer spacing check between a layer and the wide part of the same layer (`metal.separation(wide, d, ...)`), or against a layer whose edge runs collinear with the receiver's own: KLayout lets the other layer's copy of the receiver's own edge shield the pair across the gap, so a real gap goes unreported (KLayout's `transparent` mode reports it). Davinci never lets a shape's own outline shield its pairs. For NBL.c and NBL.d, some of these extra markers repeat a gap already reported or lie inside one nBuLay shape: check them on the layout. | IHP SG13G2 M1–M5.e, M1–M5.f, TM2.bR, NBL.c, NBL.d; GF180MCU MDN.5b |
 | KI-TW-01, KI-TW-02 | **KLayout reports, Davinci does not.** The same checks never measure a shape against its own outline drawn on the other layer across one of its own slots or notches (a gap inside one merged shape). KLayout pairs the two sides of such a slot. | the same IHP SG13G2 rules; GF180MCU MIM.1, MIMTM.1 |
 
 ## Deep mode in the reference

@@ -74,68 +74,11 @@ counted as ``rejected_answers`` in ``davinci._kernel.lane_counters()``: an engin
 
 Which GPUs. The lane is plain OpenCL 1.2, opened at run time (``libOpenCL.so.1``); it needs
 no particular vendor. The distance check needs 64-bit floating point (``cl_khr_fp64``). Net
-joins use integer arithmetic only. The 1.3.1 measurements below used an RTX 5070 Laptop GPU.
+joins use integer arithmetic only. There are no published GPU timings for this release.
 
-Measured on a laptop
---------------------
-
-Whole IHP SG13G2 deck runs on one laptop, with and without its GPU:
-
-.. list-table::
-   :header-rows: 1
-
-   * - design
-     - CPU only
-     - CPU + RTX 5070
-     - CPU only, control
-     - CPU + GPU speed-up
-     - control vs CPU only
-     - peak memory, CPU / CPU + GPU
-   * - ``psoc-soc__FMD_QNC_final_layout``
-     - 123.9 s (122.3-128.4)
-     - 104.1 s (100.4-105.1)
-     - 121.6 s (120.1-121.6)
-     - 1.19x
-     - 1.02x
-     - 7.66 / 8.02 GiB
-   * - ``FMD_QNC_ocdcpro_poc``
-     - 93.4 s (92.6-94.8)
-     - 82.0 s (80.9-86.1)
-     - 93.7 s (92.5-94.0)
-     - 1.14x
-     - 1.00x
-     - 6.04 / 6.11 GiB
-
-*Method.* One laptop: Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce
-RTX 5070 Laptop GPU (8 GB) used through OpenCL; each run pinned to 12 of its efficiency cores, with
-other work running on the laptop, under a 12 GiB memory cap. Davinci 1.3.1's product code
-(``b9e163bc``; the release's later commits add the version, the docs and a fix for a check
-that stopped on development builds, which neither design reaches) and the IHP SG13G2 deck
-1.3.1, deep mode, the whole deck with antenna
-(``run_drc.py --run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna``).
-Three legs: CPU only (``DAVINCI_DEVICE=cpu``), CPU + GPU (``DAVINCI_DEVICE=gpu``), and a
-second CPU-only leg as a control. One untimed calibration run per design
-(``DAVINCI_OPENCL_RECALIBRATE=1``). Each configuration then ran three times in
-rotating order. The table gives the median time and range. Peak memory is
-the largest whole-process-tree sum of PSS over the three runs. Reports were byte-identical (md5) across
-all nine runs of each design.
-
-What this shows, and what it does not:
-
-- On these two designs the CPU + GPU run took 0.84-0.88 of the CPU-only time
-  (1.19x and 1.14x), with identical reports; the CPU-only control stayed within 2 % of the
-  CPU-only leg. Peak memory was 5 % and 1 % higher with the GPU (in the table's order).
-- What the GPU answered, from the engine's own counters
-  (``davinci._kernel.lane_counters()`` and ``davinci._cppgpu.device_counts()``, read in
-  every process of one more GPU run of each design): 4 one-layer ``space`` checks and 52
-  net joins on ``psoc-soc__FMD_QNC_final_layout``, 4 ``space`` checks and 76 net joins on
-  ``FMD_QNC_ocdcpro_poc``. What the GPU could not decide exactly went back to the CPU in
-  the same call; no answer was rejected and no read-back failed.
-- These GPU timings cover two IHP designs. Other devices have no published
-  whole-deck measurements for this release.
-- The whole-chip KLayout comparison used 12 physical cores on a 24-core,
-  48-thread Xeon Skylake-class VM with 62 GiB RAM. The four largest designs
-  also ran in Davinci on all 48 CPUs. See :repo:`docs/RESULTS.md`.
+The whole-chip KLayout comparison used no GPU: 12 physical cores on a 24-core,
+48-thread Xeon Skylake-class VM with 62 GiB RAM. The four largest designs
+also ran in Davinci on all 48 CPUs. See :repo:`docs/RESULTS.md`.
 
 Running on the GPU
 ------------------

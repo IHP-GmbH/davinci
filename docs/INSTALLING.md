@@ -69,7 +69,7 @@ nothing already answered.
 ## Then
 
 ```bash
-source ~/davinci/activate              # the install's last lines name it; way b: /opt/davinci/activate
+source ~/davinci/activate              # the install's last lines name it; ~/davinci-env/activate if your clone is ~/davinci; way b: /opt/davinci/activate
 ```
 
 A rule deck goes into the same environment. Install it with pip from its git tag:
@@ -77,6 +77,9 @@ A rule deck goes into the same environment. Install it with pip from its git tag
 ```bash
 python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"     # adds davinci-drc-ihp
 ```
+
+The `davinci_IHP_PDK` repository is temporary: the deck will soon be part of
+[IHP-Open-PDK](https://github.com/IHP-GmbH/IHP-Open-PDK), next to the KLayout and Magic decks.
 
 The GF180MCU deck (`davinci-drc-gf180`) is available on request: [open an issue](https://github.com/IHP-GmbH/davinci/issues/new).
 

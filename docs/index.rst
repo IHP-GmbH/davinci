@@ -58,8 +58,11 @@ GF180MCU) then installs into the same environment with pip, from its git tag
 
    git clone https://github.com/IHP-GmbH/davinci.git && cd davinci
    ./install.sh
-   source ~/davinci/activate
+   source ~/davinci/activate       # ~/davinci-env/activate if you cloned into ~/davinci
    python3 -m pip install "davinci-drc-ihp @ git+https://github.com/IHP-GmbH/davinci_IHP_PDK@v1.4.0"
+
+The separate ``davinci_IHP_PDK`` repository is temporary: the deck will soon be part of
+`IHP-Open-PDK <https://github.com/IHP-GmbH/IHP-Open-PDK>`_, next to the KLayout and Magic decks.
 
 ``docs/INSTALLING.md`` in the repository is the installer's guide (the three
 ways, saved answers, the decks). For development,

@@ -263,7 +263,7 @@ Building the package needs no GPU compiler or device. Where the machine has the 
 toolkit's `nvcc` and a CUDA card, the build also compiles the device lane's kernels for
 that card (the CUDA routes, below); on an eligible GPU run the OpenCL runtime builds its
 program or loads a matching cached binary.
-The hardware guide gives the whole-deck measurements. [Hardware](guide/hardware.rst)
+What the GPU path does, and its limits: [Hardware](guide/hardware.rst)
 
 ```python
 import davinci

@@ -1,8 +1,8 @@
 # Davinci 1.3.1 against KLayout: the results
 
 The numbers behind the [README](../README.md#results): the whole rule deck on public designs, deep (hierarchical) mode,
-against KLayout 0.30.9. The CSV at the end holds the whole-deck comparison; the photonics and GPU tables are not in
-it and carry their own source and method.
+against KLayout 0.30.9. The CSV at the end holds the whole-deck comparison; the photonics table is not in
+it and carries its own source and method.
 
 <!-- BEGIN generated:speedpic -->
 <picture>
@@ -305,31 +305,8 @@ The counts below give the number of cases where each rule differed. All other ru
 
 ## The GPU
 
-The tables above use no GPU: the machine above has none. On one laptop, the whole IHP SG13G2 deck on two designs, CPU only
-against CPU + GPU (with `DAVINCI_DEVICE=gpu` the C++ engine sends the work its calibration measured faster on
-the GPU to its OpenCL lane; the rest stays on the CPU):
-
-| design (IHP SG13G2, whole deck) | CPU only | CPU + RTX 5070 | CPU only, control | speed-up vs CPU | control vs CPU | peak memory, CPU / CPU + GPU |
-|---|---:|---:|---:|---:|---:|---:|
-| `psoc-soc__FMD_QNC_final_layout` | 123.9 s (122.3–128.4) | 104.1 s (100.4–105.1) | 121.6 s (120.1–121.6) | **1.19×** | 1.02× | 7.66 / 8.02 GiB |
-| `FMD_QNC_ocdcpro_poc` | 93.4 s (92.6–94.8) | 82.0 s (80.9–86.1) | 93.7 s (92.5–94.0) | **1.14×** | 1.00× | 6.04 / 6.11 GiB |
-
-<sub>**Measurement machine:** Intel Core Ultra 9 275HX (24 cores, no SMT) with an NVIDIA GeForce RTX 5070 Laptop GPU (8 GB),
-used through OpenCL; each of the 9 runs per design pinned to 12 of its efficiency cores, with other work running on the laptop; 12 GiB
-memory cap per run. Davinci 1.3.1's product code (`b9e163bc`; the release's later commits add the version, the docs
-and a fix for a check that stopped on development builds, which neither design reaches), IHP SG13G2 deck `835c7f2`, deep mode,
-the whole deck with antenna (`--run_mode=deep --thr=12 --table_jobs=12 --max_memory_gb=10 --antenna`). CPU only:
-`DAVINCI_DEVICE=cpu`; CPU + GPU: `DAVINCI_DEVICE=gpu`, after one untimed calibration run
-(`DAVINCI_OPENCL_RECALIBRATE=1`); a second CPU-only leg as a control. Each configuration ran three times in rotating order. The table gives the median time and range. Peak memory is the largest process-tree peak of the three runs. The reports are
-byte-identical across the 9 runs of each design.</sub>
-
-These measurements cover two IHP designs. Other devices have no published whole-deck measurements for this release. [GPU method and limits](guide/hardware.rst)
-
-On one more GPU run of each design, the engine's own counters (`davinci._kernel.lane_counters()`,
-`davinci._cppgpu.device_counts()`, read in every process of the run) show what the GPU answered: 4 one-layer
-`space` checks and 52 net joins on `psoc-soc__FMD_QNC_final_layout`, 4 `space` checks and 76 net joins on
-`FMD_QNC_ocdcpro_poc`; what the GPU could not decide exactly went back to the CPU in the same call, no GPU answer
-was rejected and no read-back failed.
+The tables above use no GPU: the machine above has none. There are no published GPU timings for this release.
+[How the GPU path works, and its limits](guide/hardware.rst)
 
 <!-- BEGIN generated:scaling -->
 

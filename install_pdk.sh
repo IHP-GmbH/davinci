@@ -30,6 +30,7 @@
 #
 # Options:
 #   --prefix DIR               the Davinci environment (default ~/davinci, or
+#                              ~/davinci-env when ~/davinci is the clone, or
 #                              /opt/davinci when run as root)
 #   --link-bin DIR | --no-link where to link the deck's command (default: where
 #                              install.sh linked davinci-lyrdb2layout, if anywhere)
@@ -72,7 +73,12 @@ parse_args() {
 
 # environment(): the Davinci environment install.sh made, or stop.
 environment() {
-    [ -n "$PREFIX" ] || { [ "$(id -u)" = 0 ] && PREFIX=/opt/davinci || PREFIX=$HOME/davinci; }
+    if [ -z "$PREFIX" ]; then
+        [ "$(id -u)" = 0 ] && PREFIX=/opt/davinci || PREFIX=$HOME/davinci
+        # install.sh uses ~/davinci-env when ~/davinci is the clone
+        [ "$PREFIX" = "$HOME/davinci" ] && [ ! -f "$PREFIX/install-plan.sh" ] && [ -f "$HOME/davinci-env/install-plan.sh" ] \
+            && PREFIX=$HOME/davinci-env
+    fi
     PREFIX=$(realpath -m "$PREFIX")
     EPY=$PREFIX/bin/python
     [ -f "$PREFIX/install-plan.sh" ] && [ -x "$EPY" ] \
